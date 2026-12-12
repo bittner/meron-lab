@@ -12,12 +12,12 @@ jobs:
       run:
         working-directory: meron-lab/gnome
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: meron-lab
       - id: meron
         run: echo "rev=$(cat ../meron.rev)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: nonbili/meron
           ref: ${{ steps.meron.outputs.rev }}

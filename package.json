@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "scripts": {
+    "features:generate": "bun scripts/features/features.ts generate",
+    "features:validate": "bun scripts/features/features.ts validate"
+  }
+}

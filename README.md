@@ -42,3 +42,19 @@ cargo clippy --locked --all-targets -- -D warnings
 
 To check staged Rust formatting and whitespace before committing, run
 `git config core.hooksPath .githooks` from the lab root.
+
+## Feature comparison
+
+[Features by frontend](docs/features.md) is a snapshot of Desktop & Web,
+GNOME and Mobile. It estimates coverage from command usage and explicit
+`// feature: <id>` comments. It does not test end-to-end behavior.
+
+Run `bun run features:generate` from this repository to refresh the snapshot.
+The generator reads GNOME here and the core, desktop and mobile code from
+`../meron` or `MERON_DIR`. It uses the working trees, including local edits.
+No commit hook or CI job requires an update.
+
+Edit [the catalog](docs/features.yml) to group new commands by feature.
+Uncategorized commands appear under “Not yet listed”. Use
+`bun run features:validate` to check the snapshot without rewriting it and
+`bun test scripts/features` to test the generator in isolation.
