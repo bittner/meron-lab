@@ -31,13 +31,12 @@ pub struct Core {
 
 impl Core {
     /// Start the core on the given profile. Uses `MERON_CORE_BIN` when set,
-    /// else the debug build next to this crate.
+    /// else the debug build in the Meron checkout.
     pub fn start(profile: Profile) -> std::io::Result<Arc<Core>> {
         let bin = std::env::var_os("MERON_CORE_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../meron-core/target/debug/meron-core")
+                PathBuf::from(env!("MERON_DIR")).join("meron-core/target/debug/meron-core")
             });
         let mut child = Command::new(bin)
             .env("MERON_CORE_DB", &profile.db)

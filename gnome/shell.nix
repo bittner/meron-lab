@@ -1,8 +1,7 @@
 { pkgs ? import <nixpkgs> {} }:
 
 # The GNOME frontend: Rust plus the GTK 4, libadwaita and WebKitGTK
-# development files. The core it talks to is built from ../meron-core, which
-# also needs D-Bus for the keyring.
+# development files. Building meron-core also needs D-Bus for the keyring.
 pkgs.mkShell {
   packages = with pkgs; [
     cargo

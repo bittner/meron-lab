@@ -1,0 +1,35 @@
+name: GNOME
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: meron-lab/gnome
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: meron-lab
+      - id: meron
+        run: echo "rev=$(cat ../meron.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: nonbili/meron
+          ref: ${{ steps.meron.outputs.rev }}
+          path: meron
+      - name: Install GTK, libadwaita, and WebKitGTK headers
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: meron-lab/gnome
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings

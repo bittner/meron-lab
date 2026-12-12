@@ -2311,8 +2311,11 @@ pub fn on_double_click(list: &gtk::ListBox, then: impl Fn(usize) + 'static) {
 /// desktop/wails.json, and the source and donation links the core keeps for
 /// every app, labeled as in the English translation.
 fn about_dialog() -> adw::AboutDialog {
-    let info: Value = serde_json::from_str(include_str!("../../desktop/wails.json"))
-        .expect("wails.json is valid JSON");
+    let info: Value = serde_json::from_str(include_str!(concat!(
+        env!("MERON_DIR"),
+        "/desktop/wails.json"
+    )))
+    .expect("wails.json is valid JSON");
     let info = &info["info"];
     let about = adw::AboutDialog::from_appdata(
         "/jp/nonbili/meron/metainfo.xml",
@@ -2321,11 +2324,14 @@ fn about_dialog() -> adw::AboutDialog {
     if let Some(comments) = info["comments"].as_str() {
         about.set_comments(comments);
     }
-    let constants: Value =
-        serde_json::from_str(include_str!("../../meron-core/src/app/constants.json"))
-            .expect("constants.json is valid JSON");
+    let constants: Value = serde_json::from_str(include_str!(concat!(
+        env!("MERON_DIR"),
+        "/meron-core/src/app/constants.json"
+    )))
+    .expect("constants.json is valid JSON");
     let labels: Value =
-        serde_json::from_str(include_str!("../../locales/en.json")).expect("en.json is valid JSON");
+        serde_json::from_str(include_str!(concat!(env!("MERON_DIR"), "/locales/en.json")))
+            .expect("en.json is valid JSON");
     about.add_link("_Source Code", &str_of(&constants, "source_url"));
     for link in constants["donate"].as_array().into_iter().flatten() {
         let id = str_of(link, "id");

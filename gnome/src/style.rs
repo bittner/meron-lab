@@ -352,7 +352,7 @@ pub fn load() {
     if let Some(display) = gtk::gdk::Display::default() {
         let theme = gtk::IconTheme::for_display(&display);
         theme.add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons"));
-        theme.add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../metadata/flatpak"));
+        theme.add_search_path(concat!(env!("MERON_DIR"), "/metadata/flatpak"));
     }
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);

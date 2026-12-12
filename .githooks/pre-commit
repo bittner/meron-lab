@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+git diff --cached --check
+while IFS= read -r -d '' file; do
+    git show ":$file" | rustfmt --edition 2024 --config skip_children=true --check
+done < <(git diff --cached --name-only --diff-filter=ACMR -z -- 'gnome/*.rs')
