@@ -750,6 +750,19 @@ pub fn has_unsent_reply(widget: &gtk::Widget) -> bool {
     false
 }
 
+/// Whether `widget` is in a quick reply with nothing in it yet, which Esc on
+/// the board may close, as Meron does: there is nothing to lose.
+pub fn in_empty_reply(widget: &gtk::Widget) -> bool {
+    let mut at = Some(widget.clone());
+    while let Some(widget) = at {
+        if widget.has_css_class("quick-reply") {
+            return !widget.has_css_class(UNSENT);
+        }
+        at = widget.parent();
+    }
+    false
+}
+
 impl Window {
     /// Archive or delete the conversation `from` is in, then close its tab.
     fn remove_thread(

@@ -879,14 +879,17 @@ impl Window {
         // Esc closes the conversation on the board, as in Meron: a kept one
         // in front, else the one in the preview tab, even behind a draft;
         // never a draft, nor one with a reply still to send. The pane goes
-        // with the last tab. Not while typing, where Esc belongs to the field.
+        // with the last tab. Not while typing, where Esc belongs to the field,
+        // save in an empty quick reply: Meron closes from the reply too,
+        // keeping what is written as a draft, which this app doesn't keep yet.
         let esc_key = gtk::ShortcutController::new();
         let w = this.clone();
         esc_key.add_shortcut(gtk::Shortcut::new(
             gtk::ShortcutTrigger::parse_string("Escape"),
             Some(gtk::CallbackAction::new(move |_, _| {
                 let typing = gtk::prelude::GtkWindowExt::focus(&w.window).is_some_and(|focus| {
-                    focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>()
+                    focus.is::<gtk::Editable>()
+                        || (focus.is::<gtk::TextView>() && !reader::in_empty_reply(&focus))
                 });
                 if !w.on_board() || !w.board.shows_reader() || typing {
                     return glib::Propagation::Proceed;
