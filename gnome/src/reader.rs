@@ -75,7 +75,7 @@ impl Window {
                 .title(&subject)
                 .description("This kind of message can't be shown here yet.")
                 .build();
-            self.show(&status, &subject, "mail-read-symbolic", target);
+            self.show(&thread_id, &status, &subject, "mail-read-symbolic", target);
             return;
         };
         glib::spawn_future_local(async move {
@@ -97,7 +97,7 @@ impl Window {
             let view = self
                 .clone()
                 .conversation(&ids, &thread_id, &subject, &messages, starred, place);
-            self.show(&view, &subject, "mail-read-symbolic", target);
+            self.show(&thread_id, &view, &subject, "mail-read-symbolic", target);
 
             // Opening a conversation reads it, as in Gmail.
             if thread["unread_count"].as_u64().unwrap_or(0) > 0 {
