@@ -50,8 +50,12 @@ impl<P: Clone + PartialEq> Preview<P> {
         self.page.borrow().clone()
     }
 
-    /// The tab other than the preview one showing `thread`, if any.
+    /// The tab other than the preview one showing `thread`, if any. No
+    /// conversation ("") is in none, though drafts show it.
     pub fn kept<V: View<Page = P>>(&self, view: &V, thread: &str) -> Option<P> {
+        if thread.is_empty() {
+            return None;
+        }
         let preview = self.page();
         view.pages()
             .into_iter()
@@ -347,5 +351,12 @@ mod tests {
         assert!(kept);
         assert_eq!(preview.page(), None);
         assert_eq!(preview.kept(&row, "a"), Some(page));
+    }
+
+    #[test]
+    fn no_conversation_is_kept_in_a_draft() {
+        let (row, preview) = (Row::default(), Preview::default());
+        row.append("", ());
+        assert_eq!(preview.kept(&row, ""), None);
     }
 }

@@ -867,8 +867,9 @@ impl Window {
         window.add_controller(search_key);
 
         // Esc closes the conversation on the board, as in Meron: the one in
-        // the preview tab, else the tab in front. The pane goes with the
-        // last tab. Not while typing, where Esc belongs to the field.
+        // the preview tab, else the tab in front if it shows one, never a
+        // draft. The pane goes with the last tab. Not while typing, where Esc
+        // belongs to the field.
         let esc_key = gtk::ShortcutController::new();
         let w = this.clone();
         esc_key.add_shortcut(gtk::Shortcut::new(
@@ -879,7 +880,11 @@ impl Window {
                 if !w.on_board() || !w.board.shows_reader() || typing {
                     return glib::Propagation::Proceed;
                 }
-                let page = w.preview.page().or_else(|| w.tabs.selected_page());
+                let page = w.preview.page().or_else(|| {
+                    w.tabs
+                        .selected_page()
+                        .filter(|page| page.keyword().is_some_and(|thread| !thread.is_empty()))
+                });
                 match page {
                     Some(page) => {
                         w.tabs.close_page(&page);
@@ -1976,7 +1981,7 @@ impl Window {
             Target::Current => {
                 let (page, kept) = self.preview.show(&self.tabs, thread_id, content);
                 if kept {
-                    *self.open_thread_id.borrow_mut() = None;
+                    self.settle(thread_id);
                 }
                 page
             }
@@ -1985,7 +1990,7 @@ impl Window {
                 let page = self.preview.open(&self.tabs, thread_id, content);
                 // The preview tab's own conversation: it was kept instead.
                 if preview.as_ref() == Some(&page) {
-                    *self.open_thread_id.borrow_mut() = None;
+                    self.settle(thread_id);
                 }
                 page
             }
@@ -2026,9 +2031,18 @@ impl Window {
     }
 
     fn kept(&self, page: &adw::TabPage) {
-        *self.open_thread_id.borrow_mut() = None;
+        self.settle(&page.keyword().unwrap_or_default());
         self.set_tab_tooltip(page);
         self.mark_preview_tab();
+    }
+
+    /// Forget the pick being loaded once `thread_id` is shown for good, but
+    /// not a later pick still on its way.
+    fn settle(&self, thread_id: &str) {
+        let mut open = self.open_thread_id.borrow_mut();
+        if open.as_deref() == Some(thread_id) {
+            *open = None;
+        }
     }
 
     /// Whether `widget` is shown in the following tab.
