@@ -10,7 +10,7 @@ use crate::fold::{self, Bodies, FoldBox};
 use adw::prelude::*;
 use base64::Engine;
 use chrono::{Local, NaiveDate, TimeZone};
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,6 +21,10 @@ use webkit::prelude::*;
 /// core gives its inline images point at the `meron-media` scheme, which
 /// serves the attachment files.
 const MAIL_BASE: &str = "meron-media://mail/";
+
+/// How much of a conversation's top the floating actions cover: their
+/// 12px gap above and their pill, as in Meron (see style.rs).
+const TOOLBAR_COVER: i32 = 12 + 46;
 
 /// How a conversation's bubbles show their messages: the text the core reads
 /// out of them, or each message's original formatting.
@@ -118,7 +122,7 @@ impl Window {
         messages: &[Value],
         starred: bool,
         place: Place,
-    ) -> gtk::Box {
+    ) -> gtk::Overlay {
         let reply = Draft::reply(&ids.account, messages, subject);
         let forward = Draft::forward(&ids.account, messages, subject);
         let other = messages
@@ -140,7 +144,11 @@ impl Window {
         // where the conversation stays, and the floating "Show less" (see
         // fold).
         let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
-        let scroll = scrolled(&readable(&column, "conversation"));
+        // Room at the top for the actions floating there (see below).
+        column.set_margin_top(TOOLBAR_COVER + 14);
+        let room = readable(&column, "conversation");
+        room.add_css_class("under-toolbar");
+        let scroll = scrolled(&room);
         let (bodies, conversation) = Bodies::new(&scroll, true);
         // Grows by the replies sent from here, shown before the server has
         // the Sent copy.
@@ -185,7 +193,7 @@ impl Window {
             .iter()
             .any(|message| !str_of(message, "body_html").is_empty())
             .then(|| fill.clone());
-        let header = self.clone().conversation_header(
+        let (header, actions, more) = self.clone().conversation_header(
             ids,
             thread_id,
             subject,
@@ -199,6 +207,10 @@ impl Window {
         );
         column.append(&header);
         column.append(&bubbles);
+        // Room at the end, as tall as the reply floating over it, so the
+        // last message can scroll up clear of it.
+        let end = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.append(&end);
 
         // The quick reply is as wide as the conversation above it.
         let sent = {
@@ -217,14 +229,59 @@ impl Window {
         let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
         width.add_widget(&column);
         width.add_widget(&reply);
-        let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        view.append(&conversation);
-        view.append(&readable(&reply, "quick-reply-row"));
-        view
+
+        // As in Meron, the conversation scrolls on under the controls
+        // floating over it: the actions at the top, over a veil fading into
+        // the messages, and the reply at the bottom, over the same veil
+        // mirrored.
+        let veil = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        veil.add_css_class("toolbar-veil");
+        veil.set_valign(gtk::Align::Start);
+        veil.set_can_target(false);
+        conversation.add_overlay(&veil);
+        actions.set_halign(gtk::Align::Start);
+        more.set_halign(gtk::Align::End);
+        for pill in [&actions, &more] {
+            pill.add_css_class("toolbar-pill");
+            pill.set_valign(gtk::Align::Start);
+            conversation.add_overlay(pill);
+        }
+        // Only the reply box itself takes the pointer: the conversation
+        // showing through around it can still be clicked, and scrolled.
+        let band = readable(&reply, "reply-band");
+        band.pass_through();
+        band.set_valign(gtk::Align::End);
+        conversation.add_overlay(&band);
+        // The wheel over the box scrolls the conversation, unless what is
+        // written there scrolls itself.
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let scrolls = scroll.downgrade();
+        wheel.connect_scroll(move |wheel, _, dy| {
+            let Some(scroll) = scrolls.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let adjustment = scroll.vadjustment();
+            // As far as GTK's own scrolling goes for a wheel's click.
+            let step = match wheel.unit() {
+                gdk::ScrollUnit::Wheel => adjustment.page_size().powf(2.0 / 3.0),
+                _ => 1.0,
+            };
+            adjustment.set_value(adjustment.value() + dy * step);
+            glib::Propagation::Stop
+        });
+        reply.add_controller(wheel);
+        let height = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+        height.add_widget(&end);
+        height.add_widget(&band);
+        // The box itself, not the veil around it, which still shows through.
+        bodies.set_covers(TOOLBAR_COVER, &reply);
+        conversation
     }
 
     /// Subject, who takes part, and Meron's conversation actions: archive,
     /// delete, add to Tasks, star, and more.
+    /// Returns the header to scroll with the conversation, and the actions to
+    /// float over it: archive to star at the start, more at the end.
     #[allow(clippy::too_many_arguments)]
     fn conversation_header(
         self: Rc<Self>,
@@ -238,7 +295,7 @@ impl Window {
         forward: &Draft,
         place: Place,
         formatting: Option<ShowFormatted>,
-    ) -> gtk::Box {
+    ) -> (gtk::Box, gtk::Box, gtk::Box) {
         let mut people: Vec<String> = Vec::new();
         for message in messages {
             let name = sender_name(message);
@@ -267,7 +324,6 @@ impl Window {
         ));
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        actions.set_valign(gtk::Align::Start);
         if place.archivable {
             let archive = round_button("folder-symbolic", "Archive");
             let (w, params) = (self.clone(), ids.params());
@@ -490,7 +546,8 @@ impl Window {
                 w.reload_quiet();
             });
         });
-        actions.append(&more);
+        let more_pill = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        more_pill.append(&more);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         header.add_css_class("conversation-head");
@@ -498,8 +555,7 @@ impl Window {
         avatar.set_valign(gtk::Align::Start);
         header.append(&avatar);
         header.append(&names);
-        header.append(&actions);
-        header
+        (header, actions, more_pill)
     }
 
     /// Meron's quick reply: write below the conversation and send, with the

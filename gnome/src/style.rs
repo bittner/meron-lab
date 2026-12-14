@@ -291,6 +291,37 @@ entry.with-options {
 .conversation-head {
   margin-bottom: 4px;
 }
+/* The actions float over the conversation's top, as in Meron: opaque
+   pills over a veil fading into the messages, which scroll on under them.
+   The reply floats over the end, over the veil mirrored. */
+/* Its room under the actions is the column's own margin (reader.rs). */
+.conversation.under-toolbar {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.toolbar-pill {
+  margin: 12px 20px 0 12px;
+  padding: 4px;
+  border-radius: 999px;
+  background-color: var(--window-bg-color);
+  box-shadow: 0 0 0 1px var(--border-color), 0 2px 8px var(--shade-color);
+}
+/* Fading to the same color, see-through: towards "transparent", which is
+   black, the veil would darken on its way. */
+.toolbar-veil {
+  min-height: 64px;
+  margin-right: 12px;
+  background-image: linear-gradient(to bottom,
+    alpha(var(--window-bg-color), 0.75) 50%,
+    alpha(var(--window-bg-color), 0));
+}
+.reply-band {
+  padding: 8px 12px 14px;
+  margin-right: 12px;
+  background-image: linear-gradient(to bottom,
+    alpha(var(--window-bg-color), 0) 12px,
+    alpha(var(--window-bg-color), 0.8) 28px);
+}
 .day-separator {
   margin: 10px 0 2px;
 }
@@ -331,11 +362,11 @@ entry.with-options {
   padding: 0 8px;
   letter-spacing: 1px;
 }
-.quick-reply-row {
-  margin: 0 12px 14px;
-}
+/* Opaque, as it floats over the conversation: Adwaita's card color can be
+   see-through (dark style), so it is laid over the window's own. */
 .quick-reply {
-  background-color: var(--card-bg-color);
+  background-color: var(--window-bg-color);
+  background-image: linear-gradient(var(--card-bg-color), var(--card-bg-color));
   box-shadow: 0 0 0 1px var(--card-shade-color), 0 2px 6px var(--card-shade-color);
   border-radius: 22px;
   padding: 4px;
