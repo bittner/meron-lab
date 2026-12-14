@@ -326,6 +326,23 @@ impl Window {
         }
     }
 
+    /// Opens the contacts at the side, showing `address`.
+    pub fn show_contact(self: &Rc<Self>, address: &str) {
+        self.panels.contacts_search.set_text(address);
+        self.set_panel("contacts");
+    }
+
+    /// Searches the mail for messages with `address`, where the list or
+    /// the board is shown.
+    pub fn messages_with(&self, address: &str) {
+        let search = if self.on_board() {
+            &self.board.search
+        } else {
+            &self.search
+        };
+        search.set_text(address);
+    }
+
     pub fn panel(&self) -> String {
         self.panel_action
             .state()

@@ -371,6 +371,40 @@ entry.with-options {
   border-radius: 22px;
   padding: 4px;
 }
+/* A conversation's details, in a panel at its side, as in Meron. */
+.details-side {
+  border-left: 1px solid var(--border-color);
+  background-color: var(--sidebar-bg-color);
+}
+.details-panel {
+  margin: 18px 16px;
+}
+/* A person's "new message" shows while pointing at them, as in Meron. */
+.person-row .on-hover {
+  opacity: 0;
+}
+.person-row:hover .on-hover,
+.person-row .on-hover:focus-visible {
+  opacity: 1;
+}
+.person-row .copy-address {
+  min-height: 0;
+  min-width: 0;
+  padding: 0 4px;
+  -gtk-icon-size: 12px;
+}
+.you-badge {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.7em;
+  font-weight: 700;
+  color: var(--accent-color);
+  background-color: alpha(var(--accent-bg-color), 0.15);
+}
+.details-picture {
+  padding: 0;
+  border-radius: 8px;
+}
 /* Whom the reply goes to, small, against the send button. */
 .quick-reply .recipients {
   min-height: 0;
