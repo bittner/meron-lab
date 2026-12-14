@@ -208,7 +208,12 @@ impl Window {
                 fill(shows_formatted.get());
             })
         };
-        let reply = self.quick_reply(&other, &reply, sent);
+        let reply = self.quick_reply(
+            &other,
+            &reply,
+            crate::compose::reply_all_extras(messages.borrow().as_slice()),
+            sent,
+        );
         let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
         width.add_widget(&column);
         width.add_widget(&reply);
@@ -503,6 +508,7 @@ impl Window {
         self: &Rc<Self>,
         other: &str,
         reply: &Draft,
+        extras: Vec<String>,
         sent: Rc<dyn Fn(Value)>,
     ) -> gtk::Box {
         let text = gtk::TextView::builder()
@@ -513,9 +519,12 @@ impl Window {
             .right_margin(4)
             .accepts_tab(false)
             .build();
-        // A text view has no placeholder of its own.
+        // A text view has no placeholder of its own. This one sits where the
+        // first line, and the cursor, are.
         let hint = label(&format!("Reply to {other}"), &["dim-label"]);
         hint.set_margin_start(4);
+        hint.set_margin_top(9);
+        hint.set_valign(gtk::Align::Start);
         hint.set_can_target(false);
         let overlay = gtk::Overlay::builder().child(&text).build();
         overlay.add_overlay(&hint);
@@ -539,11 +548,13 @@ impl Window {
         send.add_css_class("suggested-action");
         send.set_sensitive(false);
         for button in [&attach, &full, &send] {
-            button.set_valign(gtk::Align::End);
+            button.set_valign(gtk::Align::Center);
         }
+        // Whom Reply all would add, copied in from the recipients' line.
+        let added: Rc<RefCell<Vec<String>>> = Rc::default();
 
         // The files sit in the reply's card, above what is written.
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
         card.add_css_class("quick-reply");
 
         let buffer = text.buffer();
@@ -587,6 +598,7 @@ impl Window {
         // The draft moves to a tab of its own, as Meron's full editor does.
         let (w, draft) = (self.clone(), reply.clone());
         let (moving, moving_files) = (buffer.clone(), attachments.clone());
+        let moving_added = added.clone();
         full.connect_clicked(move |_| {
             let body = moving
                 .text(&moving.start_iter(), &moving.end_iter(), false)
@@ -598,6 +610,7 @@ impl Window {
             let opened = w.compose(Draft {
                 body,
                 attachments: moving_files.files(),
+                cc: crate::compose::cc_with(&draft.cc, &moving_added.borrow()),
                 ..draft.clone()
             });
             if opened {
@@ -606,8 +619,13 @@ impl Window {
             }
         });
 
+        let (recipients, plain_again) =
+            recipients_line(reply, extras, added.clone(), full.clone()).unzip();
+
         // feature: compose.send
         let (w, draft) = (self.clone(), reply.clone());
+        let sending_added = added.clone();
+        let plain_again = plain_again.clone();
         let (sending, button) = (buffer.clone(), send.clone());
         let (writing, to_full) = (text.clone(), full.clone());
         let (files, attaching) = (attachments.clone(), attach.clone());
@@ -642,6 +660,7 @@ impl Window {
             let draft = Draft {
                 body,
                 attachments: files.files(),
+                cc: crate::compose::cc_with(&draft.cc, &sending_added.borrow()),
                 ..draft.clone()
             };
             let (w, sending, button, writing, to_full, attaching, files, busy, sent) = (
@@ -655,6 +674,7 @@ impl Window {
                 busy.clone(),
                 sent.clone(),
             );
+            let plain_again = plain_again.clone();
             glib::spawn_future_local(async move {
                 // The files as they are now, read again: one may have
                 // changed since it was attached.
@@ -678,6 +698,10 @@ impl Window {
                     Ok(result) => {
                         sending.set_text("");
                         files.clear();
+                        // The next reply starts as a plain one, as in Meron.
+                        if let Some(plain_again) = &plain_again {
+                            plain_again();
+                        }
                         // Shown as sent until the conversation reads the
                         // copy from the server.
                         let attachments: Vec<Value> = draft
@@ -720,12 +744,21 @@ impl Window {
         ));
         text.add_controller(keys);
 
+        // As in Meron: the text has the box's whole width, and the buttons a
+        // line of their own below it, with whom the reply goes to against
+        // the send button.
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         bar.append(&attach);
-        bar.append(&scroll);
         bar.append(&full);
+        let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        gap.set_hexpand(true);
+        bar.append(&gap);
+        if let Some(recipients) = &recipients {
+            bar.append(recipients);
+        }
         bar.append(&send);
         card.append(attachments.widget());
+        card.append(&scroll);
         card.append(&bar);
         attachments.accept_drops(&card, &self.toasts);
         card
@@ -1144,6 +1177,117 @@ pub(crate) fn plain_body(message: &Value, fold: &FoldBox) {
             toggle.set_active(false);
         }
     });
+}
+
+/// Whom the quick reply goes to, as in Meron: a plain reply keeps the Cc
+/// and drops the other recipients, worth seeing before it goes out. The
+/// line opens the full editor, where the addresses can be changed. When
+/// Reply all would reach more people, it lists them instead, each to copy
+/// in on this reply with a click, and the editor is one item further down:
+/// Meron lists them on hover, which GNOME has no menus for. None when the
+/// reply has nobody to go to.
+fn recipients_line(
+    reply: &Draft,
+    extras: Vec<String>,
+    added: Rc<RefCell<Vec<String>>>,
+    full: gtk::Button,
+) -> Option<(gtk::Widget, Rc<dyn Fn()>)> {
+    if reply.to.trim().is_empty() {
+        return None;
+    }
+    let shown = gtk::Label::builder()
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let (to, cc) = (reply.to.clone(), reply.cc.clone());
+    let show = {
+        let (shown, added) = (shown.clone(), added.clone());
+        move || {
+            let cc = crate::compose::cc_with(&cc, &added.borrow());
+            let mut markup = format!(
+                "<b>To</b> {}",
+                glib::markup_escape_text(&crate::compose::summarize_addresses(&to))
+            );
+            if !cc.is_empty() {
+                markup.push_str(&format!(
+                    "  <b>Cc</b> {}",
+                    glib::markup_escape_text(&crate::compose::summarize_addresses(&cc))
+                ));
+            }
+            shown.set_markup(&markup);
+            // Everyone, spelled out.
+            shown.set_tooltip_text(Some(&crate::compose::cc_with(&to, &[cc])));
+        }
+    };
+    show();
+    if extras.is_empty() {
+        let button = gtk::Button::builder().child(&shown).build();
+        button.add_css_class("flat");
+        button.add_css_class("recipients");
+        button.connect_clicked(move |_| full.emit_clicked());
+        // Nobody to copy in, so nothing to forget.
+        return Some((button.upcast(), Rc::new(|| {})));
+    }
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let popover = gtk::Popover::builder()
+        .child(&list)
+        .has_arrow(false)
+        .build();
+    let button = gtk::MenuButton::builder()
+        .child(&shown)
+        .popover(&popover)
+        .direction(gtk::ArrowType::Up)
+        .tooltip_text("Recipients")
+        .build();
+    button.add_css_class("flat");
+    button.add_css_class("recipients");
+    let item = |child: &gtk::Widget| {
+        let item = gtk::Button::builder().child(child).build();
+        item.add_css_class("flat");
+        list.append(&item);
+        item
+    };
+    let mut copies = Vec::new();
+    for entry in extras {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let cc = label("Cc", &["dim-label"]);
+        cc.add_css_class("heading");
+        row.append(&cc);
+        row.append(&label(&crate::compose::address_name(&entry), &[]));
+        let copy = item(row.upcast_ref());
+        copy.set_tooltip_text(Some(&entry));
+        let (added, show, menu) = (added.clone(), show.clone(), popover.clone());
+        copy.connect_clicked(move |copy| {
+            menu.popdown();
+            copy.set_visible(false);
+            added.borrow_mut().push(entry.clone());
+            show();
+        });
+        copies.push(copy);
+    }
+    list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let edit = item(
+        adw::ButtonContent::builder()
+            .icon_name("view-fullscreen-symbolic")
+            .label("Edit Recipients…")
+            .halign(gtk::Align::Start)
+            .build()
+            .upcast_ref(),
+    );
+    let menu = popover.clone();
+    edit.connect_clicked(move |_| {
+        menu.popdown();
+        full.emit_clicked();
+    });
+    // Forgets whom this reply copied in, offering them again.
+    let plain_again: Rc<dyn Fn()> = Rc::new(move || {
+        added.borrow_mut().clear();
+        for copy in &copies {
+            copy.set_visible(true);
+        }
+        show();
+    });
+    Some((button.upcast(), plain_again))
 }
 
 /// `text` cut at `at`, counted in UTF-16 units as the core gives quote

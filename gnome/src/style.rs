@@ -340,9 +340,20 @@ entry.with-options {
   border-radius: 22px;
   padding: 4px;
 }
+/* Whom the reply goes to, small, against the send button. */
+.quick-reply .recipients {
+  min-height: 0;
+  padding: 2px 8px;
+  border-radius: 8px;
+}
 .quick-reply textview,
 .quick-reply textview text {
   background: none;
+}
+/* A scrollbar is never shorter than its slider, and Adwaita's is taller
+   than a line: shorter here, the box is one line high until it scrolls. */
+.quick-reply scrollbar.vertical slider {
+  min-height: 12px;
 }
 
 /* Files going out with a message, each a chip to take out again. */
