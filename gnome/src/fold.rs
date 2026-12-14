@@ -319,6 +319,8 @@ mod imp {
         pub less: OnceCell<gtk::Button>,
         pub bodies: OnceCell<Weak<Bodies>>,
         pub close_quote: RefCell<Option<Box<dyn Fn()>>>,
+        /// The search match it is on in this body, if any.
+        pub search: RefCell<Option<String>>,
         /// Takes the whole width it is offered, as a feed post does, rather
         /// than being as wide as its text, as a bubble is.
         pub fills_width: Cell<bool>,
@@ -544,9 +546,25 @@ impl FoldBox {
         }
     }
 
+    /// The conversation's search is on match `key` in this body, or not.
+    pub fn set_search(&self, key: Option<&str>) {
+        let imp = self.imp();
+        if imp.search.borrow().as_deref() == key {
+            return;
+        }
+        imp.search.replace(key.map(str::to_string));
+        let opens = key.is_some() && !self.fold().is_open();
+        self.fold().search(key);
+        if opens {
+            self.hold();
+        }
+        self.refresh();
+    }
+
     fn show_less(&self) {
         let imp = self.imp();
-        if self.fold().less(None)
+        let search = imp.search.borrow().clone();
+        if self.fold().less(search.as_deref())
             && let Some(close) = imp.close_quote.borrow().as_ref()
         {
             close();
@@ -738,6 +756,36 @@ impl Bodies {
         cover
             .compute_bounds(&overlay)
             .map_or(0, |bounds| (overlay.height() - bounds.y() as i32).max(0))
+    }
+
+    /// Scrolls so the stretch `y` to `y + height` of `widget` shows, clear of
+    /// the controls floating over the view, unless it already does.
+    pub fn show_at(&self, widget: &gtk::Widget, y: f64, height: f64) {
+        let Some(scroll) = self.scroll.upgrade() else {
+            return;
+        };
+        let Some(content) = scroll
+            .child()
+            .and_downcast::<gtk::Viewport>()
+            .and_then(|viewport| viewport.child())
+        else {
+            return;
+        };
+        let Some(bounds) = widget.compute_bounds(&content) else {
+            return;
+        };
+        self.hold();
+        let adjustment = scroll.vadjustment();
+        let top = f64::from(bounds.y()) + y;
+        let covered_top = f64::from(self.top_cover.get());
+        let view_top = adjustment.value() + covered_top;
+        let view_bottom =
+            adjustment.value() + adjustment.page_size() - f64::from(self.bottom_covered());
+        if top < view_top || top + height > view_bottom {
+            let room = view_bottom - view_top;
+            let value = top - covered_top - (room - height) / 2.0;
+            adjustment.set_value(value.clamp(0.0, adjustment.upper() - adjustment.page_size()));
+        }
     }
 
     /// Keeps the conversation where it is, rather than at its end.
