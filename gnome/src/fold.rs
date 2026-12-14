@@ -1,0 +1,870 @@
+//! Folding a long message in its bubble, as Meron does: the first lines,
+//! fading out, above "… N more lines", which opens it in place; "Show less"
+//! folds it again. Opening its quote ("•••") opens the whole message too, and
+//! "Show less" undoes whatever opened it. Meron's spec/long-message-fold.json
+//! describes this for every frontend; the tests below replay it against
+//! [`Fold`].
+
+use adw::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{gdk, glib, graphene, gsk};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
+use std::thread::LocalKey;
+
+/// How tall a folded body is, as in Meron.
+pub const FOLD_HEIGHT: i32 = 360;
+/// A body hiding fewer lines than this shows whole: folding it would save
+/// less room than the button takes.
+const MIN_FOLDED_LINES: i32 = 3;
+const FADE_HEIGHT: f32 = 48.0;
+
+/// How many lines of a body `content` tall a fold would hide, or 0 when it
+/// is short enough to show whole.
+pub fn folded_line_count(content: i32, line: i32) -> i32 {
+    if line <= 0 || content <= FOLD_HEIGHT {
+        return 0;
+    }
+    let hidden = (content - FOLD_HEIGHT + line - 1) / line;
+    if hidden >= MIN_FOLDED_LINES {
+        hidden
+    } else {
+        0
+    }
+}
+
+type Keys = RefCell<HashSet<String>>;
+
+thread_local! {
+    // What the reader opened this session, by message, so a conversation
+    // shown again comes back the way it was left.
+    static OPEN: Keys = RefCell::default();
+    static QUOTE_OPEN: Keys = RefCell::default();
+    // Bodies whose quote was opened while they were open: "Show less" closes
+    // it again.
+    static QUOTE_OPENED: Keys = RefCell::default();
+    // The key of a sent reply's stand-in, by the id of the server's copy that
+    // took its place.
+    static SENT_COPIES: RefCell<HashMap<String, String>> = RefCell::default();
+    // Sent replies shown before the server has them: id, what they say, and
+    // when they were sent.
+    static STAND_INS: RefCell<Vec<(String, String, i64)>> = RefCell::default();
+}
+
+/// How far the server's clock may be behind this computer's.
+const CLOCK_SLACK: i64 = 5 * 60;
+
+/// A sent reply shown before the server has it, saying `body`, sent at
+/// `sent_at`: its id. The server's copy, once read, keeps what the reader
+/// opened in it ([`adopt_sent_copy`]).
+pub fn stand_in(body: &str, sent_at: i64) -> String {
+    STAND_INS.with_borrow_mut(|stand_ins| {
+        let id = format!("local-send-{}", stand_ins.len() + 1);
+        stand_ins.push((id.clone(), body.trim().to_string(), sent_at));
+        id
+    })
+}
+
+/// Message `id`, read from the server, is the copy of a sent reply shown
+/// before as a stand-in, when it is one of mine saying what that said, from
+/// no earlier than that was sent: it takes over the stand-in's state.
+/// Servers may rewrite the Message-ID, so what it says, and when, decides:
+/// an older "Thanks" elsewhere is another message.
+pub fn adopt_sent_copy(id: &str, outgoing: bool, body: &str, date: i64) {
+    if !outgoing || SENT_COPIES.with_borrow(|copies| copies.contains_key(id)) {
+        return;
+    }
+    let body = body.trim_start();
+    let found = STAND_INS.with_borrow_mut(|stand_ins| {
+        let at = stand_ins.iter().position(|(_, said, sent_at)| {
+            !said.is_empty() && body.starts_with(said.as_str()) && date >= sent_at - CLOCK_SLACK
+        })?;
+        Some(stand_ins.remove(at).0)
+    });
+    if let Some(local) = found {
+        record_sent_copy(id, &local);
+    }
+}
+
+/// Runs `f` once the window `widget` is in has laid out what changed, before
+/// it is drawn: where things are on screen is known only then. What `f`
+/// changes in turn is laid out again for the same frame, so the reader never
+/// sees a frame of it half done.
+pub fn after_layout(widget: &impl IsA<gtk::Widget>, f: impl FnOnce() + 'static) {
+    let Some(clock) = widget.frame_clock() else {
+        // Not shown yet: no frame to wait for.
+        glib::idle_add_local_once(f);
+        return;
+    };
+    let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let f = Cell::new(Some(f));
+    let id = clock.connect_layout({
+        let handler = handler.clone();
+        move |clock| {
+            if let Some(id) = handler.take() {
+                clock.disconnect(id);
+            }
+            if let Some(f) = f.take() {
+                f();
+            }
+        }
+    });
+    handler.set(Some(id));
+    clock.request_phase(gdk::FrameClockPhase::LAYOUT);
+}
+
+fn remember(keys: &'static LocalKey<Keys>, key: &str, on: bool) {
+    keys.with_borrow_mut(|keys| {
+        if on {
+            keys.insert(key.to_string());
+        } else {
+            keys.remove(key);
+        }
+    });
+}
+
+fn remembered(keys: &'static LocalKey<Keys>, key: &str) -> bool {
+    keys.with_borrow(|keys| keys.contains(key))
+}
+
+/// The server's copy `copy_id` of a sent reply took the place of the bubble
+/// `local_id`: it keeps what the reader opened there.
+pub fn record_sent_copy(copy_id: &str, local_id: &str) {
+    if copy_id != local_id {
+        let key = key_for(local_id);
+        SENT_COPIES.with_borrow_mut(|copies| copies.insert(copy_id.to_string(), key));
+    }
+}
+
+fn key_for(message_id: &str) -> String {
+    SENT_COPIES
+        .with_borrow(|copies| copies.get(message_id).cloned())
+        .unwrap_or_else(|| message_id.to_string())
+}
+
+/// Whether a message's body is open, and what opened it: the fold's
+/// decisions, apart from the widgets.
+pub struct Fold {
+    key: String,
+    /// The search match the reader folded the body over: "Show less" wins
+    /// over the search until it moves on.
+    dismissed: RefCell<Option<String>>,
+}
+
+impl Fold {
+    pub fn new(message_id: &str) -> Self {
+        Self {
+            key: key_for(message_id),
+            dismissed: RefCell::default(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        remembered(&OPEN, &self.key)
+    }
+
+    pub fn quote_is_open(&self) -> bool {
+        remembered(&QUOTE_OPEN, &self.key)
+    }
+
+    /// Whether a body that is `long` shows folded, while the search is
+    /// parked on match `search` in it.
+    pub fn folded(&self, long: bool, search: Option<&str>) -> bool {
+        let held = search.is_some() && search != self.dismissed.borrow().as_deref();
+        long && !self.is_open() && !held
+    }
+
+    /// "… N more lines".
+    pub fn more(&self) {
+        remember(&OPEN, &self.key, true);
+    }
+
+    /// "Show less", while the search is parked on match `search` in the
+    /// body, or not. Returns whether it closed the quote too.
+    pub fn less(&self, search: Option<&str>) -> bool {
+        let close = QUOTE_OPENED.with_borrow_mut(|keys| keys.remove(&self.key));
+        if close {
+            remember(&QUOTE_OPEN, &self.key, false);
+        }
+        if let Some(search) = search {
+            self.dismissed.replace(Some(search.to_string()));
+        }
+        remember(&OPEN, &self.key, false);
+        close
+    }
+
+    /// The reader opened the quote: the body opens too, to show it.
+    pub fn open_quote(&self) {
+        remember(&QUOTE_OPEN, &self.key, true);
+        remember(&QUOTE_OPENED, &self.key, true);
+        remember(&OPEN, &self.key, true);
+    }
+
+    pub fn close_quote(&self) {
+        remember(&QUOTE_OPEN, &self.key, false);
+    }
+
+    /// The search parked on match `search` in this body, or left it (None).
+    /// A body it opens stays open once it leaves.
+    pub fn search(&self, search: Option<&str>) {
+        match search {
+            None => {
+                self.dismissed.replace(None);
+            }
+            Some(search) => {
+                if self.dismissed.borrow().as_deref() != Some(search) {
+                    remember(&OPEN, &self.key, true);
+                }
+            }
+        }
+    }
+
+    /// Keyboard focus moved to something whose bottom edge is `bottom` from
+    /// the top of a body that is `long`. Below the fold, where nobody would
+    /// see it, that opens the body; above, the body stays as it is. Returns
+    /// whether it opened.
+    pub fn focused_at(&self, bottom: f64, long: bool) -> bool {
+        let opens = bottom > f64::from(FOLD_HEIGHT) && self.folded(long, None);
+        if opens {
+            remember(&OPEN, &self.key, true);
+        }
+        opens
+    }
+}
+
+/// Where the bottom edge of what has keyboard focus in `widget` is, from the
+/// top of `fold`. A message's text is one label with its links in it, so
+/// there it is the line the focused link is on, not the whole label. None
+/// for a web view, whose page reports this itself, or when it isn't shown.
+fn focus_bottom(widget: &gtk::Widget, fold: &FoldBox) -> Option<f64> {
+    if widget.is::<webkit::WebView>() {
+        return None;
+    }
+    let Some(label) = widget.downcast_ref::<gtk::Label>() else {
+        return widget
+            .compute_bounds(fold)
+            .map(|bounds| f64::from(bounds.y() + bounds.height()));
+    };
+    // A selectable label puts its cursor on the link it focuses.
+    let (cursor, _) = label.selection_bounds()?;
+    let text = label.layout().text();
+    let index = text
+        .char_indices()
+        .nth(usize::try_from(cursor).ok()?)
+        .map_or(text.len(), |(index, _)| index);
+    let line = label.layout().index_to_pos(i32::try_from(index).ok()?);
+    let (_, top) = label.layout_offsets();
+    let bottom = (line.y() + line.height()) as f32 / gtk::pango::SCALE as f32 + top as f32;
+    label
+        .compute_point(fold, &graphene::Point::new(0.0, bottom))
+        .map(|point| f64::from(point.y()))
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct FoldBox {
+        pub child: RefCell<Option<gtk::Widget>>,
+        pub folded: Cell<bool>,
+        pub content_height: Cell<i32>,
+        pub fold: OnceCell<Fold>,
+        pub more: OnceCell<gtk::Button>,
+        pub less: OnceCell<gtk::Button>,
+        pub bodies: OnceCell<Weak<Bodies>>,
+        pub close_quote: RefCell<Option<Box<dyn Fn()>>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for FoldBox {
+        const NAME: &'static str = "MeronFoldBox";
+        type Type = super::FoldBox;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for FoldBox {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().set_overflow(gtk::Overflow::Hidden);
+            // Unmeasured, a body starts folded, so a long one never shows
+            // whole for a moment before it folds.
+            self.folded.set(true);
+        }
+
+        fn dispose(&self) {
+            if let Some(child) = self.child.take() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for FoldBox {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let Some(child) = self.child.borrow().clone() else {
+                return (0, 0, -1, -1);
+            };
+            // Its width never depends on its height: asked how wide it must
+            // be to fit the fold, a wrapping label would answer "unwrapped".
+            // Its height is for the width it will get, at most its natural
+            // one: a bubble is as wide as its text, so asked for the whole
+            // row's width, the text would wrap less there than it will.
+            let for_size = match orientation {
+                gtk::Orientation::Horizontal => -1,
+                _ if for_size < 0 => for_size,
+                _ => for_size.min(child.measure(gtk::Orientation::Horizontal, -1).1),
+            };
+            let (min, natural, _, _) = child.measure(orientation, for_size);
+            if orientation == gtk::Orientation::Vertical && self.folded.get() {
+                (min.min(FOLD_HEIGHT), natural.min(FOLD_HEIGHT), -1, -1)
+            } else {
+                (min, natural, -1, -1)
+            }
+        }
+
+        // The content always gets its full height, so how tall it is doesn't
+        // depend on whether it is folded; the box cuts it off.
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let Some(child) = self.child.borrow().clone() else {
+                return;
+            };
+            let (_, natural, _, _) = child.measure(gtk::Orientation::Vertical, width);
+            child.allocate(width, natural.max(height), baseline, None);
+            if self.content_height.replace(natural) != natural {
+                // Not from within a layout pass: folding changes the layout.
+                let this = self.obj().downgrade();
+                after_layout(&*self.obj(), move || {
+                    if let Some(this) = this.upgrade() {
+                        this.refresh();
+                    }
+                });
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let Some(child) = self.child.borrow().clone() else {
+                return;
+            };
+            let this = self.obj();
+            let (width, height) = (this.width() as f32, this.height() as f32);
+            if !self.folded.get() || self.content_height.get() as f32 <= height {
+                this.snapshot_child(&child, snapshot);
+                return;
+            }
+            // Faded out towards the cut, whatever the bubble's color.
+            snapshot.push_mask(gsk::MaskMode::Alpha);
+            snapshot.append_linear_gradient(
+                &graphene::Rect::new(0.0, 0.0, width, height),
+                &graphene::Point::new(0.0, height - FADE_HEIGHT),
+                &graphene::Point::new(0.0, height),
+                &[
+                    gsk::ColorStop::new(0.0, gdk::RGBA::BLACK),
+                    gsk::ColorStop::new(1.0, gdk::RGBA::TRANSPARENT),
+                ],
+            );
+            snapshot.pop();
+            this.snapshot_child(&child, snapshot);
+            snapshot.pop();
+        }
+    }
+}
+
+glib::wrapper! {
+    /// A message body that folds when long: while folded, its content keeps
+    /// its full height (and so its layout), cut off at the fold. It owns the
+    /// fold's state and the buttons under it ([`FoldBox::new`]).
+    pub struct FoldBox(ObjectSubclass<imp::FoldBox>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl FoldBox {
+    /// The body of message `message_id` in a conversation's `bodies`, and the
+    /// box to put in the bubble: the body with "… N more lines" and "Show
+    /// less" under it. The content comes later ([`FoldBox::set_content`]):
+    /// its quote toggle opens the body too.
+    pub fn new(message_id: &str, bodies: &Rc<Bodies>) -> (Self, gtk::Box) {
+        let this: Self = glib::Object::new();
+        let more = gtk::Button::new();
+        let less = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("go-up-symbolic")
+                    .label("Show less")
+                    .build(),
+            )
+            .build();
+        for button in [&more, &less] {
+            button.add_css_class("fold-button");
+            button.set_halign(gtk::Align::End);
+            button.set_visible(false);
+        }
+        let weak = this.downgrade();
+        more.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.hold();
+                this.fold().more();
+                this.refresh();
+            }
+        });
+        let weak = this.downgrade();
+        less.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.show_less();
+            }
+        });
+        // A link or toggle reached with the keyboard below the fold opens
+        // the body, rather than having focus where nobody can see it. Only
+        // the keyboard: a click lands where the reader can see. An HTML
+        // mail's page says itself where its focused link is.
+        let keys = gtk::EventControllerKey::new();
+        let weak = this.downgrade();
+        keys.connect_key_released(move |_, _, _, _| {
+            let Some(this) = weak.upgrade() else { return };
+            let focused = this.root().and_then(|root| root.focus());
+            if let Some(bottom) = focused.and_then(|widget| focus_bottom(&widget, &this)) {
+                this.focused_at(bottom);
+            }
+        });
+        this.add_controller(keys);
+
+        let imp = this.imp();
+        let _ = imp.fold.set(Fold::new(message_id));
+        let _ = imp.more.set(more.clone());
+        let _ = imp.less.set(less.clone());
+        let _ = imp.bodies.set(Rc::downgrade(bodies));
+        bodies.add(&this);
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        root.append(&this);
+        root.append(&more);
+        root.append(&less);
+        (this, root)
+    }
+
+    pub fn fold(&self) -> &Fold {
+        self.imp().fold.get().expect("made by FoldBox::new")
+    }
+
+    /// Puts the body's content in, with the way to close its quote, if it
+    /// has one.
+    pub fn set_content(&self, content: &impl IsA<gtk::Widget>, close_quote: impl Fn() + 'static) {
+        let imp = self.imp();
+        if let Some(old) = imp.child.take() {
+            old.unparent();
+        }
+        content.set_parent(self);
+        imp.child.replace(Some(content.clone().upcast()));
+        imp.close_quote.replace(Some(Box::new(close_quote)));
+        self.queue_resize();
+    }
+
+    /// The reader opened the quote in the content.
+    pub fn quote_opened(&self) {
+        self.hold();
+        self.fold().open_quote();
+        self.refresh();
+    }
+
+    /// Something in the body took keyboard focus, its bottom edge this far
+    /// down the body.
+    pub fn focused_at(&self, bottom: f64) {
+        if self.fold().focused_at(bottom, self.hidden_lines() > 0) {
+            self.hold();
+            self.refresh();
+        }
+    }
+
+    fn bodies(&self) -> Option<Rc<Bodies>> {
+        self.imp().bodies.get().and_then(Weak::upgrade)
+    }
+
+    fn hold(&self) {
+        if let Some(bodies) = self.bodies() {
+            bodies.hold();
+        }
+    }
+
+    fn show_less(&self) {
+        let imp = self.imp();
+        if self.fold().less(None)
+            && let Some(close) = imp.close_quote.borrow().as_ref()
+        {
+            close();
+        }
+        self.refresh();
+        if let Some(bodies) = self.bodies() {
+            bodies.reveal(self.upcast_ref());
+        }
+    }
+
+    /// Its own "Show less", while it offers one.
+    fn showing_less(&self) -> Option<gtk::Button> {
+        self.imp()
+            .less
+            .get()
+            .filter(|less| less.is_visible())
+            .cloned()
+    }
+
+    fn hidden_lines(&self) -> i32 {
+        let metrics = self.pango_context().metrics(None, None);
+        let line = metrics.height() / gtk::pango::SCALE;
+        folded_line_count(self.imp().content_height.get(), line.max(1))
+    }
+
+    /// Folds or opens the body for its height now, and shows its buttons.
+    pub fn refresh(&self) {
+        let imp = self.imp();
+        let hidden = self.hidden_lines();
+        let measured = imp.content_height.get() > 0;
+        let folded = self.fold().folded(hidden > 0 || !measured, None);
+        if imp.folded.replace(folded) != folded {
+            self.queue_resize();
+        }
+        if let (Some(more), Some(less)) = (imp.more.get(), imp.less.get()) {
+            more.set_visible(folded && hidden > 0);
+            more.set_label(&if hidden == 1 {
+                "… 1 more line".to_string()
+            } else {
+                format!("… {hidden} more lines")
+            });
+            less.set_visible(hidden > 0 && self.fold().is_open());
+        }
+    }
+}
+
+/// The message bodies of one conversation and the view they scroll in. It
+/// stays at the latest message, as a chat does, until the reader scrolls or
+/// opens a long message, which then grows from where it sits; while an open
+/// message runs past the bottom of the view, its "Show less" floats there,
+/// so it is always at hand.
+pub struct Bodies {
+    pinned: Cell<bool>,
+    bodies: RefCell<Vec<glib::WeakRef<FoldBox>>>,
+    scroll: glib::WeakRef<gtk::ScrolledWindow>,
+    overlay: glib::WeakRef<gtk::Overlay>,
+    floating: gtk::Button,
+    /// The body the floating "Show less" folds.
+    under: RefCell<glib::WeakRef<FoldBox>>,
+    /// An update waits for the layout the change brings.
+    updating: Cell<bool>,
+}
+
+impl Bodies {
+    /// For the conversation `scroll` shows; returns the view to put in its
+    /// place: `scroll` with the floating "Show less" over it.
+    pub fn new(scroll: &gtk::ScrolledWindow) -> (Rc<Self>, gtk::Overlay) {
+        let floating = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("go-up-symbolic")
+                    .label("Show less")
+                    .build(),
+            )
+            .visible(false)
+            .build();
+        floating.add_css_class("fold-button");
+        floating.add_css_class("floating");
+        let overlay = gtk::Overlay::builder().child(scroll).build();
+        overlay.add_overlay(&floating);
+        let this = Rc::new(Self {
+            pinned: Cell::new(true),
+            bodies: RefCell::default(),
+            scroll: scroll.downgrade(),
+            overlay: overlay.downgrade(),
+            floating,
+            under: RefCell::default(),
+            updating: Cell::new(false),
+        });
+
+        let weak = Rc::downgrade(&this);
+        this.floating.connect_clicked(move |_| {
+            let under = weak
+                .upgrade()
+                .and_then(|this| this.under.borrow().upgrade());
+            if let Some(body) = under {
+                body.show_less();
+            }
+        });
+        // At the right edge of the message it folds, rather than the
+        // window's, which can be far off in a wide window.
+        let weak = Rc::downgrade(&this);
+        overlay.connect_get_child_position(move |overlay, widget| {
+            let this = weak.upgrade()?;
+            let body = this.under.borrow().upgrade()?;
+            let card = body.compute_bounds(overlay)?;
+            let (_, width, _, _) = widget.measure(gtk::Orientation::Horizontal, -1);
+            let (_, height, _, _) = widget.measure(gtk::Orientation::Vertical, width);
+            let right = (card.x() + card.width()) as i32;
+            Some(gdk::Rectangle::new(
+                right - width,
+                overlay.height() - height - 12,
+                width,
+                height,
+            ))
+        });
+        let adjustment = scroll.vadjustment();
+        let weak = Rc::downgrade(&this);
+        adjustment.connect_upper_notify(move |adjustment| {
+            let Some(this) = weak.upgrade() else { return };
+            if this.pinned.get() {
+                adjustment.set_value(adjustment.upper() - adjustment.page_size());
+            }
+            this.update_after_layout();
+        });
+        let weak = Rc::downgrade(&this);
+        adjustment.connect_page_size_notify(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.update_after_layout();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        adjustment.connect_value_changed(move |adjustment| {
+            let Some(this) = weak.upgrade() else { return };
+            let end = adjustment.upper() - adjustment.page_size();
+            this.pinned.set(adjustment.value() >= end - 2.0);
+            // Scrolling moves nothing in the content: no layout to wait for.
+            this.update();
+        });
+        // Lives as long as the view, which holds it: the bodies and signals
+        // above only point back to it.
+        let held = RefCell::new(Some(this.clone()));
+        overlay.connect_destroy(move |_| drop(held.take()));
+        (this, overlay)
+    }
+
+    fn add(&self, body: &FoldBox) {
+        let mut bodies = self.bodies.borrow_mut();
+        bodies.retain(|body| body.upgrade().is_some());
+        bodies.push(body.downgrade());
+    }
+
+    /// Keeps the conversation where it is, rather than at its end.
+    fn hold(&self) {
+        self.pinned.set(false);
+    }
+
+    /// Scrolls so the top of `widget`, with the bubble's head above it,
+    /// shows, when it is above the view.
+    fn reveal(&self, widget: &gtk::Widget) {
+        let Some(scroll) = self.scroll.upgrade() else {
+            return;
+        };
+        // Where it is in the view, which shows the conversation scrolled.
+        let Some(bounds) = widget.compute_bounds(&scroll) else {
+            return;
+        };
+        let top = f64::from(bounds.y()) - 48.0;
+        if top < 0.0 {
+            let adjustment = scroll.vadjustment();
+            adjustment.set_value((adjustment.value() + top).max(0.0));
+        }
+    }
+
+    /// Updates once the view is laid out for what changed: where things are
+    /// on screen is known only then.
+    fn update_after_layout(self: &Rc<Self>) {
+        let Some(scroll) = self.scroll.upgrade() else {
+            return;
+        };
+        if self.updating.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        after_layout(&scroll, move || {
+            if let Some(this) = weak.upgrade() {
+                this.updating.set(false);
+                this.update();
+            }
+        });
+    }
+
+    /// Floats the "Show less" of the open message running past the bottom of
+    /// the view, if one does.
+    fn update(&self) {
+        let Some(scroll) = self.scroll.upgrade() else {
+            return;
+        };
+        // In the content, which scrolling doesn't move: the view shows it
+        // from the adjustment's value on.
+        let Some(content) = scroll
+            .child()
+            .and_downcast::<gtk::Viewport>()
+            .and_then(|viewport| viewport.child())
+        else {
+            return;
+        };
+        let adjustment = scroll.vadjustment();
+        let bottom = adjustment.value() + adjustment.page_size();
+        let bodies: Vec<FoldBox> = self
+            .bodies
+            .borrow()
+            .iter()
+            .filter_map(|body| body.upgrade())
+            .collect();
+        let under = bodies.into_iter().find(|body| {
+            let Some(less) = body.showing_less() else {
+                return false;
+            };
+            let top = body
+                .compute_bounds(&content)
+                .map(|bounds| f64::from(bounds.y()));
+            let end = less
+                .compute_bounds(&content)
+                .map(|bounds| f64::from(bounds.y() + bounds.height()));
+            matches!((top, end), (Some(top), Some(end)) if top < bottom - 48.0 && end > bottom)
+        });
+        self.floating.set_visible(under.is_some());
+        if let Some(overlay) = self.overlay.upgrade() {
+            overlay.queue_allocate();
+        }
+        self.under
+            .replace(under.map(|body| body.downgrade()).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn a_sent_replys_copy_keeps_what_was_opened_in_its_stand_in() {
+        let local = stand_in("Thanks, see you then.", 1_000_000);
+        Fold::new(&local).more();
+        // An older message saying the same is another one.
+        adopt_sent_copy("server-0", true, "Thanks, see you then.", 900_000);
+        assert!(!Fold::new("server-0").is_open());
+        adopt_sent_copy(
+            "server-1",
+            true,
+            "Thanks, see you then.\n\n-- \nMe",
+            999_990,
+        );
+        assert!(Fold::new("server-1").is_open());
+        // Taken once: another copy saying the same is another message.
+        adopt_sent_copy("server-2", true, "Thanks, see you then.", 1_000_000);
+        assert!(!Fold::new("server-2").is_open());
+    }
+
+    #[test]
+    fn leaves_a_body_that_fits_whole() {
+        assert_eq!(folded_line_count(FOLD_HEIGHT, 20), 0);
+        assert_eq!(folded_line_count(100, 20), 0);
+    }
+
+    // Folding away a line or two would save less room than the button takes.
+    #[test]
+    fn leaves_a_body_just_over_the_fold_whole() {
+        assert_eq!(folded_line_count(FOLD_HEIGHT + 2 * 20, 20), 0);
+        assert_eq!(folded_line_count(FOLD_HEIGHT + 2 * 20 + 1, 20), 3);
+    }
+
+    /// Meron's spec/long-message-fold.json, from the checkout this is built
+    /// against.
+    fn spec() -> Value {
+        let path = concat!(env!("MERON_DIR"), "/spec/long-message-fold.json");
+        let text = std::fs::read_to_string(path).unwrap_or_else(|err| {
+            panic!("{path}: {err}; build against a Meron commit that has it (see meron.rev)")
+        });
+        serde_json::from_str(&text).expect("spec/long-message-fold.json is JSON")
+    }
+
+    fn applies(item: &Value) -> bool {
+        item["frontends"]
+            .as_array()
+            .is_none_or(|names| names.iter().any(|name| name == "gnome"))
+    }
+
+    /// Replays each scenario the way a bubble drives its fold: the quote's
+    /// state in the fold, a sent reply's copy through record_sent_copy.
+    #[test]
+    fn folds_follow_merons_spec() {
+        let spec = spec();
+        let scenarios = spec["scenarios"].as_array().expect("scenarios");
+        assert!(!scenarios.is_empty());
+        for (index, scenario) in scenarios.iter().enumerate().filter(|(_, it)| applies(it)) {
+            let name = scenario["name"].as_str().unwrap_or_default();
+            let mail = &scenario["mail"];
+            let answer_long = mail["answer"] == "long";
+            let quote_long = mail["quote"] == "long";
+            let mut id = format!("spec-{index}");
+            let mut fold = Fold::new(&id);
+            if mail["quoteOpen"] == true {
+                remember(&QUOTE_OPEN, &fold.key, true);
+            }
+            let mut search: Option<String> = None;
+            let check = |fold: &Fold, search: &Option<String>, want: &Value, at: &str| {
+                let long = answer_long || (quote_long && fold.quote_is_open());
+                if let Some(body) = want["body"].as_str() {
+                    let have = if fold.folded(long, search.as_deref()) {
+                        "folded"
+                    } else if long && fold.is_open() {
+                        "open"
+                    } else {
+                        "whole"
+                    };
+                    assert_eq!(have, body, "{name}, {at}: body");
+                }
+                if let Some(quote) = want["quote"].as_str() {
+                    let have = if fold.quote_is_open() {
+                        "open"
+                    } else {
+                        "closed"
+                    };
+                    assert_eq!(have, quote, "{name}, {at}: quote");
+                }
+            };
+            check(&fold, &search, &scenario["start"], "start");
+            let steps = scenario["steps"].as_array().expect("steps");
+            for (number, step) in steps.iter().filter(|step| applies(step)).enumerate() {
+                let action = step["do"].as_str().expect("do");
+                match action {
+                    "more" => fold.more(),
+                    "less" => {
+                        fold.less(search.as_deref());
+                    }
+                    "quote" => {
+                        if fold.quote_is_open() {
+                            fold.close_quote();
+                        } else {
+                            fold.open_quote();
+                        }
+                    }
+                    "search" => {
+                        let at = step["match"].as_u64().unwrap_or(0).to_string();
+                        fold.search(Some(&at));
+                        search = Some(at);
+                    }
+                    "searchAway" | "searchEnd" => {
+                        fold.search(None);
+                        search = None;
+                    }
+                    "sentCopy" => {
+                        let copy = format!("{id}-copy");
+                        record_sent_copy(&copy, &id);
+                        id = copy;
+                        fold = Fold::new(&id);
+                    }
+                    "focusBelow" | "focusAbove" => {
+                        let long = answer_long || (quote_long && fold.quote_is_open());
+                        let line = f64::from(FOLD_HEIGHT) / 10.0;
+                        let bottom = if action == "focusBelow" {
+                            f64::from(FOLD_HEIGHT) + line
+                        } else {
+                            f64::from(FOLD_HEIGHT) - line
+                        };
+                        fold.focused_at(bottom, long);
+                    }
+                    other => panic!("unknown step {other}"),
+                }
+                check(&fold, &search, step, &format!("step {number} ({action})"));
+            }
+        }
+    }
+}

@@ -312,6 +312,25 @@ entry.with-options {
   border: 1px dashed var(--accent-color);
   border-bottom-right-radius: 6px;
 }
+/* A long message's "… N more lines" and "Show less", and the "•••" over a
+   quoted tail, as in Meron: small pills. */
+.fold-button,
+.quote-toggle {
+  min-height: 0;
+  padding: 1px 10px;
+  border-radius: 999px;
+  font-size: 0.8em;
+  font-weight: 600;
+}
+.fold-button.floating {
+  background-color: var(--window-bg-color);
+  box-shadow: 0 0 0 1px var(--border-color), 0 2px 6px var(--shade-color);
+}
+.quote-toggle {
+  min-width: 0;
+  padding: 0 8px;
+  letter-spacing: 1px;
+}
 .quick-reply-row {
   margin: 0 12px 14px;
 }

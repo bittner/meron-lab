@@ -14,6 +14,7 @@ mod attachments;
 mod board;
 mod compose;
 mod core;
+mod fold;
 mod folders;
 mod panels;
 mod readable;
