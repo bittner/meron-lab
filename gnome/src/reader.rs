@@ -322,14 +322,40 @@ impl Window {
             thread_id.to_string(),
             subject.to_string(),
         );
+        // A second press while the first is still filing is dropped.
+        let filing = Rc::new(Cell::new(false));
         task.connect_clicked(move |_| {
-            let w = w.clone();
+            if filing.replace(true) {
+                return;
+            }
+            let (w, filing) = (w.clone(), filing.clone());
             let params = json!({ "title": title_text, "account": account, "thread_id": thread });
+            let thread = thread.clone();
             glib::spawn_future_local(async move {
-                match w.core.call("tasks.create", params).await {
-                    Ok(_) => w.toasts.add_toast(adw::Toast::new("Added to Tasks")),
-                    Err(err) => w.toasts.add_toast(adw::Toast::new(&err)),
-                }
+                // As in Meron: a conversation with a task still open is only
+                // pointed out, not added again. One whose task is done can
+                // be, as a new follow-up.
+                let open = w
+                    .core
+                    .call("tasks.forThread", json!({ "thread_id": thread }))
+                    .await
+                    .is_ok_and(|result| {
+                        result["tasks"].as_array().is_some_and(|tasks| {
+                            tasks
+                                .iter()
+                                .any(|task| !task["done"].as_bool().unwrap_or(false))
+                        })
+                    });
+                let toast = if open {
+                    "Already in Tasks".to_string()
+                } else {
+                    match w.core.call("tasks.create", params).await {
+                        Ok(_) => "Added to Tasks".to_string(),
+                        Err(err) => err,
+                    }
+                };
+                w.toasts.add_toast(adw::Toast::new(&toast));
+                filing.set(false);
             });
         });
         actions.append(&task);

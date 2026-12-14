@@ -708,6 +708,11 @@ impl Window {
                             w.mail_changed();
                         }
                     }
+                    "tasks.changed" => {
+                        if let Some(w) = w.upgrade() {
+                            w.tasks_changed();
+                        }
+                    }
                     "mail.syncError" => {
                         if let Some(w) = w.upgrade() {
                             w.sync_failed(&detail);

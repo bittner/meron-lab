@@ -264,6 +264,7 @@ impl Window {
             let w = w.clone();
             glib::spawn_future_local(async move {
                 let list_id = w.panels.list_id.borrow().clone();
+                // Once added, the core's "tasks.changed" redraws the list.
                 if let Err(err) = w
                     .core
                     .call(
@@ -274,7 +275,6 @@ impl Window {
                 {
                     w.toasts.add_toast(adw::Toast::new(&err));
                 }
-                w.load_tasks();
             });
         });
 
@@ -315,6 +315,14 @@ impl Window {
             "contacts" => self.clone().load_contacts(),
             "calendar" => self.clone().load_calendar_panel(),
             _ => self.clone().load_tasks(),
+        }
+    }
+
+    /// Tasks changed, here or elsewhere: the side panel shows them anew
+    /// when it shows them at all.
+    pub fn tasks_changed(self: &Rc<Self>) {
+        if self.panel() == "tasks" {
+            self.clone().load_tasks();
         }
     }
 
@@ -639,10 +647,12 @@ impl Window {
             let w = self.clone();
             let params = json!({ "task_id": task_id, "done": check.is_active() });
             glib::spawn_future_local(async move {
+                // Done, the core's "tasks.changed" redraws the list; not
+                // done, the redraw puts the box back as it was.
                 if let Err(err) = w.core.call("tasks.setDone", params).await {
                     w.toasts.add_toast(adw::Toast::new(&err));
+                    w.load_tasks();
                 }
-                w.load_tasks();
             });
         });
         row
