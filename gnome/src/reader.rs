@@ -141,7 +141,7 @@ impl Window {
         // fold).
         let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
         let scroll = scrolled(&readable(&column, "conversation"));
-        let (bodies, conversation) = Bodies::new(&scroll);
+        let (bodies, conversation) = Bodies::new(&scroll, true);
         // Grows by the replies sent from here, shown before the server has
         // the Sent copy.
         let messages = Rc::new(RefCell::new(messages.to_vec()));
@@ -1046,7 +1046,7 @@ fn body_label(text: &str) -> gtk::Label {
 
 /// A plain body, its quoted tail (where the core found one) folded behind a
 /// "•••" toggle, as in Meron.
-fn plain_body(message: &Value, fold: &FoldBox) {
+pub(crate) fn plain_body(message: &Value, fold: &FoldBox) {
     let body = str_of(message, "body");
     let body = body.trim_end();
     let links = message["body_links"]

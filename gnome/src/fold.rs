@@ -274,6 +274,9 @@ mod imp {
         pub less: OnceCell<gtk::Button>,
         pub bodies: OnceCell<Weak<Bodies>>,
         pub close_quote: RefCell<Option<Box<dyn Fn()>>>,
+        /// Takes the whole width it is offered, as a feed post does, rather
+        /// than being as wide as its text, as a bubble is.
+        pub fills_width: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -315,7 +318,7 @@ mod imp {
             // row's width, the text would wrap less there than it will.
             let for_size = match orientation {
                 gtk::Orientation::Horizontal => -1,
-                _ if for_size < 0 => for_size,
+                _ if for_size < 0 || self.fills_width.get() => for_size,
                 _ => for_size.min(child.measure(gtk::Orientation::Horizontal, -1).1),
             };
             let (min, natural, _, _) = child.measure(orientation, for_size);
@@ -450,6 +453,13 @@ impl FoldBox {
         self.imp().fold.get().expect("made by FoldBox::new")
     }
 
+    /// Takes the whole width it is offered, as a feed post does, rather than
+    /// being as wide as its text, as a bubble is.
+    pub fn fill_width(&self) {
+        self.imp().fills_width.set(true);
+        self.queue_resize();
+    }
+
     /// Puts the body's content in, with the way to close its quote, if it
     /// has one.
     pub fn set_content(&self, content: &impl IsA<gtk::Widget>, close_quote: impl Fn() + 'static) {
@@ -556,9 +566,10 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    /// For the conversation `scroll` shows; returns the view to put in its
-    /// place: `scroll` with the floating "Show less" over it.
-    pub fn new(scroll: &gtk::ScrolledWindow) -> (Rc<Self>, gtk::Overlay) {
+    /// For the conversation `scroll` shows, kept at its end while
+    /// `stays_at_end` (a feed, newest on top, is not); returns the view to put
+    /// in its place: `scroll` with the floating "Show less" over it.
+    pub fn new(scroll: &gtk::ScrolledWindow, stays_at_end: bool) -> (Rc<Self>, gtk::Overlay) {
         let floating = gtk::Button::builder()
             .child(
                 &adw::ButtonContent::builder()
@@ -573,7 +584,7 @@ impl Bodies {
         let overlay = gtk::Overlay::builder().child(scroll).build();
         overlay.add_overlay(&floating);
         let this = Rc::new(Self {
-            pinned: Cell::new(true),
+            pinned: Cell::new(stays_at_end),
             bodies: RefCell::default(),
             scroll: scroll.downgrade(),
             overlay: overlay.downgrade(),
