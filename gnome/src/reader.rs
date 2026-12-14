@@ -1049,20 +1049,28 @@ fn body_label(text: &str) -> gtk::Label {
 fn plain_body(message: &Value, fold: &FoldBox) {
     let body = str_of(message, "body");
     let body = body.trim_end();
+    let links = message["body_links"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let quote_start = message["body_quote_start"].as_u64().map(|at| at as usize);
     let Some((reply, quote)) = quote_start.and_then(|at| split_at_utf16(body, at)) else {
-        let text = body_label(if body.is_empty() { "(No text)" } else { body });
+        let text = if body.is_empty() {
+            body_label("(No text)")
+        } else {
+            body_text(body, 0, &links)
+        };
         fold.set_content(&text, || {});
         return;
     };
     let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    column.append(&body_label(reply.trim_end()));
+    column.append(&body_text(reply.trim_end(), 0, &links));
     let toggle = gtk::ToggleButton::builder()
         .label("•••")
         .halign(gtk::Align::Start)
         .build();
     toggle.add_css_class("quote-toggle");
-    let quote = body_label(quote);
+    let quote = body_text(quote, quote_start.unwrap_or_default(), &links);
     let open = fold.fold().quote_is_open();
     quote.set_visible(open);
     toggle.set_active(open);
@@ -1102,14 +1110,74 @@ fn plain_body(message: &Value, fold: &FoldBox) {
 /// `text` cut at `at`, counted in UTF-16 units as the core gives quote
 /// offsets; None where that is not inside it.
 fn split_at_utf16(text: &str, at: usize) -> Option<(&str, &str)> {
+    byte_at_utf16(text, at)
+        .filter(|&index| index > 0 && index < text.len())
+        .map(|index| text.split_at(index))
+}
+
+/// Where `at` UTF-16 units into `text` is, in bytes; None where that is not
+/// on a character boundary within it.
+fn byte_at_utf16(text: &str, at: usize) -> Option<usize> {
     let mut units = 0;
     for (index, char) in text.char_indices() {
-        if units == at {
-            return (index > 0).then(|| text.split_at(index));
+        if units >= at {
+            return (units == at).then_some(index);
         }
         units += char.len_utf16();
     }
-    None
+    (units == at).then_some(text.len())
+}
+
+/// A stretch of a plain body that starts `from` UTF-16 units into it, with
+/// the body's links the core found drawn as links: a Markdown link by its
+/// label, a bare address as itself, as in Meron.
+fn body_text(text: &str, from: usize, links: &[Value]) -> gtk::Label {
+    let label = body_label("");
+    label.set_markup(&linked_markup(text, from, links));
+    label
+}
+
+/// `text` as Pango markup, its links (at UTF-16 offsets into the whole body,
+/// `text` starting `from` units into it) as `<a>` elements.
+fn linked_markup(text: &str, from: usize, links: &[Value]) -> String {
+    let mut markup = String::new();
+    let mut done = 0;
+    for link in links {
+        let offset = |key: &str| {
+            link[key]
+                .as_u64()
+                .and_then(|at| (at as usize).checked_sub(from))
+                .and_then(|at| byte_at_utf16(text, at))
+        };
+        let (Some(start), Some(end)) = (offset("start"), offset("end")) else {
+            continue;
+        };
+        if start < done || end <= start {
+            continue;
+        }
+        let source = &text[start..end];
+        let href = link["href"].as_str().unwrap_or(source);
+        let shown = link["label"].as_str().unwrap_or(source);
+        markup.push_str(&glib::markup_escape_text(&text[done..start]));
+        markup.push_str(&format!(
+            "<a href=\"{}\">{}</a>",
+            glib::markup_escape_text(&web_address(href)),
+            glib::markup_escape_text(shown)
+        ));
+        done = end;
+    }
+    markup.push_str(&glib::markup_escape_text(&text[done..]));
+    markup
+}
+
+/// A link's target as something to open: "www.example.com" on the web.
+fn web_address(href: &str) -> String {
+    let lower = href.to_ascii_lowercase();
+    if href.contains("://") || lower.starts_with("mailto:") || lower.starts_with("tel:") {
+        href.to_string()
+    } else {
+        format!("https://{href}")
+    }
 }
 
 fn sender_name(message: &Value) -> String {
@@ -1251,3 +1319,43 @@ const QUOTE_FOLD_SCRIPT: &str = "
   });
 })();
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_show_by_label_and_open_their_address() {
+        // "Read [the plan](https://x.test/a?b=1&c=2) or www.y.test – ok"
+        let body = "Read [the plan](https://x.test/a?b=1&c=2) or www.y.test – ok";
+        let links = json!([
+            { "start": 5, "end": 41, "href": "https://x.test/a?b=1&c=2", "label": "the plan" },
+            { "start": 45, "end": 55 },
+        ]);
+        assert_eq!(
+            linked_markup(body, 0, links.as_array().unwrap()),
+            "Read <a href=\"https://x.test/a?b=1&amp;c=2\">the plan</a> or \
+             <a href=\"https://www.y.test\">www.y.test</a> – ok"
+        );
+    }
+
+    #[test]
+    fn a_quote_finds_its_links_by_where_it_starts() {
+        // Offsets count UTF-16 units of the whole body: "é" is one, "😀" two.
+        let body = "é 😀\n> see https://z.test\n";
+        let quote_start = 5;
+        let (_, quote) = split_at_utf16(body, quote_start).unwrap();
+        let links = json!([{ "start": 11, "end": 25 }]);
+        assert_eq!(
+            linked_markup(quote, quote_start, links.as_array().unwrap()),
+            "&gt; see <a href=\"https://z.test\">https://z.test</a>\n"
+        );
+    }
+
+    #[test]
+    fn a_link_outside_the_text_is_left_out() {
+        let links =
+            json!([{ "start": 2, "end": 40 }, { "start": 0, "end": 1, "href": "https://a.test" }]);
+        assert_eq!(linked_markup("ab", 1, links.as_array().unwrap()), "ab");
+    }
+}
