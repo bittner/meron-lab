@@ -25,6 +25,12 @@ builds use `meron-dev` and release builds use `meron`. Set `MERON_CORE_BIN`
 at launch to use a different core executable. The Meron checkout is still
 needed at build time for metadata, translations and shared constants.
 
+## Demo
+
+[demo/](demo/) runs the public demo of Meron's web version at
+https://demo.meron.im: a mail server with three made-up accounts and Meron,
+started afresh every day. See [its README](demo/README.md).
+
 ## Development
 
 Local builds use the current Meron working tree. CI checks out the commit

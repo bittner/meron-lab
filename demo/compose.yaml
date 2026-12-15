@@ -1,0 +1,61 @@
+# A public demo of Meron's web version: see README.md.
+name: meron-demo
+
+x-demo: &demo
+  DEMO_DOMAIN: ${DEMO_DOMAIN:-demo.meron.im}
+  # Only Meron reaches the mail server, on the private network below.
+  DEMO_MAIL_PASSWORD: ${DEMO_MAIL_PASSWORD:-demo-mail-password}
+
+services:
+  stalwart:
+    build: stalwart
+    init: true
+    environment:
+      <<: *demo
+      DEMO_USERS: alice bob carol
+    networks: [mail]
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /var/lib/stalwart/.demo-ready && bash -c '</dev/tcp/127.0.0.1/143'"]
+      interval: 2s
+      retries: 90
+    mem_limit: 512m
+    restart: unless-stopped
+
+  meron:
+    build:
+      context: meron
+      additional_contexts:
+        meron: ${MERON_SOURCE:-https://github.com/nonbili/meron.git#${MERON_REV:-main}}
+    environment:
+      <<: *demo
+      DEMO_MAIL_HOST: stalwart
+      MERON_WEB_DEMO_PASSWORD: ${MERON_WEB_DEMO_PASSWORD:-try-meron-demo}
+      MERON_WEB_ORIGINS: https://${DEMO_DOMAIN:-demo.meron.im}
+    depends_on:
+      stalwart:
+        condition: service_healthy
+    # Only on internal networks: Meron reaches the demo's mail server and
+    # nothing else, whatever server a visitor points it at.
+    networks: [mail, web]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 5s
+      start_period: 2m
+    mem_limit: 1g
+    restart: unless-stopped
+
+  # Serves the demo on 127.0.0.1:8080, so Meron itself stays off any network
+  # that reaches the internet.
+  port:
+    image: alpine/socat:latest
+    command: TCP-LISTEN:8080,fork,reuseaddr TCP:meron:8080
+    ports: ["127.0.0.1:${DEMO_PORT:-8080}:8080"]
+    networks: [web, internet]
+    restart: unless-stopped
+
+networks:
+  mail:
+    internal: true
+  web:
+    internal: true
+  internet: {}
