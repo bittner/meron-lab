@@ -947,17 +947,7 @@ impl Window {
         };
         let on_click = do_send.clone();
         send.connect_clicked(move |_| on_click());
-        let keys = gtk::ShortcutController::new();
-        // Ahead of the text view, which takes Return for a new line.
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("<Control>Return"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                do_send();
-                glib::Propagation::Stop
-            })),
-        ));
-        text.add_controller(keys);
+        crate::forms::submit_on_shortcut(&card, &send);
 
         // As in Meron: the text has the box's whole width, and the buttons a
         // line of their own below it, with whom the reply goes to against

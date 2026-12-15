@@ -424,6 +424,7 @@ pub fn editor(
 
     // Enter in the title, and Esc or Ctrl+Enter anywhere, finish, as Done
     // does; plain Enter in the details is a new line, as in Meron.
+    crate::forms::submit_on_shortcut(&root, &done);
     title.connect_activate({
         let finish = finish.clone();
         move |_| finish()
@@ -432,11 +433,8 @@ pub fn editor(
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed({
         let finish = finish.clone();
-        move |_, key, _, modifiers| {
-            let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
-            if key == gdk::Key::Escape
-                || (enter && modifiers.contains(gdk::ModifierType::CONTROL_MASK))
-            {
+        move |_, key, _, _| {
+            if key == gdk::Key::Escape {
                 finish();
                 glib::Propagation::Stop
             } else {

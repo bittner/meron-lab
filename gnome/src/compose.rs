@@ -611,18 +611,7 @@ impl Window {
         let send_now = Rc::new(send_now);
         let on_click = send_now.clone();
         send.connect_clicked(move |_| on_click());
-        let keys = gtk::ShortcutController::new();
-        keys.set_scope(gtk::ShortcutScope::Managed);
-        // Ahead of the text view, which takes Return for a new line.
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("<Control>Return"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                send_now();
-                glib::Propagation::Stop
-            })),
-        ));
-        view.add_controller(keys);
+        crate::forms::submit_on_shortcut(&view, &send);
 
         // Set after the tab exists, so it takes the subject's name.
         subject.set_text(&draft.subject);
