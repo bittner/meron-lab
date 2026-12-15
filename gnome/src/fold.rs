@@ -50,7 +50,12 @@ thread_local! {
     // Sent replies shown before the server has them: id, what they say, and
     // when they were sent.
     static STAND_INS: RefCell<Vec<(String, String, i64)>> = RefCell::default();
+    // How many stand-ins were made: each gets its own id, never one an
+    // adopted stand-in had.
+    static STAND_IN_COUNT: Cell<u64> = const { Cell::new(0) };
 }
+
+const STAND_IN_PREFIX: &str = "local-send-";
 
 /// How far the server's clock may be behind this computer's.
 const CLOCK_SLACK: i64 = 5 * 60;
@@ -59,11 +64,13 @@ const CLOCK_SLACK: i64 = 5 * 60;
 /// `sent_at`: its id. The server's copy, once read, keeps what the reader
 /// opened in it ([`adopt_sent_copy`]).
 pub fn stand_in(body: &str, sent_at: i64) -> String {
+    let count = STAND_IN_COUNT.get() + 1;
+    STAND_IN_COUNT.set(count);
+    let id = format!("{STAND_IN_PREFIX}{count}");
     STAND_INS.with_borrow_mut(|stand_ins| {
-        let id = format!("local-send-{}", stand_ins.len() + 1);
-        stand_ins.push((id.clone(), body.trim().to_string(), sent_at));
-        id
-    })
+        stand_ins.push((id.clone(), comparable(body).trim().to_string(), sent_at))
+    });
+    id
 }
 
 /// Message `id`, read from the server, is the copy of a sent reply shown
@@ -72,19 +79,41 @@ pub fn stand_in(body: &str, sent_at: i64) -> String {
 /// Servers may rewrite the Message-ID, so what it says, and when, decides:
 /// an older "Thanks" elsewhere is another message.
 pub fn adopt_sent_copy(id: &str, outgoing: bool, body: &str, date: i64) {
-    if !outgoing || SENT_COPIES.with_borrow(|copies| copies.contains_key(id)) {
+    // A stand-in is shown through here too: it is no copy of itself.
+    if !outgoing
+        || id.starts_with(STAND_IN_PREFIX)
+        || SENT_COPIES.with_borrow(|copies| copies.contains_key(id))
+    {
         return;
     }
+    let body = comparable(body);
     let body = body.trim_start();
     let found = STAND_INS.with_borrow_mut(|stand_ins| {
         let at = stand_ins.iter().position(|(_, said, sent_at)| {
-            !said.is_empty() && body.starts_with(said.as_str()) && date >= sent_at - CLOCK_SLACK
+            !said.is_empty() && says_first(body, said) && date >= sent_at - CLOCK_SLACK
         })?;
         Some(stand_ins.remove(at).0)
     });
     if let Some(local) = found {
         record_sent_copy(id, &local);
     }
+}
+
+/// `text` with "\r\n" line ends as "\n" and no spaces ending a line: how a
+/// server may store what was sent differs in these.
+fn comparable(text: &str) -> String {
+    text.lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether `body` starts with all of `said`, ending there or at a line end:
+/// the server's copy may carry a quote or signature below, but "Ok" is not
+/// "Okay".
+fn says_first(body: &str, said: &str) -> bool {
+    body.strip_prefix(said)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
 }
 
 /// Runs `f` once the window `widget` is in has laid out what changed, before
@@ -246,8 +275,9 @@ fn focus_bottom(widget: &gtk::Widget, fold: &FoldBox) -> Option<f64> {
             .compute_bounds(fold)
             .map(|bounds| f64::from(bounds.y() + bounds.height()));
     };
-    // A selectable label puts its cursor on the link it focuses.
-    let (cursor, _) = label.selection_bounds()?;
+    // A selectable label puts its cursor on the link it focuses, selecting
+    // nothing: selection_bounds() is None then, so read the cursor itself.
+    let cursor = label_cursor(label)?;
     let text = label.layout().text();
     let index = text
         .char_indices()
@@ -259,6 +289,21 @@ fn focus_bottom(widget: &gtk::Widget, fold: &FoldBox) -> Option<f64> {
     label
         .compute_point(fold, &graphene::Point::new(0.0, bottom))
         .map(|point| f64::from(point.y()))
+}
+
+/// Where the cursor of a selectable `label` is, in characters.
+fn label_cursor(label: &gtk::Label) -> Option<i32> {
+    use gtk::glib::translate::ToGlibPtr;
+    if !label.is_selectable() {
+        return None;
+    }
+    let (mut start, mut end) = (0, 0);
+    // Sets both bounds whether or not they select anything; its return value
+    // only says whether they do.
+    unsafe {
+        gtk::ffi::gtk_label_get_selection_bounds(label.to_glib_none().0, &mut start, &mut end);
+    }
+    Some(start)
 }
 
 mod imp {
@@ -554,6 +599,8 @@ impl FoldBox {
 /// message runs past the bottom of the view, its "Show less" floats there,
 /// so it is always at hand.
 pub struct Bodies {
+    /// Whether the view follows its end (a conversation) or not (a feed).
+    stays_at_end: bool,
     pinned: Cell<bool>,
     bodies: RefCell<Vec<glib::WeakRef<FoldBox>>>,
     scroll: glib::WeakRef<gtk::ScrolledWindow>,
@@ -584,6 +631,7 @@ impl Bodies {
         let overlay = gtk::Overlay::builder().child(scroll).build();
         overlay.add_overlay(&floating);
         let this = Rc::new(Self {
+            stays_at_end,
             pinned: Cell::new(stays_at_end),
             bodies: RefCell::default(),
             scroll: scroll.downgrade(),
@@ -629,16 +677,20 @@ impl Bodies {
             this.update_after_layout();
         });
         let weak = Rc::downgrade(&this);
-        adjustment.connect_page_size_notify(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.update_after_layout();
+        adjustment.connect_page_size_notify(move |adjustment| {
+            let Some(this) = weak.upgrade() else { return };
+            // A shorter view keeps showing the end, as a taller one does.
+            if this.pinned.get() {
+                adjustment.set_value(adjustment.upper() - adjustment.page_size());
             }
+            this.update_after_layout();
         });
         let weak = Rc::downgrade(&this);
         adjustment.connect_value_changed(move |adjustment| {
             let Some(this) = weak.upgrade() else { return };
             let end = adjustment.upper() - adjustment.page_size();
-            this.pinned.set(adjustment.value() >= end - 2.0);
+            this.pinned
+                .set(this.stays_at_end && adjustment.value() >= end - 2.0);
             // Scrolling moves nothing in the content: no layout to wait for.
             this.update();
         });
@@ -761,6 +813,38 @@ mod tests {
         // Taken once: another copy saying the same is another message.
         adopt_sent_copy("server-2", true, "Thanks, see you then.", 1_000_000);
         assert!(!Fold::new("server-2").is_open());
+    }
+
+    #[test]
+    fn a_stand_in_shown_is_no_copy_of_itself() {
+        let local = stand_in("On my way.", 1_000_000);
+        // The stand-in's own bubble goes through here first.
+        adopt_sent_copy(&local, true, "On my way.", 1_000_000);
+        Fold::new(&local).more();
+        adopt_sent_copy("server-3", true, "On my way.", 1_000_000);
+        assert!(Fold::new("server-3").is_open());
+    }
+
+    #[test]
+    fn stand_ins_never_share_an_id() {
+        let first = stand_in("One.", 1_000_000);
+        adopt_sent_copy("server-4", true, "One.", 1_000_000);
+        assert_ne!(stand_in("Two.", 1_000_000), first);
+    }
+
+    #[test]
+    fn a_copy_must_say_the_whole_first_line_in_any_line_ends() {
+        let local = stand_in("Ok\nsee you", 1_000_000);
+        Fold::new(&local).more();
+        adopt_sent_copy("server-5", true, "Ok\nsee you then", 1_000_000);
+        assert!(!Fold::new("server-5").is_open());
+        adopt_sent_copy(
+            "server-6",
+            true,
+            "Ok \r\nsee you\r\n\r\n> quoted",
+            1_000_000,
+        );
+        assert!(Fold::new("server-6").is_open());
     }
 
     #[test]
