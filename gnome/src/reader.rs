@@ -66,7 +66,7 @@ fn with(mut params: Value, extra: Value) -> Value {
 }
 
 impl Window {
-    pub fn open_mail(self: Rc<Self>, thread: Value, target: Target) {
+    pub fn open_mail(self: Rc<Self>, thread: Value, target: Target, opened: u64) {
         let thread_id = str_of(&thread, "thread_id");
         let subject = str_of(&thread, "subject");
         let Some(ids) = MailThread::parse(&thread_id) else {
@@ -75,7 +75,7 @@ impl Window {
                 .title(&subject)
                 .description("This kind of message can't be shown here yet.")
                 .build();
-            self.show(&status, &subject, "mail-read-symbolic", target);
+            self.show(&thread_id, &status, &subject, "mail-read-symbolic", target);
             return;
         };
         glib::spawn_future_local(async move {
@@ -87,9 +87,7 @@ impl Window {
                     return;
                 }
             };
-            if target == Target::Current
-                && self.open_thread_id.borrow().as_deref() != Some(thread_id.as_str())
-            {
+            if !self.still_wanted(&thread_id, target, opened) {
                 return;
             }
             let starred = thread["starred"].as_bool().unwrap_or(false);
@@ -97,7 +95,7 @@ impl Window {
             let view = self
                 .clone()
                 .conversation(&ids, &thread_id, &subject, &messages, starred, place);
-            self.show(&view, &subject, "mail-read-symbolic", target);
+            self.show(&thread_id, &view, &subject, "mail-read-symbolic", target);
 
             // Opening a conversation reads it, as in Gmail.
             if thread["unread_count"].as_u64().unwrap_or(0) > 0 {
@@ -517,12 +515,21 @@ impl Window {
             button.set_valign(gtk::Align::End);
         }
 
+        // The files sit in the reply's card, above what is written.
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        card.add_css_class("quick-reply");
+
         let buffer = text.buffer();
-        // Something to send: words, or files alone.
-        // The attachments keep this, so it holds them weakly.
+        // Something to send: words, or files alone. The card says so, for
+        // whatever would close it.
+        // The attachments keep this, so it holds them, and the card, weakly.
         let can_send = {
-            let (buffer, attachments, ready) =
-                (buffer.clone(), attachments.downgrade(), send.clone());
+            let (buffer, attachments, ready, unsent) = (
+                buffer.clone(),
+                attachments.downgrade(),
+                send.clone(),
+                card.downgrade(),
+            );
             move || {
                 let words = !buffer
                     .text(&buffer.start_iter(), &buffer.end_iter(), false)
@@ -533,6 +540,13 @@ impl Window {
                         (!attachments.is_empty(), attachments.is_pending())
                     });
                 ready.set_sensitive((words || files) && !pending);
+                if let Some(card) = unsent.upgrade() {
+                    if words || files || pending {
+                        card.add_css_class(UNSENT);
+                    } else {
+                        card.remove_css_class(UNSENT);
+                    }
+                }
             }
         };
         let shown = hint.clone();
@@ -682,14 +696,29 @@ impl Window {
         bar.append(&scroll);
         bar.append(&full);
         bar.append(&send);
-        // The files sit in the reply's card, above what is written.
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        card.add_css_class("quick-reply");
         card.append(attachments.widget());
         card.append(&bar);
         attachments.accept_drops(&card, &self.toasts);
         card
     }
+}
+
+/// Marks a quick reply with words or files in it.
+const UNSENT: &str = "unsent";
+
+/// Whether a quick reply in `widget` has something not yet sent.
+pub fn has_unsent_reply(widget: &gtk::Widget) -> bool {
+    if widget.has_css_class(UNSENT) {
+        return true;
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if has_unsent_reply(&widget) {
+            return true;
+        }
+        child = widget.next_sibling();
+    }
+    false
 }
 
 impl Window {

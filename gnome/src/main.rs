@@ -21,6 +21,7 @@ mod reader;
 mod search;
 mod sign_in;
 mod style;
+mod tabs;
 mod window_state;
 
 use adw::prelude::*;
@@ -105,6 +106,9 @@ struct Window {
     threads: RefCell<Vec<Value>>,
     mailbox: RefCell<Mailbox>,
     open_thread_id: RefCell<Option<String>>,
+    /// Counts the times Esc closed the pane: a conversation still loading
+    /// from before stays closed.
+    pane_closes: Cell<u64>,
 
     mailboxes: gtk::ListBox,
     mailbox_title: gtk::Label,
@@ -125,14 +129,9 @@ struct Window {
     thread_empty: adw::StatusPage,
     inner: adw::NavigationSplitView,
     tabs: adw::TabView,
-    /// The tab following the selection in a list, while there is one: it
-    /// shows whatever is picked there, and turns into a kept tab on a double
-    /// click or "Keep Open". Its title is in italics (see mark_preview_tab).
-    current_tab: RefCell<Option<adw::TabPage>>,
-    /// The thread that tab shows once loaded, and one waiting to be kept as
-    /// soon as it is (a double click lands before the conversation does).
-    current_shows: RefCell<Option<String>>,
-    keep_pending: RefCell<Option<String>>,
+    /// The tab following the selection in a list, while there is one (see
+    /// tabs.rs). Its title is in italics (see mark_preview_tab).
+    preview: tabs::Preview<adw::TabPage>,
     tab_bar: adw::TabBar,
     /// The tabs, or a placeholder in the mail view when none is open.
     reader_stack: gtk::Stack,
@@ -619,6 +618,7 @@ impl Window {
             threads: RefCell::default(),
             mailbox: RefCell::new(Mailbox::Unified),
             open_thread_id: RefCell::default(),
+            pane_closes: Cell::default(),
             mailboxes,
             mailbox_title,
             heading,
@@ -634,9 +634,7 @@ impl Window {
             thread_empty,
             inner,
             tabs,
-            current_tab: RefCell::default(),
-            current_shows: RefCell::default(),
-            keep_pending: RefCell::default(),
+            preview: tabs::Preview::default(),
             tab_bar,
             reader_stack,
             views,
@@ -818,10 +816,8 @@ impl Window {
         // Closing Current also lets go of the conversation picked in the list.
         let w = this.clone();
         this.tabs.connect_close_page(move |_, page| {
-            if w.current_tab.borrow().as_ref() == Some(page) {
-                w.current_tab.replace(None);
-                w.current_shows.replace(None);
-                *w.open_thread_id.borrow_mut() = None;
+            if w.preview.closed(page) {
+                w.drop_pick();
                 w.thread_list.unselect_all();
             }
             glib::Propagation::Proceed
@@ -873,6 +869,46 @@ impl Window {
             })),
         ));
         window.add_controller(search_key);
+
+        // Esc closes the conversation on the board, as in Meron: a kept one
+        // in front, else the one in the preview tab, even behind a draft;
+        // never a draft, nor one with a reply still to send. The pane goes
+        // with the last tab. Not while typing, where Esc belongs to the field.
+        let esc_key = gtk::ShortcutController::new();
+        let w = this.clone();
+        esc_key.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                let typing = gtk::prelude::GtkWindowExt::focus(&w.window).is_some_and(|focus| {
+                    focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>()
+                });
+                if !w.on_board() || !w.board.shows_reader() || typing {
+                    return glib::Propagation::Proceed;
+                }
+                let preview = w.preview.page();
+                let page = w
+                    .tabs
+                    .selected_page()
+                    .filter(|page| {
+                        Some(page) != preview.as_ref()
+                            && page.keyword().is_some_and(|thread| !thread.is_empty())
+                    })
+                    .or(preview);
+                match page.filter(|page| !reader::has_unsent_reply(&page.child())) {
+                    Some(page) => {
+                        w.tabs.close_page(&page);
+                        // The pane is gone: nothing still loading reopens it.
+                        if w.tabs.n_pages() == 0 {
+                            w.drop_pick();
+                            w.pane_closes.set(w.pane_closes.get() + 1);
+                        }
+                        glib::Propagation::Stop
+                    }
+                    None => glib::Propagation::Proceed,
+                }
+            })),
+        ));
+        window.add_controller(esc_key);
 
         // Mail and the board are there from the first frame, mail chosen; the
         // accounts join once the core has listed them.
@@ -1571,17 +1607,39 @@ impl Window {
     fn open_thread(self: Rc<Self>, thread: Value, target: Target) {
         let thread_id = str_of(&thread, "thread_id");
         // A conversation already kept in a tab is shown there, never twice.
-        if let Some(page) = self.kept_tab(&thread_id) {
+        // An earlier pick still loading is overtaken.
+        if let Some(page) = self.preview.kept(&self.tabs, &thread_id) {
+            // A double click on it goes with it.
+            if target == Target::Current
+                && let Some(overtaken) = self.open_thread_id.take()
+            {
+                self.preview.drop_pending(&overtaken);
+            }
             self.tabs.set_selected_page(&page);
             self.reveal_reader();
             return;
         }
-        if target == Target::Current {
-            *self.open_thread_id.borrow_mut() = Some(thread_id.clone());
+        // The preview tab's own conversation is kept as it is, not loaded
+        // again.
+        if target == Target::NewTab
+            && let Some(page) = self.preview.keep_shown(&thread_id)
+        {
+            self.tabs.set_selected_page(&page);
+            self.kept(&page);
+            self.reveal_reader();
+            return;
         }
+        // A double click on an earlier pick still loading is overtaken.
+        if target == Target::Current
+            && let Some(overtaken) = self.open_thread_id.replace(Some(thread_id.clone()))
+            && overtaken != thread_id
+        {
+            self.preview.drop_pending(&overtaken);
+        }
+        let opened = self.pane_closes.get();
         let title = str_of(&thread, "from_name");
         if str_of(&thread, "feed_url").is_empty() {
-            self.open_mail(thread, target);
+            self.open_mail(thread, target, opened);
             return;
         }
         glib::spawn_future_local(async move {
@@ -1593,9 +1651,7 @@ impl Window {
                     return;
                 }
             };
-            if target == Target::Current
-                && self.open_thread_id.borrow().as_deref() != Some(thread_id.as_str())
-            {
+            if !self.still_wanted(&thread_id, target, opened) {
                 return;
             }
             // Newest on top, like the list.
@@ -1619,7 +1675,13 @@ impl Window {
             }
             // The same column as a mail conversation's, on the left.
             let column = reader::readable(&cards, "conversation");
-            self.show(&scrolled(&column), &title, "mail-read-symbolic", target);
+            self.show(
+                &thread_id,
+                &scrolled(&column),
+                &title,
+                "mail-read-symbolic",
+                target,
+            );
 
             // Opening a conversation reads it, as in Gmail.
             if thread["unread_count"].as_u64().unwrap_or(0) > 0 {
@@ -1939,84 +2001,111 @@ impl Window {
         self.inner.set_show_content(true);
     }
 
-    /// Put `content` in the Current tab, or in a new tab of its own.
-    fn show(&self, content: &impl IsA<gtk::Widget>, title: &str, icon: &str, target: Target) {
-        match target {
+    /// Put a conversation in the preview tab, or in a new tab of its own.
+    fn show(
+        &self,
+        thread_id: &str,
+        content: &impl IsA<gtk::Widget>,
+        title: &str,
+        icon: &str,
+        target: Target,
+    ) {
+        // Kept in a tab while it loaded, by an earlier open of it: shown
+        // there, never twice.
+        if let Some(page) = self.preview.kept(&self.tabs, thread_id) {
+            self.settle(thread_id);
+            self.preview.drop_pending(thread_id);
+            self.tabs.set_selected_page(&page);
+            self.reveal_reader();
+            return;
+        }
+        let content = content.clone().upcast::<gtk::Widget>();
+        let page = match target {
             Target::Current => {
-                let existing = self.current_tab.borrow().clone();
-                let page = match existing {
-                    Some(page) => page,
-                    None => {
-                        // First in the row, as in Meron.
-                        let page = self.tabs.insert(&adw::Bin::new(), 0);
-                        page.set_icon(Some(&gtk::gio::ThemedIcon::new(icon)));
-                        self.current_tab.replace(Some(page.clone()));
-                        page
-                    }
-                };
-                if let Ok(slot) = page.child().downcast::<adw::Bin>() {
-                    slot.set_child(Some(content));
+                let (page, kept) = self.preview.show(&self.tabs, thread_id, content);
+                if kept {
+                    self.settle(thread_id);
                 }
-                page.set_title(title);
-                // Which conversation it shows, so it is found once kept.
-                page.set_keyword(self.open_thread_id.borrow().as_deref().unwrap_or_default());
-                page.set_tooltip(&format!(
-                    "{}\n{PREVIEW_HINT}",
-                    glib::markup_escape_text(title)
-                ));
-                self.tabs.set_selected_page(&page);
-                self.reveal_reader();
-                let shown = self.open_thread_id.borrow().clone();
-                self.current_shows.replace(shown.clone());
-                if shown.is_some() && *self.keep_pending.borrow() == shown {
-                    self.keep_current();
-                }
-                self.mark_preview_tab();
+                page
             }
             Target::NewTab => {
-                self.open_tab(content, title, icon);
+                // Kept in a tab now: a pick of it still loading, or a double
+                // click on it, has nothing left to do.
+                self.settle(thread_id);
+                self.preview.drop_pending(thread_id);
+                self.preview.open(&self.tabs, thread_id, content)
             }
+        };
+        page.set_title(title);
+        page.set_icon(Some(&gtk::gio::ThemedIcon::new(icon)));
+        self.set_tab_tooltip(&page);
+        self.reveal_reader();
+        self.mark_preview_tab();
+    }
+
+    /// A tab's title, and for the preview tab the hint that it follows the
+    /// list, which mark_preview_tab goes by.
+    fn set_tab_tooltip(&self, page: &adw::TabPage) {
+        let title = glib::markup_escape_text(&page.title());
+        if self.preview.page().as_ref() == Some(page) {
+            page.set_tooltip(&format!("{title}\n{PREVIEW_HINT}"));
+        } else {
+            page.set_tooltip(&title);
         }
     }
 
     /// Keep the conversation a double click picked: its following tab becomes
     /// a kept one, now or as soon as the conversation has loaded.
     fn keep_thread(&self, thread_id: &str) {
-        let shown = self.current_shows.borrow().as_deref() == Some(thread_id);
-        if shown && self.current_tab.borrow().is_some() {
-            self.keep_current();
-        } else {
-            self.keep_pending.replace(Some(thread_id.to_string()));
+        if let Some(page) = self.preview.keep_thread(&self.tabs, thread_id) {
+            self.kept(&page);
         }
     }
 
     /// Turn the following tab into a kept one: it stays as it is, and the next
     /// pick in a list opens a new following tab.
     pub fn keep_current(&self) {
-        self.keep_pending.replace(None);
-        self.current_shows.replace(None);
-        *self.open_thread_id.borrow_mut() = None;
-        if let Some(page) = self.current_tab.take() {
-            page.set_tooltip(&glib::markup_escape_text(&page.title()));
+        match self.preview.keep() {
+            Some(page) => self.kept(&page),
+            None => *self.open_thread_id.borrow_mut() = None,
         }
+    }
+
+    fn kept(&self, page: &adw::TabPage) {
+        self.settle(&page.keyword().unwrap_or_default());
+        self.set_tab_tooltip(page);
         self.mark_preview_tab();
     }
 
-    /// The kept tab showing a conversation, if any.
-    fn kept_tab(&self, thread_id: &str) -> Option<adw::TabPage> {
-        let current = self.current_tab.borrow().clone();
-        (0..self.tabs.n_pages())
-            .map(|at| self.tabs.nth_page(at))
-            .find(|page| {
-                Some(page) != current.as_ref() && page.keyword().as_deref() == Some(thread_id)
-            })
+    /// Whether a conversation that has just loaded is still to be shown: the
+    /// pane was not closed with Esc meanwhile, and a pick for the preview tab
+    /// was not overtaken by another.
+    pub fn still_wanted(&self, thread_id: &str, target: Target, opened: u64) -> bool {
+        self.pane_closes.get() == opened
+            && (target == Target::NewTab
+                || self.open_thread_id.borrow().as_deref() == Some(thread_id))
+    }
+
+    /// Forget the pick being loaded, and a double click on it.
+    fn drop_pick(&self) {
+        if let Some(thread_id) = self.open_thread_id.take() {
+            self.preview.drop_pending(&thread_id);
+        }
+    }
+
+    /// Forget the pick being loaded once `thread_id` is shown for good, but
+    /// not a later pick still on its way.
+    fn settle(&self, thread_id: &str) {
+        let mut open = self.open_thread_id.borrow_mut();
+        if open.as_deref() == Some(thread_id) {
+            *open = None;
+        }
     }
 
     /// Whether `widget` is shown in the following tab.
     pub fn in_current_tab(&self, widget: &impl IsA<gtk::Widget>) -> bool {
-        self.current_tab
-            .borrow()
-            .as_ref()
+        self.preview
+            .page()
             .is_some_and(|page| widget.is_ancestor(&page.child()))
     }
 
