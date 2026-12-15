@@ -610,6 +610,10 @@ pub struct Bodies {
     under: RefCell<glib::WeakRef<FoldBox>>,
     /// An update waits for the layout the change brings.
     updating: Cell<bool>,
+    /// How much of the view's top floating controls cover.
+    top_cover: Cell<i32>,
+    /// What floats over the view's bottom, such as the quick reply.
+    bottom_cover: RefCell<glib::WeakRef<gtk::Widget>>,
 }
 
 impl Bodies {
@@ -639,6 +643,8 @@ impl Bodies {
             floating,
             under: RefCell::default(),
             updating: Cell::new(false),
+            top_cover: Cell::new(0),
+            bottom_cover: RefCell::default(),
         });
 
         let weak = Rc::downgrade(&this);
@@ -655,6 +661,11 @@ impl Bodies {
         let weak = Rc::downgrade(&this);
         overlay.connect_get_child_position(move |overlay, widget| {
             let this = weak.upgrade()?;
+            // The view's other floating controls are placed by their own
+            // alignment.
+            if widget != this.floating.upcast_ref::<gtk::Widget>() {
+                return None;
+            }
             let body = this.under.borrow().upgrade()?;
             let card = body.compute_bounds(overlay)?;
             let (_, width, _, _) = widget.measure(gtk::Orientation::Horizontal, -1);
@@ -662,19 +673,19 @@ impl Bodies {
             let right = (card.x() + card.width()) as i32;
             Some(gdk::Rectangle::new(
                 right - width,
-                overlay.height() - height - 12,
+                overlay.height() - this.bottom_covered() - height - 12,
                 width,
                 height,
             ))
         });
         let adjustment = scroll.vadjustment();
         let weak = Rc::downgrade(&this);
-        adjustment.connect_upper_notify(move |adjustment| {
-            let Some(this) = weak.upgrade() else { return };
-            if this.pinned.get() {
-                adjustment.set_value(adjustment.upper() - adjustment.page_size());
+        // Kept at the end once laid out: set while the view is being laid
+        // out, the new position would only show with the next layout.
+        adjustment.connect_upper_notify(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.update_after_layout();
             }
-            this.update_after_layout();
         });
         let weak = Rc::downgrade(&this);
         adjustment.connect_page_size_notify(move |adjustment| {
@@ -707,6 +718,28 @@ impl Bodies {
         bodies.push(body.downgrade());
     }
 
+    /// Floating controls cover `top` pixels of the view's top, and `bottom`
+    /// floats over its end: a message opened under them shows from below
+    /// them, and the floating "Show less" stays above `bottom`.
+    pub fn set_covers(&self, top: i32, bottom: &impl IsA<gtk::Widget>) {
+        self.top_cover.set(top);
+        self.bottom_cover
+            .replace(bottom.upcast_ref::<gtk::Widget>().downgrade());
+    }
+
+    /// How much of the view's bottom lies below the top of what floats over
+    /// it: from there on, a "Show less" is hidden.
+    fn bottom_covered(&self) -> i32 {
+        let (Some(cover), Some(overlay)) =
+            (self.bottom_cover.borrow().upgrade(), self.overlay.upgrade())
+        else {
+            return 0;
+        };
+        cover
+            .compute_bounds(&overlay)
+            .map_or(0, |bounds| (overlay.height() - bounds.y() as i32).max(0))
+    }
+
     /// Keeps the conversation where it is, rather than at its end.
     fn hold(&self) {
         self.pinned.set(false);
@@ -722,7 +755,7 @@ impl Bodies {
         let Some(bounds) = widget.compute_bounds(&scroll) else {
             return;
         };
-        let top = f64::from(bounds.y()) - 48.0;
+        let top = f64::from(bounds.y() as i32 - self.top_cover.get()) - 48.0;
         if top < 0.0 {
             let adjustment = scroll.vadjustment();
             adjustment.set_value((adjustment.value() + top).max(0.0));
@@ -742,6 +775,12 @@ impl Bodies {
         after_layout(&scroll, move || {
             if let Some(this) = weak.upgrade() {
                 this.updating.set(false);
+                if this.pinned.get()
+                    && let Some(scroll) = this.scroll.upgrade()
+                {
+                    let adjustment = scroll.vadjustment();
+                    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+                }
                 this.update();
             }
         });
@@ -763,7 +802,7 @@ impl Bodies {
             return;
         };
         let adjustment = scroll.vadjustment();
-        let bottom = adjustment.value() + adjustment.page_size();
+        let bottom = adjustment.value() + adjustment.page_size() - f64::from(self.bottom_covered());
         let bodies: Vec<FoldBox> = self
             .bodies
             .borrow()

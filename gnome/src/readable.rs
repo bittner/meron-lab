@@ -14,6 +14,7 @@ mod imp {
     #[derive(Default)]
     pub struct Readable {
         pub maximum: Cell<i32>,
+        pub passes_through: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -57,6 +58,18 @@ mod imp {
             }
         }
 
+        fn contains(&self, x: f64, y: f64) -> bool {
+            if !self.passes_through.get() {
+                return self.parent_contains(x, y);
+            }
+            let obj = self.obj();
+            obj.first_child()
+                .and_then(|child| child.compute_bounds(&*obj))
+                .is_some_and(|bounds| {
+                    bounds.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))
+                })
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             if let Some(child) = self.obj().first_child() {
                 child.allocate(self.child_width(&child, width), height, baseline, None);
@@ -85,5 +98,11 @@ impl Readable {
         this.imp().maximum.set(maximum);
         child.set_parent(&this);
         this
+    }
+
+    /// Lets the pointer through to what is below, around what it holds: for
+    /// a column floating over others, where only its content takes clicks.
+    pub fn pass_through(&self) {
+        self.imp().passes_through.set(true);
     }
 }

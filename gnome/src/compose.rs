@@ -125,6 +125,128 @@ fn recipients(message: &Value) -> (String, String) {
     (sender(message), String::new())
 }
 
+/// The people Reply all would add to a reply to the conversation, as in
+/// Meron: everyone in its reply-all form whom the plain reply doesn't reach,
+/// as address-list entries with their names.
+pub fn reply_all_extras(messages: &[Value]) -> Vec<String> {
+    let Some(reply) = reply_target(messages).map(|target| &target["reply"]) else {
+        return Vec::new();
+    };
+    if reply["all_adds_recipients"].as_bool() != Some(true) {
+        return Vec::new();
+    }
+    let reached: Vec<String> =
+        split_addresses(&format!("{}, {}", text(reply, "to"), text(reply, "cc")))
+            .iter()
+            .map(|entry| bare_address(entry))
+            .collect();
+    split_addresses(&format!(
+        "{}, {}",
+        text(reply, "all_to"),
+        text(reply, "all_cc")
+    ))
+    .into_iter()
+    .filter(|entry| !reached.contains(&bare_address(entry)))
+    .collect()
+}
+
+/// `cc` with the `added` entries copied in as well.
+pub fn cc_with(cc: &str, added: &[String]) -> String {
+    std::iter::once(cc.trim())
+        .chain(added.iter().map(|entry| entry.trim()))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// An address list's entries: split at the commas between them, not those
+/// inside a quoted name or an address. In a quoted name, `\"` and `\\` are
+/// a quote and a backslash, as the core writes them.
+pub fn split_addresses(list: &str) -> Vec<String> {
+    let (mut entries, mut entry) = (Vec::new(), String::new());
+    let (mut quoted, mut angled) = (false, false);
+    let mut chars = list.chars();
+    while let Some(char) = chars.next() {
+        match char {
+            '\\' if quoted => {
+                entry.push(char);
+                if let Some(escaped) = chars.next() {
+                    entry.push(escaped);
+                }
+                continue;
+            }
+            '"' => quoted = !quoted,
+            '<' if !quoted => angled = true,
+            '>' if !quoted => angled = false,
+            ',' if !quoted && !angled => {
+                entries.push(std::mem::take(&mut entry));
+                continue;
+            }
+            _ => {}
+        }
+        entry.push(char);
+    }
+    entries.push(entry);
+    entries
+        .into_iter()
+        .map(|entry| entry.trim().to_string())
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// The address alone, lowercased: what tells two entries for the same
+/// person apart from two people.
+pub fn bare_address(entry: &str) -> String {
+    let inner = match (entry.rfind('<'), entry.rfind('>')) {
+        (Some(open), Some(close)) if open < close => &entry[open + 1..close],
+        _ => entry,
+    };
+    inner.trim().to_lowercase()
+}
+
+/// The name an entry gives, else its address.
+pub fn address_name(entry: &str) -> String {
+    let name = entry.rfind('<').map_or("", |open| &entry[..open]).trim();
+    let name = name
+        .strip_prefix('"')
+        .and_then(|name| name.strip_suffix('"'))
+        .map_or_else(|| name.to_string(), unescape_quoted)
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        bare_address(entry)
+    } else {
+        name
+    }
+}
+
+/// A quoted name's text: `\"` a quote, `\\` a backslash.
+fn unescape_quoted(quoted: &str) -> String {
+    let mut text = String::new();
+    let mut chars = quoted.chars();
+    while let Some(char) = chars.next() {
+        text.push(if char == '\\' {
+            chars.next().unwrap_or(char)
+        } else {
+            char
+        });
+    }
+    text
+}
+
+/// An address list by its names, the first two spelled out, the rest
+/// counted: "Ann, Bob +2", as in Meron.
+pub fn summarize_addresses(list: &str) -> String {
+    let names: Vec<String> = split_addresses(list)
+        .iter()
+        .map(|entry| address_name(entry))
+        .collect();
+    if names.len() <= 2 {
+        return names.join(", ");
+    }
+    format!("{} +{}", names[..2].join(", "), names.len() - 2)
+}
+
 /// The parent's Message-ID, and its ancestry with the parent added.
 fn threading(message: &Value) -> (String, String) {
     let parent = text(message, "message_id").trim().to_string();
@@ -534,6 +656,64 @@ fn undelivered_warning(result: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_addresses_around_escaped_quotes_in_names() {
+        let list = r#""Bob \"The, Boss\"" <bob@a.test>, "Al \\" <al@a.test>, "Cy \"Jr." <cy@a.test>, Di <di@a.test>"#;
+        assert_eq!(
+            split_addresses(list),
+            [
+                r#""Bob \"The, Boss\"" <bob@a.test>"#,
+                r#""Al \\" <al@a.test>"#,
+                r#""Cy \"Jr." <cy@a.test>"#,
+                "Di <di@a.test>",
+            ]
+        );
+        assert_eq!(
+            address_name(r#""Bob \"The, Boss\"" <bob@a.test>"#),
+            r#"Bob "The, Boss""#
+        );
+        assert_eq!(address_name(r#""Al \\" <al@a.test>"#), r"Al \");
+    }
+
+    #[test]
+    fn reply_all_offers_who_a_plain_reply_leaves_out() {
+        let messages = [json!({
+            "reply": {
+                "to": "Ann <ann@a.test>",
+                "cc": "\"Lee, Bo\" <bo@a.test>",
+                "all_to": "Ann <ann@a.test>, Cy <CY@a.test>",
+                "all_cc": "\"Lee, Bo\" <bo@a.test>, dee@a.test",
+                "all_adds_recipients": true,
+            }
+        })];
+        assert_eq!(
+            reply_all_extras(&messages),
+            ["Cy <CY@a.test>", "dee@a.test"]
+        );
+        assert_eq!(
+            cc_with("\"Lee, Bo\" <bo@a.test>", &["dee@a.test".to_string()]),
+            "\"Lee, Bo\" <bo@a.test>, dee@a.test"
+        );
+        assert_eq!(cc_with("", &["dee@a.test".to_string()]), "dee@a.test");
+    }
+
+    #[test]
+    fn nobody_more_when_reply_all_adds_no_one() {
+        let messages = [
+            json!({ "reply": { "to": "Ann <ann@a.test>", "all_to": "Ann <ann@a.test>, Cy <cy@a.test>", "all_adds_recipients": false } }),
+        ];
+        assert!(reply_all_extras(&messages).is_empty());
+    }
+
+    #[test]
+    fn address_lists_read_by_name() {
+        assert_eq!(summarize_addresses("\"Lee, Bo\" <bo@a.test>"), "Lee, Bo");
+        assert_eq!(
+            summarize_addresses("Ann <a@a.test>, b@a.test, C <c@a.test>, D <d@a.test>"),
+            "Ann, b@a.test +2"
+        );
+    }
 
     #[test]
     fn tells_refused_copies_from_unconfirmed_ones() {
