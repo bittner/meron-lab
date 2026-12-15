@@ -31,6 +31,9 @@ pub struct Panels {
     tasks_list: gtk::ListBox,
     done_list: gtk::ListBox,
     done_expander: gtk::Expander,
+    /// Task notices show over the panel, as in Meron, next to the task
+    /// they are about rather than across the whole window.
+    tasks_toasts: adw::ToastOverlay,
     list_id: RefCell<String>,
 
     /// The full calendar: a month at a time.
@@ -171,12 +174,14 @@ impl Panels {
             .menu_model(&list_menu)
             .build();
         list_button.add_css_class("flat");
+        let tasks_toasts = adw::ToastOverlay::new();
+        tasks_toasts.set_child(Some(&tasks_box));
         let tasks_title = label("Tasks", &["heading"]);
         let tasks = panel_page(
             "checkbox-checked-symbolic",
             &tasks_title,
             &[list_button.upcast()],
-            &tasks_box,
+            &tasks_toasts,
         );
 
         let stack = gtk::Stack::builder()
@@ -245,6 +250,7 @@ impl Panels {
             tasks_list,
             done_list,
             done_expander,
+            tasks_toasts,
             list_id: RefCell::default(),
             full,
             full_header,
@@ -312,7 +318,7 @@ impl Window {
                     )
                     .await
                 {
-                    w.toasts.add_toast(adw::Toast::new(&err));
+                    w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
                 }
             });
         });
@@ -615,7 +621,7 @@ impl Window {
             let lists = match self.core.call("tasks.lists", json!({})).await {
                 Ok(lists) => lists,
                 Err(err) => {
-                    self.toasts.add_toast(adw::Toast::new(&err));
+                    self.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
                     return;
                 }
             };
@@ -631,7 +637,7 @@ impl Window {
             let tasks = match self.core.call("tasks.items", params).await {
                 Ok(result) => result["tasks"].as_array().cloned().unwrap_or_default(),
                 Err(err) => {
-                    self.toasts.add_toast(adw::Toast::new(&err));
+                    self.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
                     return;
                 }
             };
@@ -656,6 +662,28 @@ impl Window {
     }
 
     /// A task: a box to tick, its title, and when it is due.
+    /// Says what was removed and, as long as the core can bring it back,
+    /// offers to undo it: tasks live only on this device, so a delete could
+    /// otherwise lose work for good.
+    fn offer_undo(self: &Rc<Self>, message: &str, restore: Value) {
+        let toast = adw::Toast::new(message);
+        if !restore.is_null() {
+            toast.set_button_label(Some("Undo"));
+            let w = self.clone();
+            toast.connect_button_clicked(move |_| {
+                let w = w.clone();
+                let params = json!({ "restore": restore });
+                // Restored, the core's "tasks.changed" redraws the list.
+                glib::spawn_future_local(async move {
+                    if let Err(err) = w.core.call("tasks.restore", params).await {
+                        w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
+                    }
+                });
+            });
+        }
+        self.panels.tasks_toasts.add_toast(toast);
+    }
+
     fn task_row(self: Rc<Self>, task: &Value) -> gtk::ListBoxRow {
         let done = task["done"].as_bool().unwrap_or(false);
         let check = gtk::CheckButton::builder()
@@ -691,14 +719,41 @@ impl Window {
         let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         row_box.append(&check);
         row_box.append(&text);
+        // As in Meron, delete shows while pointing at the task and floats over
+        // the end of its title rather than taking a column of its own.
+        let delete = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Delete Task")
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .build();
+        delete.add_css_class("circular");
+        delete.add_css_class("task-delete");
+        let overlay = gtk::Overlay::builder().child(&row_box).build();
+        overlay.add_overlay(&delete);
         let row = gtk::ListBoxRow::builder()
-            .child(&row_box)
+            .child(&overlay)
             .activatable(false)
             .build();
         if done {
             row.add_css_class("task-done");
         }
         let task_id = str_of(task, "id");
+        delete.connect_clicked({
+            let w = self.clone();
+            let params = json!({ "task_id": task_id });
+            move |_| {
+                let w = w.clone();
+                let params = params.clone();
+                // Deleted, the core's "tasks.changed" redraws the list.
+                glib::spawn_future_local(async move {
+                    match w.core.call("tasks.delete", params).await {
+                        Ok(answer) => w.offer_undo("Task deleted", answer["restore"].clone()),
+                        Err(err) => w.panels.tasks_toasts.add_toast(adw::Toast::new(&err)),
+                    }
+                });
+            }
+        });
         check.connect_toggled(move |check| {
             let w = self.clone();
             let params = json!({ "task_id": task_id, "done": check.is_active() });
@@ -706,7 +761,7 @@ impl Window {
                 // Done, the core's "tasks.changed" redraws the list; not
                 // done, the redraw puts the box back as it was.
                 if let Err(err) = w.core.call("tasks.setDone", params).await {
-                    w.toasts.add_toast(adw::Toast::new(&err));
+                    w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
                     w.load_tasks();
                 }
             });

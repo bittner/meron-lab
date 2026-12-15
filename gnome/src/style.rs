@@ -240,6 +240,21 @@ entry.with-options {
   border-radius: 10px;
   padding: 6px 8px;
 }
+.task-delete {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  background-color: var(--view-bg-color);
+  box-shadow: 0 1px 2px alpha(black, 0.15);
+  opacity: 0;
+}
+.task-list > row:hover .task-delete,
+.task-delete:focus-visible {
+  opacity: 1;
+}
+.task-delete:hover {
+  color: var(--destructive-color);
+}
 .task-done label {
   text-decoration: line-through;
   opacity: 0.6;
