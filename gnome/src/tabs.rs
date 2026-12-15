@@ -83,7 +83,11 @@ impl<P: Clone + PartialEq> Preview<P> {
         };
         view.select(&page);
         self.shows.replace(Some(thread.to_string()));
+        // A double click on another conversation was overtaken by this pick.
         let pending = self.keep_pending.borrow().as_deref() == Some(thread);
+        if !pending {
+            self.keep_pending.replace(None);
+        }
         (page, pending && self.keep().is_some())
     }
 
@@ -91,9 +95,7 @@ impl<P: Clone + PartialEq> Preview<P> {
     /// one the preview tab shows moves there instead: the preview tab is
     /// kept, rather than showing it twice.
     pub fn open<V: View<Page = P>>(&self, view: &V, thread: &str, content: V::Content) -> P {
-        if self.shows.borrow().as_deref() == Some(thread)
-            && let Some(page) = self.keep()
-        {
+        if let Some(page) = self.keep_shown(thread) {
             view.select(&page);
             return page;
         }
@@ -104,18 +106,41 @@ impl<P: Clone + PartialEq> Preview<P> {
 
     /// Keep the conversation a double click picked: the preview tab showing
     /// it now, or as soon as it does. Returns the tab kept now.
-    pub fn keep_thread(&self, thread: &str) -> Option<P> {
+    pub fn keep_thread<V: View<Page = P>>(&self, view: &V, thread: &str) -> Option<P> {
         if self.shows.borrow().as_deref() == Some(thread) && self.page.borrow().is_some() {
             return self.keep();
+        }
+        // Kept already: nothing will load to keep.
+        if self.kept(view, thread).is_some() {
+            return None;
         }
         self.keep_pending.replace(Some(thread.to_string()));
         None
     }
 
+    /// Keep the preview tab if it shows `thread`. Returns it.
+    pub fn keep_shown(&self, thread: &str) -> Option<P> {
+        if self.shows.borrow().as_deref() != Some(thread) {
+            return None;
+        }
+        self.keep()
+    }
+
+    /// A double click on `thread` needs no more keeping: it is in a tab of
+    /// its own already.
+    pub fn drop_pending(&self, thread: &str) {
+        if self.keep_pending.borrow().as_deref() == Some(thread) {
+            self.keep_pending.replace(None);
+        }
+    }
+
     /// Turn the preview tab into a kept one. Returns it.
     pub fn keep(&self) -> Option<P> {
-        self.keep_pending.replace(None);
-        self.shows.replace(None);
+        // A double click on another conversation, still loading, stands.
+        let shows = self.shows.take();
+        if shows.is_some() && *self.keep_pending.borrow() == shows {
+            self.keep_pending.replace(None);
+        }
         self.page.take()
     }
 
@@ -279,7 +304,7 @@ mod tests {
                 }
             }
             "keep" => {
-                preview.keep_thread(thread);
+                preview.keep_thread(row, thread);
             }
             "keepTab" => {
                 preview.keep();
@@ -346,11 +371,34 @@ mod tests {
     #[test]
     fn a_double_click_before_the_conversation_loads_keeps_it_once_shown() {
         let (row, preview) = (Row::default(), Preview::default());
-        assert_eq!(preview.keep_thread("a"), None);
+        assert_eq!(preview.keep_thread(&row, "a"), None);
         let (page, kept) = preview.show(&row, "a", ());
         assert!(kept);
         assert_eq!(preview.page(), None);
         assert_eq!(preview.kept(&row, "a"), Some(page));
+    }
+
+    #[test]
+    fn keeping_one_conversation_leaves_a_double_click_on_another_pending() {
+        let (row, preview) = (Row::default(), Preview::default());
+        preview.show(&row, "a", ());
+        assert_eq!(preview.keep_thread(&row, "b"), None);
+        let a = preview.keep().expect("the preview tab");
+        let (b, kept) = preview.show(&row, "b", ());
+        assert!(kept);
+        assert_ne!(a, b);
+        assert_eq!(preview.page(), None);
+    }
+
+    #[test]
+    fn a_double_click_on_a_kept_conversation_leaves_no_keep_behind() {
+        let (row, preview) = (Row::default(), Preview::default());
+        let a = preview.open(&row, "a", ());
+        assert_eq!(preview.keep_thread(&row, "a"), None);
+        row.close(a);
+        let (_, kept) = preview.show(&row, "a", ());
+        assert!(!kept);
+        assert!(preview.page().is_some());
     }
 
     #[test]

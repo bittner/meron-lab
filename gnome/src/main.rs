@@ -106,6 +106,9 @@ struct Window {
     threads: RefCell<Vec<Value>>,
     mailbox: RefCell<Mailbox>,
     open_thread_id: RefCell<Option<String>>,
+    /// Counts the times Esc closed the pane: a conversation still loading
+    /// from before stays closed.
+    pane_closes: Cell<u64>,
 
     mailboxes: gtk::ListBox,
     mailbox_title: gtk::Label,
@@ -615,6 +618,7 @@ impl Window {
             threads: RefCell::default(),
             mailbox: RefCell::new(Mailbox::Unified),
             open_thread_id: RefCell::default(),
+            pane_closes: Cell::default(),
             mailboxes,
             mailbox_title,
             heading,
@@ -813,7 +817,7 @@ impl Window {
         let w = this.clone();
         this.tabs.connect_close_page(move |_, page| {
             if w.preview.closed(page) {
-                *w.open_thread_id.borrow_mut() = None;
+                w.drop_pick();
                 w.thread_list.unselect_all();
             }
             glib::Propagation::Proceed
@@ -866,28 +870,38 @@ impl Window {
         ));
         window.add_controller(search_key);
 
-        // Esc closes the conversation on the board, as in Meron: the one in
-        // the preview tab, else the tab in front if it shows one, never a
-        // draft. The pane goes with the last tab. Not while typing, where Esc
-        // belongs to the field.
+        // Esc closes the conversation on the board, as in Meron: a kept one
+        // in front, else the one in the preview tab, even behind a draft;
+        // never a draft, nor one with a reply still to send. The pane goes
+        // with the last tab. Not while typing, where Esc belongs to the field.
         let esc_key = gtk::ShortcutController::new();
         let w = this.clone();
         esc_key.add_shortcut(gtk::Shortcut::new(
             gtk::ShortcutTrigger::parse_string("Escape"),
             Some(gtk::CallbackAction::new(move |_, _| {
-                let typing = gtk::prelude::GtkWindowExt::focus(&w.window)
-                    .is_some_and(|focus| focus.is::<gtk::Text>() || focus.is::<gtk::TextView>());
+                let typing = gtk::prelude::GtkWindowExt::focus(&w.window).is_some_and(|focus| {
+                    focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>()
+                });
                 if !w.on_board() || !w.board.shows_reader() || typing {
                     return glib::Propagation::Proceed;
                 }
-                let page = w.preview.page().or_else(|| {
-                    w.tabs
-                        .selected_page()
-                        .filter(|page| page.keyword().is_some_and(|thread| !thread.is_empty()))
-                });
-                match page {
+                let preview = w.preview.page();
+                let page = w
+                    .tabs
+                    .selected_page()
+                    .filter(|page| {
+                        Some(page) != preview.as_ref()
+                            && page.keyword().is_some_and(|thread| !thread.is_empty())
+                    })
+                    .or(preview);
+                match page.filter(|page| !reader::has_unsent_reply(&page.child())) {
                     Some(page) => {
                         w.tabs.close_page(&page);
+                        // The pane is gone: nothing still loading reopens it.
+                        if w.tabs.n_pages() == 0 {
+                            w.drop_pick();
+                            w.pane_closes.set(w.pane_closes.get() + 1);
+                        }
                         glib::Propagation::Stop
                     }
                     None => glib::Propagation::Proceed,
@@ -1593,17 +1607,39 @@ impl Window {
     fn open_thread(self: Rc<Self>, thread: Value, target: Target) {
         let thread_id = str_of(&thread, "thread_id");
         // A conversation already kept in a tab is shown there, never twice.
+        // An earlier pick still loading is overtaken.
         if let Some(page) = self.preview.kept(&self.tabs, &thread_id) {
+            // A double click on it goes with it.
+            if target == Target::Current
+                && let Some(overtaken) = self.open_thread_id.take()
+            {
+                self.preview.drop_pending(&overtaken);
+            }
             self.tabs.set_selected_page(&page);
             self.reveal_reader();
             return;
         }
-        if target == Target::Current {
-            *self.open_thread_id.borrow_mut() = Some(thread_id.clone());
+        // The preview tab's own conversation is kept as it is, not loaded
+        // again.
+        if target == Target::NewTab
+            && let Some(page) = self.preview.keep_shown(&thread_id)
+        {
+            self.tabs.set_selected_page(&page);
+            self.kept(&page);
+            self.reveal_reader();
+            return;
         }
+        // A double click on an earlier pick still loading is overtaken.
+        if target == Target::Current
+            && let Some(overtaken) = self.open_thread_id.replace(Some(thread_id.clone()))
+            && overtaken != thread_id
+        {
+            self.preview.drop_pending(&overtaken);
+        }
+        let opened = self.pane_closes.get();
         let title = str_of(&thread, "from_name");
         if str_of(&thread, "feed_url").is_empty() {
-            self.open_mail(thread, target);
+            self.open_mail(thread, target, opened);
             return;
         }
         glib::spawn_future_local(async move {
@@ -1615,9 +1651,7 @@ impl Window {
                     return;
                 }
             };
-            if target == Target::Current
-                && self.open_thread_id.borrow().as_deref() != Some(thread_id.as_str())
-            {
+            if !self.still_wanted(&thread_id, target, opened) {
                 return;
             }
             // Newest on top, like the list.
@@ -1976,6 +2010,15 @@ impl Window {
         icon: &str,
         target: Target,
     ) {
+        // Kept in a tab while it loaded, by an earlier open of it: shown
+        // there, never twice.
+        if let Some(page) = self.preview.kept(&self.tabs, thread_id) {
+            self.settle(thread_id);
+            self.preview.drop_pending(thread_id);
+            self.tabs.set_selected_page(&page);
+            self.reveal_reader();
+            return;
+        }
         let content = content.clone().upcast::<gtk::Widget>();
         let page = match target {
             Target::Current => {
@@ -1986,13 +2029,11 @@ impl Window {
                 page
             }
             Target::NewTab => {
-                let preview = self.preview.page();
-                let page = self.preview.open(&self.tabs, thread_id, content);
-                // The preview tab's own conversation: it was kept instead.
-                if preview.as_ref() == Some(&page) {
-                    self.settle(thread_id);
-                }
-                page
+                // Kept in a tab now: a pick of it still loading, or a double
+                // click on it, has nothing left to do.
+                self.settle(thread_id);
+                self.preview.drop_pending(thread_id);
+                self.preview.open(&self.tabs, thread_id, content)
             }
         };
         page.set_title(title);
@@ -2016,7 +2057,7 @@ impl Window {
     /// Keep the conversation a double click picked: its following tab becomes
     /// a kept one, now or as soon as the conversation has loaded.
     fn keep_thread(&self, thread_id: &str) {
-        if let Some(page) = self.preview.keep_thread(thread_id) {
+        if let Some(page) = self.preview.keep_thread(&self.tabs, thread_id) {
             self.kept(&page);
         }
     }
@@ -2034,6 +2075,22 @@ impl Window {
         self.settle(&page.keyword().unwrap_or_default());
         self.set_tab_tooltip(page);
         self.mark_preview_tab();
+    }
+
+    /// Whether a conversation that has just loaded is still to be shown: the
+    /// pane was not closed with Esc meanwhile, and a pick for the preview tab
+    /// was not overtaken by another.
+    pub fn still_wanted(&self, thread_id: &str, target: Target, opened: u64) -> bool {
+        self.pane_closes.get() == opened
+            && (target == Target::NewTab
+                || self.open_thread_id.borrow().as_deref() == Some(thread_id))
+    }
+
+    /// Forget the pick being loaded, and a double click on it.
+    fn drop_pick(&self) {
+        if let Some(thread_id) = self.open_thread_id.take() {
+            self.preview.drop_pending(&thread_id);
+        }
     }
 
     /// Forget the pick being loaded once `thread_id` is shown for good, but
