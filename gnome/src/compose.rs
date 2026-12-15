@@ -160,12 +160,21 @@ pub fn cc_with(cc: &str, added: &[String]) -> String {
 }
 
 /// An address list's entries: split at the commas between them, not those
-/// inside a quoted name or an address.
+/// inside a quoted name or an address. In a quoted name, `\"` and `\\` are
+/// a quote and a backslash, as the core writes them.
 pub fn split_addresses(list: &str) -> Vec<String> {
     let (mut entries, mut entry) = (Vec::new(), String::new());
     let (mut quoted, mut angled) = (false, false);
-    for char in list.chars() {
+    let mut chars = list.chars();
+    while let Some(char) = chars.next() {
         match char {
+            '\\' if quoted => {
+                entry.push(char);
+                if let Some(escaped) = chars.next() {
+                    entry.push(escaped);
+                }
+                continue;
+            }
             '"' => quoted = !quoted,
             '<' if !quoted => angled = true,
             '>' if !quoted => angled = false,
@@ -197,17 +206,32 @@ pub fn bare_address(entry: &str) -> String {
 
 /// The name an entry gives, else its address.
 pub fn address_name(entry: &str) -> String {
-    let name = entry
-        .rfind('<')
-        .map_or("", |open| &entry[..open])
+    let name = entry.rfind('<').map_or("", |open| &entry[..open]).trim();
+    let name = name
+        .strip_prefix('"')
+        .and_then(|name| name.strip_suffix('"'))
+        .map_or_else(|| name.to_string(), unescape_quoted)
         .trim()
-        .trim_matches('"')
-        .trim();
+        .to_string();
     if name.is_empty() {
         bare_address(entry)
     } else {
-        name.to_string()
+        name
     }
+}
+
+/// A quoted name's text: `\"` a quote, `\\` a backslash.
+fn unescape_quoted(quoted: &str) -> String {
+    let mut text = String::new();
+    let mut chars = quoted.chars();
+    while let Some(char) = chars.next() {
+        text.push(if char == '\\' {
+            chars.next().unwrap_or(char)
+        } else {
+            char
+        });
+    }
+    text
 }
 
 /// An address list by its names, the first two spelled out, the rest
@@ -632,6 +656,25 @@ fn undelivered_warning(result: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_addresses_around_escaped_quotes_in_names() {
+        let list = r#""Bob \"The, Boss\"" <bob@a.test>, "Al \\" <al@a.test>, "Cy \"Jr." <cy@a.test>, Di <di@a.test>"#;
+        assert_eq!(
+            split_addresses(list),
+            [
+                r#""Bob \"The, Boss\"" <bob@a.test>"#,
+                r#""Al \\" <al@a.test>"#,
+                r#""Cy \"Jr." <cy@a.test>"#,
+                "Di <di@a.test>",
+            ]
+        );
+        assert_eq!(
+            address_name(r#""Bob \"The, Boss\"" <bob@a.test>"#),
+            r#"Bob "The, Boss""#
+        );
+        assert_eq!(address_name(r#""Al \\" <al@a.test>"#), r"Al \");
+    }
 
     #[test]
     fn reply_all_offers_who_a_plain_reply_leaves_out() {

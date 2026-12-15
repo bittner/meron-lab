@@ -651,10 +651,14 @@ impl Window {
         });
         attachments.connect_changed(can_send);
 
+        let (recipients, plain_again) =
+            recipients_line(reply, extras, added.clone(), full.clone()).unzip();
+
         // The draft moves to a tab of its own, as Meron's full editor does.
         let (w, draft) = (self.clone(), reply.clone());
         let (moving, moving_files) = (buffer.clone(), attachments.clone());
         let moving_added = added.clone();
+        let moved_plain = plain_again.clone();
         full.connect_clicked(move |_| {
             let body = moving
                 .text(&moving.start_iter(), &moving.end_iter(), false)
@@ -672,11 +676,12 @@ impl Window {
             if opened {
                 moving.set_text("");
                 moving_files.clear();
+                // Whom it copied in went with it: the next reply starts plain.
+                if let Some(plain_again) = &moved_plain {
+                    plain_again();
+                }
             }
         });
-
-        let (recipients, plain_again) =
-            recipients_line(reply, extras, added.clone(), full.clone()).unzip();
 
         // feature: compose.send
         let (w, draft) = (self.clone(), reply.clone());
@@ -685,6 +690,9 @@ impl Window {
         let (sending, button) = (buffer.clone(), send.clone());
         let (writing, to_full) = (text.clone(), full.clone());
         let (files, attaching) = (attachments.clone(), attach.clone());
+        // Whom it goes to opens the full editor, or changes the Cc: not while
+        // the reply goes out.
+        let addressing = recipients.clone();
         let busy = Rc::new(Cell::new(false));
         let do_send = move || {
             let body = sending
@@ -712,6 +720,9 @@ impl Window {
             writing.set_sensitive(false);
             to_full.set_sensitive(false);
             attaching.set_sensitive(false);
+            if let Some(addressing) = &addressing {
+                addressing.set_sensitive(false);
+            }
             files.set_locked(true);
             let draft = Draft {
                 body,
@@ -719,6 +730,7 @@ impl Window {
                 cc: crate::compose::cc_with(&draft.cc, &sending_added.borrow()),
                 ..draft.clone()
             };
+            let addressing = addressing.clone();
             let (w, sending, button, writing, to_full, attaching, files, busy, sent) = (
                 w.clone(),
                 sending.clone(),
@@ -749,6 +761,9 @@ impl Window {
                 writing.set_sensitive(true);
                 to_full.set_sensitive(true);
                 attaching.set_sensitive(true);
+                if let Some(addressing) = &addressing {
+                    addressing.set_sensitive(true);
+                }
                 files.set_locked(false);
                 match result {
                     Ok(result) => {
@@ -1280,7 +1295,11 @@ fn recipients_line(
         let button = gtk::Button::builder().child(&shown).build();
         button.add_css_class("flat");
         button.add_css_class("recipients");
-        button.connect_clicked(move |_| full.emit_clicked());
+        button.connect_clicked(move |_| {
+            if full.is_sensitive() {
+                full.emit_clicked();
+            }
+        });
         // Nobody to copy in, so nothing to forget.
         return Some((button.upcast(), Rc::new(|| {})));
     }
@@ -1333,7 +1352,9 @@ fn recipients_line(
     let menu = popover.clone();
     edit.connect_clicked(move |_| {
         menu.popdown();
-        full.emit_clicked();
+        if full.is_sensitive() {
+            full.emit_clicked();
+        }
     });
     // Forgets whom this reply copied in, offering them again.
     let plain_again: Rc<dyn Fn()> = Rc::new(move || {
