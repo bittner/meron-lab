@@ -255,6 +255,57 @@ entry.with-options {
 .task-delete:hover {
   color: var(--destructive-color);
 }
+/* A task open for editing, as in Meron: shaded, its delete always shown. */
+.task-list > row.editing {
+  background-color: alpha(currentColor, 0.06);
+}
+.task-list > row.editing .task-delete {
+  opacity: 1;
+  color: var(--destructive-color);
+}
+.task-editor entry.task-title {
+  min-height: 0;
+  padding: 2px 0;
+  background: none;
+  outline: none;
+  box-shadow: none;
+}
+.task-editor textview.task-notes,
+.task-editor textview.task-notes > text {
+  background: none;
+  font-size: smaller;
+}
+.task-editor .task-notes {
+  opacity: 0.8;
+}
+.task-notes-scroll scrollbar.vertical slider {
+  min-height: 12px;
+}
+.task-due {
+  border-radius: 8px;
+  padding: 0 2px 0 8px;
+  box-shadow: inset 0 0 0 1px var(--border-color);
+}
+.task-due entry {
+  min-height: 0;
+  background: none;
+}
+.task-due button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 4px;
+  font-weight: normal;
+}
+.task-due {
+  font-size: 0.9em;
+}
+.task-due entry {
+  padding: 0 2px;
+}
+.task-editor .task-done-button {
+  min-height: 24px;
+  padding: 0 8px;
+}
 .task-done label {
   text-decoration: line-through;
   opacity: 0.6;
