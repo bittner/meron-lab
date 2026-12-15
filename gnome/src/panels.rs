@@ -3,6 +3,7 @@
 //! opened from the strip's calendar button, which can go back to the panel.
 
 use super::{Window, label, scrolled, str_of};
+use crate::task_notice::{self, Notice};
 use adw::prelude::*;
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use gtk::{gio, glib};
@@ -661,21 +662,18 @@ impl Window {
         });
     }
 
-    /// A task: a box to tick, its title, and when it is due.
-    /// Says what was removed and, as long as the core can bring it back,
-    /// offers to undo it: tasks live only on this device, so a delete could
-    /// otherwise lose work for good.
-    fn offer_undo(self: &Rc<Self>, message: &str, restore: Value) {
-        let toast = adw::Toast::new(message);
-        if !restore.is_null() {
+    /// Shows a notice over My Tasks, with an Undo when the change can be
+    /// taken back. Undone, the core's "tasks.changed" redraws the list.
+    fn notify(self: &Rc<Self>, notice: Notice) {
+        let toast = adw::Toast::new(notice.text);
+        if let Some((method, params)) = notice.undo {
             toast.set_button_label(Some("Undo"));
             let w = self.clone();
             toast.connect_button_clicked(move |_| {
                 let w = w.clone();
-                let params = json!({ "restore": restore });
-                // Restored, the core's "tasks.changed" redraws the list.
+                let params = params.clone();
                 glib::spawn_future_local(async move {
-                    if let Err(err) = w.core.call("tasks.restore", params).await {
+                    if let Err(err) = w.core.call(method, params).await {
                         w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
                     }
                 });
@@ -684,6 +682,7 @@ impl Window {
         self.panels.tasks_toasts.add_toast(toast);
     }
 
+    /// A task: a box to tick, its title, and when it is due.
     fn task_row(self: Rc<Self>, task: &Value) -> gtk::ListBoxRow {
         let done = task["done"].as_bool().unwrap_or(false);
         let check = gtk::CheckButton::builder()
@@ -748,7 +747,7 @@ impl Window {
                 // Deleted, the core's "tasks.changed" redraws the list.
                 glib::spawn_future_local(async move {
                     match w.core.call("tasks.delete", params).await {
-                        Ok(answer) => w.offer_undo("Task deleted", answer["restore"].clone()),
+                        Ok(answer) => w.notify(task_notice::after_delete(&answer)),
                         Err(err) => w.panels.tasks_toasts.add_toast(adw::Toast::new(&err)),
                     }
                 });
@@ -756,13 +755,22 @@ impl Window {
         });
         check.connect_toggled(move |check| {
             let w = self.clone();
-            let params = json!({ "task_id": task_id, "done": check.is_active() });
+            let done = check.is_active();
+            let task_id = task_id.clone();
+            let params = json!({ "task_id": task_id, "done": done });
             glib::spawn_future_local(async move {
                 // Done, the core's "tasks.changed" redraws the list; not
                 // done, the redraw puts the box back as it was.
-                if let Err(err) = w.core.call("tasks.setDone", params).await {
-                    w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
-                    w.load_tasks();
+                match w.core.call("tasks.setDone", params).await {
+                    Ok(_) => {
+                        if let Some(notice) = task_notice::after_tick(&task_id, done) {
+                            w.notify(notice);
+                        }
+                    }
+                    Err(err) => {
+                        w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
+                        w.load_tasks();
+                    }
                 }
             });
         });
