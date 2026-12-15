@@ -14,6 +14,7 @@ mod attachments;
 mod board;
 mod compose;
 mod core;
+mod fold;
 mod folders;
 mod panels;
 mod readable;
@@ -1670,18 +1671,14 @@ impl Window {
             header.append(&names);
             let cards = gtk::Box::new(gtk::Orientation::Vertical, 14);
             cards.append(&header);
+            // The same column as a mail conversation's, on the left, and its
+            // long posts fold the same way.
+            let scroll = scrolled(&reader::readable(&cards, "conversation"));
+            let (bodies, view) = fold::Bodies::new(&scroll, false);
             for post in &posts {
-                cards.append(&self.clone().post_card(post));
+                cards.append(&self.clone().post_card(post, &bodies));
             }
-            // The same column as a mail conversation's, on the left.
-            let column = reader::readable(&cards, "conversation");
-            self.show(
-                &thread_id,
-                &scrolled(&column),
-                &title,
-                "mail-read-symbolic",
-                target,
-            );
+            self.show(&thread_id, &view, &title, "mail-read-symbolic", target);
 
             // Opening a conversation reads it, as in Gmail.
             if thread["unread_count"].as_u64().unwrap_or(0) > 0 {
@@ -2156,9 +2153,10 @@ impl Window {
         self.board.show_reader(true);
     }
 
-    /// One post as a card: who wrote it and when, its title, and enough of the
-    /// text to read in place.
-    fn post_card(self: Rc<Self>, post: &Value) -> gtk::Box {
+    /// One post as a card: who wrote it and when, its title, and its text,
+    /// a long one folded as in a mail conversation. As in Meron, the post
+    /// opens by itself in a tab, and its page in the browser.
+    fn post_card(self: Rc<Self>, post: &Value, bodies: &Rc<fold::Bodies>) -> gtk::Box {
         let (author, title) = split_author(&str_of(post, "subject"));
         let author = if author.is_empty() {
             str_of(post, "from_addr")
@@ -2185,6 +2183,30 @@ impl Window {
         head.append(&who);
         head.append(&date);
 
+        let read = gtk::Button::from_icon_name("tab-new-symbolic");
+        read.set_tooltip_text(Some("Open in New Tab"));
+        read.add_css_class("flat");
+        read.add_css_class("circular");
+        read.set_valign(gtk::Align::Center);
+        let this = self.clone();
+        let full = post.clone();
+        let tab_title = title.clone();
+        read.connect_clicked(move |_| {
+            this.open_tab(&post_view(&full), &tab_title, "text-x-generic-symbolic");
+        });
+        head.append(&read);
+        let link = str_of(post, "link");
+        if !link.is_empty() {
+            let browser = gtk::Button::from_icon_name("web-browser-symbolic");
+            browser.set_tooltip_text(Some("Open in Browser"));
+            browser.add_css_class("flat");
+            browser.add_css_class("circular");
+            browser.set_valign(gtk::Align::Center);
+            let window = self.window.clone();
+            browser.connect_clicked(move |_| open_uri(&window, &link));
+            head.append(&browser);
+        }
+
         let heading = gtk::Label::builder()
             .label(&title)
             .xalign(0.0)
@@ -2192,43 +2214,16 @@ impl Window {
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .css_classes(["title-3"])
             .build();
-        let excerpt = gtk::Label::builder()
-            .label(excerpt(&str_of(post, "body"), 420))
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .selectable(true)
-            .css_classes(["body"])
-            .build();
-
-        let read = gtk::Button::with_label("Read Post");
-        read.add_css_class("pill");
-        let this = self.clone();
-        let full = post.clone();
-        let tab_title = title.clone();
-        read.connect_clicked(move |_| {
-            this.open_tab(&post_view(&full), &tab_title, "text-x-generic-symbolic");
-        });
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        footer.append(&read);
-        let link = str_of(post, "link");
-        if !link.is_empty() {
-            let browser = gtk::Button::from_icon_name("web-browser-symbolic");
-            browser.set_tooltip_text(Some("Open in Browser"));
-            browser.add_css_class("flat");
-            browser.add_css_class("circular");
-            let window = self.window.clone();
-            browser.connect_clicked(move |_| open_uri(&window, &link));
-            footer.append(&browser);
-        }
+        let (fold, body) = fold::FoldBox::new(&str_of(post, "id"), bodies);
+        fold.fill_width();
+        reader::plain_body(post, &fold);
 
         let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
         card.add_css_class("card");
         card.add_css_class("message-card");
         card.append(&head);
         card.append(&heading);
-        card.append(&excerpt);
-        card.append(&footer);
+        card.append(&body);
         card
     }
 }
@@ -2564,45 +2559,6 @@ fn split_author(subject: &str) -> (String, String) {
         }
         _ => (String::new(), subject.to_string()),
     }
-}
-
-/// The start of a post's text, with Markdown links reduced to their labels.
-fn excerpt(markdown: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    let mut rest = markdown;
-    while let Some(open) = rest.find('[') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        match after
-            .find("](")
-            .and_then(|mid| after[mid..].find(')').map(|close| (mid, mid + close)))
-        {
-            Some((mid, close)) if !after[..mid].contains('\n') => {
-                out.push_str(&after[..mid]);
-                rest = &after[close + 1..];
-            }
-            _ => {
-                out.push('[');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    let text = out
-        .lines()
-        .map(|line| line.trim_start_matches(['#', '>', '*', '-', ' ']))
-        .filter(|line| !line.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if text.chars().count() <= max_chars {
-        return text;
-    }
-    let cut: String = text.chars().take(max_chars).collect();
-    let cut = cut
-        .rsplit_once(char::is_whitespace)
-        .map_or(cut.as_str(), |(head, _)| head)
-        .to_string();
-    format!("{cut}…")
 }
 
 /// "14:05" today, "Mon" this week, "3 Dec" this year, else "3 Dec 2025".

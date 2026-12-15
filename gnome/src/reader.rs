@@ -6,6 +6,7 @@ use super::{READABLE_WIDTH, Target, Window, label, scrolled, str_of};
 use crate::attachments::Attachments;
 use crate::compose::Draft;
 use crate::core::Core;
+use crate::fold::{self, Bodies, FoldBox};
 use adw::prelude::*;
 use base64::Engine;
 use chrono::{Local, NaiveDate, TimeZone};
@@ -135,6 +136,12 @@ impl Window {
             });
 
         let bubbles = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        // The view the bubbles scroll in, and what their bodies share there:
+        // where the conversation stays, and the floating "Show less" (see
+        // fold).
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        let scroll = scrolled(&readable(&column, "conversation"));
+        let (bodies, conversation) = Bodies::new(&scroll, true);
         // Grows by the replies sent from here, shown before the server has
         // the Sent copy.
         let messages = Rc::new(RefCell::new(messages.to_vec()));
@@ -142,6 +149,7 @@ impl Window {
         let fill: ShowFormatted = {
             let (w, bubbles, messages) = (self.clone(), bubbles.clone(), messages.clone());
             let shows_formatted = shows_formatted.clone();
+            let bodies = bodies.clone();
             Rc::new(move |formatted| {
                 shows_formatted.set(formatted);
                 while let Some(child) = bubbles.first_child() {
@@ -166,7 +174,7 @@ impl Window {
                         }
                         day = this_day;
                     }
-                    bubbles.append(&w.bubble(message, formatted));
+                    bubbles.append(&w.bubble(message, formatted, &bodies));
                 }
             })
         };
@@ -189,15 +197,8 @@ impl Window {
             place,
             formatting,
         );
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
         column.append(&header);
         column.append(&bubbles);
-        let scroll = scrolled(&readable(&column, "conversation"));
-        // A conversation opens at its latest message, as a chat does.
-        let adjustment = scroll.vadjustment();
-        adjustment.connect_upper_notify(|adjustment| {
-            adjustment.set_value(adjustment.upper() - adjustment.page_size())
-        });
 
         // The quick reply is as wide as the conversation above it.
         let sent = {
@@ -212,7 +213,7 @@ impl Window {
         width.add_widget(&column);
         width.add_widget(&reply);
         let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        view.append(&scroll);
+        view.append(&conversation);
         view.append(&readable(&reply, "quick-reply-row"));
         view
     }
@@ -658,12 +659,14 @@ impl Window {
                             .iter()
                             .map(|file| json!({ "filename": file.name, "size": file.size, "sent": true }))
                             .collect();
+                        let now = Local::now().timestamp();
                         sent(json!({
+                            "id": fold::stand_in(&draft.body, now),
                             "outgoing": true,
                             "to": draft.to,
                             "body": draft.body,
                             "attachments": attachments,
-                            "date": Local::now().timestamp(),
+                            "date": now,
                         }));
                         w.warn_undelivered(&result);
                         w.reload_quiet();
@@ -787,10 +790,20 @@ impl Window {
     /// avatar, yours on the right, drafts dashed. `formatted` shows its
     /// original formatting where it has any, else the text the core reads out
     /// of it.
-    fn bubble(self: &Rc<Self>, message: &Value, formatted: bool) -> gtk::Box {
+    fn bubble(self: &Rc<Self>, message: &Value, formatted: bool, bodies: &Rc<Bodies>) -> gtk::Box {
         let html = str_of(message, "body_html");
         let formatted = formatted && !html.is_empty();
-        let card = bubble_card(message, formatted.then(|| self.mail_html_view(&html)));
+        let id = str_of(message, "id");
+        let outgoing = message["outgoing"].as_bool().unwrap_or(false);
+        let date = message["date"].as_i64().unwrap_or(0);
+        fold::adopt_sent_copy(&id, outgoing, &str_of(message, "body"), date);
+        let (fold, body) = FoldBox::new(&id, bodies);
+        if formatted {
+            self.mail_html_view(&html, &fold);
+        } else {
+            plain_body(message, &fold);
+        }
+        let card = bubble_card(message, &body, formatted);
         let files = self.attachment_list(message, &html);
         if let Some(files) = files {
             card.append(&files);
@@ -868,34 +881,44 @@ impl Window {
 
     /// A message's original formatting, as the core cleaned it: no scripts,
     /// and remote images only where the account allows them.
-    fn mail_html_view(&self, html: &str) -> webkit::WebView {
+    fn mail_html_view(&self, html: &str, fold: &FoldBox) -> webkit::WebView {
         serve_media(&self.core);
         let web = webkit::WebView::new();
         if let Some(settings) = WebViewExt::settings(&web) {
-            // The mail's own scripts never run; only the measuring below does.
+            // The mail's own scripts never run; only the measuring and the
+            // quote toggle below do.
             settings.set_enable_javascript_markup(false);
         }
         web.set_hexpand(true);
         web.set_size_request(-1, 120);
+        // A click (on a link, or the quote's toggle) leaves keyboard focus
+        // where it is: focused, the view would scroll the conversation to the
+        // top of a message taller than it.
+        web.set_focus_on_click(false);
+        if let Some(content) = web.user_content_manager() {
+            fold_quote_in_page(&content, &web, fold);
+        }
         web.load_html(html, Some(MAIL_BASE));
         crate::open_links_outside(&web);
         // A web view doesn't grow with its page, so it takes the page's height
         // once loaded.
         web.connect_load_changed(|web, event| {
-            if event != webkit::LoadEvent::Finished {
-                return;
+            if event == webkit::LoadEvent::Finished {
+                fit_page_height(web);
             }
-            let sized = web.clone();
-            web.evaluate_javascript(
-                "document.documentElement.scrollHeight",
-                None,
-                None,
-                None::<&gio::Cancellable>,
-                move |height| {
-                    let height = height.map(|value| value.to_int32()).unwrap_or(480);
-                    sized.set_size_request(-1, height.clamp(40, 20_000));
-                },
-            );
+        });
+        let closing = web.downgrade();
+        fold.set_content(&web, move || {
+            if let Some(web) = closing.upgrade() {
+                web.evaluate_javascript(
+                    "window.meronCloseQuote && window.meronCloseQuote()",
+                    None,
+                    None,
+                    None::<&gio::Cancellable>,
+                    move |_| {},
+                );
+                fit_page_height(&web);
+            }
         });
         web
     }
@@ -960,7 +983,7 @@ impl Place {
 
 /// The bubble's card: who wrote it and when, then the message, as text or in
 /// `web` with its original formatting.
-fn bubble_card(message: &Value, web: Option<webkit::WebView>) -> gtk::Box {
+fn bubble_card(message: &Value, body: &gtk::Box, formatted: bool) -> gtk::Box {
     let outgoing = message["outgoing"].as_bool().unwrap_or(false);
     let draft = str_of(message, "folder_role") == "drafts";
     let name = sender_name(message);
@@ -995,21 +1018,6 @@ fn bubble_card(message: &Value, web: Option<webkit::WebView>) -> gtk::Box {
     when.set_xalign(1.0);
     head.append(&when);
 
-    let body = str_of(message, "body");
-    let body = body.trim_end();
-    let text: gtk::Widget = match web {
-        Some(web) => web.upcast(),
-        None => gtk::Label::builder()
-            .label(if body.is_empty() { "(No text)" } else { body })
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .max_width_chars(64)
-            .selectable(true)
-            .build()
-            .upcast(),
-    };
-
     let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
     card.add_css_class("bubble");
     card.add_css_class(if draft {
@@ -1020,9 +1028,156 @@ fn bubble_card(message: &Value, web: Option<webkit::WebView>) -> gtk::Box {
         "bubble-in"
     });
     card.append(&head);
-    card.append(&text);
-    card.set_hexpand(text.hexpands());
+    card.append(body);
+    card.set_hexpand(formatted);
     card
+}
+
+fn body_label(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .max_width_chars(64)
+        .selectable(true)
+        .build()
+}
+
+/// A plain body, its quoted tail (where the core found one) folded behind a
+/// "•••" toggle, as in Meron.
+pub(crate) fn plain_body(message: &Value, fold: &FoldBox) {
+    let body = str_of(message, "body");
+    let body = body.trim_end();
+    let links = message["body_links"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let quote_start = message["body_quote_start"].as_u64().map(|at| at as usize);
+    let Some((reply, quote)) = quote_start.and_then(|at| split_at_utf16(body, at)) else {
+        let text = if body.is_empty() {
+            body_label("(No text)")
+        } else {
+            body_text(body, 0, &links)
+        };
+        fold.set_content(&text, || {});
+        return;
+    };
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    column.append(&body_text(reply.trim_end(), 0, &links));
+    let toggle = gtk::ToggleButton::builder()
+        .label("•••")
+        .halign(gtk::Align::Start)
+        .build();
+    toggle.add_css_class("quote-toggle");
+    let quote = body_text(quote, quote_start.unwrap_or_default(), &links);
+    let open = fold.fold().quote_is_open();
+    quote.set_visible(open);
+    toggle.set_active(open);
+    toggle.set_tooltip_text(Some(if open {
+        "Hide quoted text"
+    } else {
+        "Show quoted text"
+    }));
+    let weak = fold.downgrade();
+    let shown = quote.clone();
+    toggle.connect_toggled(move |toggle| {
+        let Some(fold) = weak.upgrade() else { return };
+        let open = toggle.is_active();
+        toggle.set_tooltip_text(Some(if open {
+            "Hide quoted text"
+        } else {
+            "Show quoted text"
+        }));
+        shown.set_visible(open);
+        if open && !fold.fold().quote_is_open() {
+            fold.quote_opened();
+        } else if !open {
+            fold.fold().close_quote();
+            fold.refresh();
+        }
+    });
+    column.append(&toggle);
+    column.append(&quote);
+    let closing = toggle.downgrade();
+    fold.set_content(&column, move || {
+        if let Some(toggle) = closing.upgrade() {
+            toggle.set_active(false);
+        }
+    });
+}
+
+/// `text` cut at `at`, counted in UTF-16 units as the core gives quote
+/// offsets; None where that is not inside it.
+fn split_at_utf16(text: &str, at: usize) -> Option<(&str, &str)> {
+    byte_at_utf16(text, at)
+        .filter(|&index| index > 0 && index < text.len())
+        .map(|index| text.split_at(index))
+}
+
+/// Where `at` UTF-16 units into `text` is, in bytes; None where that is not
+/// on a character boundary within it.
+fn byte_at_utf16(text: &str, at: usize) -> Option<usize> {
+    let mut units = 0;
+    for (index, char) in text.char_indices() {
+        if units >= at {
+            return (units == at).then_some(index);
+        }
+        units += char.len_utf16();
+    }
+    (units == at).then_some(text.len())
+}
+
+/// A stretch of a plain body that starts `from` UTF-16 units into it, with
+/// the body's links the core found drawn as links: a Markdown link by its
+/// label, a bare address as itself, as in Meron.
+fn body_text(text: &str, from: usize, links: &[Value]) -> gtk::Label {
+    let label = body_label("");
+    label.set_markup(&linked_markup(text, from, links));
+    label
+}
+
+/// `text` as Pango markup, its links (at UTF-16 offsets into the whole body,
+/// `text` starting `from` units into it) as `<a>` elements.
+fn linked_markup(text: &str, from: usize, links: &[Value]) -> String {
+    let mut markup = String::new();
+    let mut done = 0;
+    for link in links {
+        let offset = |key: &str| {
+            link[key]
+                .as_u64()
+                .and_then(|at| (at as usize).checked_sub(from))
+                .and_then(|at| byte_at_utf16(text, at))
+        };
+        let (Some(start), Some(end)) = (offset("start"), offset("end")) else {
+            continue;
+        };
+        if start < done || end <= start {
+            continue;
+        }
+        let source = &text[start..end];
+        let href = link["href"].as_str().unwrap_or(source);
+        let shown = link["label"].as_str().unwrap_or(source);
+        markup.push_str(&glib::markup_escape_text(&text[done..start]));
+        markup.push_str(&format!(
+            "<a href=\"{}\">{}</a>",
+            glib::markup_escape_text(&web_address(href)),
+            glib::markup_escape_text(shown)
+        ));
+        done = end;
+    }
+    markup.push_str(&glib::markup_escape_text(&text[done..]));
+    markup
+}
+
+/// A link's target as something to open: "www.example.com" on the web.
+fn web_address(href: &str) -> String {
+    let lower = href.to_ascii_lowercase();
+    if href.contains("://") || lower.starts_with("mailto:") || lower.starts_with("tel:") {
+        href.to_string()
+    } else {
+        format!("https://{href}")
+    }
 }
 
 fn sender_name(message: &Value) -> String {
@@ -1049,4 +1204,158 @@ fn round_button(icon: &str, tooltip: &str) -> gtk::Button {
     button.add_css_class("flat");
     button.add_css_class("circular");
     button
+}
+
+/// Sizes a mail's web view to its page, which it doesn't grow with by itself.
+/// It measures what the page shows rather than how far it scrolls, which is
+/// never less than the view's own height: so the view shrinks again when the
+/// quote closes.
+fn fit_page_height(web: &webkit::WebView) {
+    let sized = web.clone();
+    web.evaluate_javascript(
+        PAGE_HEIGHT_SCRIPT,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |height| {
+            let height = height.map(|value| value.to_int32()).unwrap_or(480);
+            sized.set_size_request(-1, height.clamp(40, 20_000));
+        },
+    );
+}
+
+const PAGE_HEIGHT_SCRIPT: &str = r#"(() => {
+  const body = document.body;
+  if (!body) return document.documentElement.scrollHeight;
+  const shown = document.createRange();
+  shown.selectNodeContents(body);
+  const style = getComputedStyle(body);
+  return Math.ceil(shown.getBoundingClientRect().bottom + window.scrollY
+    + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom));
+})()"#;
+
+/// Folds the quoted tail the core marked in a mail's page behind a "•••"
+/// toggle, as in Meron, and tells `fold` when the reader opens it, or moves
+/// keyboard focus below the fold.
+fn fold_quote_in_page(content: &webkit::UserContentManager, web: &webkit::WebView, fold: &FoldBox) {
+    let open = fold.fold().quote_is_open();
+    content.add_style_sheet(&webkit::UserStyleSheet::new(
+        QUOTE_FOLD_CSS,
+        webkit::UserContentInjectedFrames::TopFrame,
+        webkit::UserStyleLevel::User,
+        &[],
+        &[],
+    ));
+    content.add_script(&webkit::UserScript::new(
+        &QUOTE_FOLD_SCRIPT.replace("OPEN", if open { "true" } else { "false" }),
+        webkit::UserContentInjectedFrames::TopFrame,
+        webkit::UserScriptInjectionTime::End,
+        &[],
+        &[],
+    ));
+    content.register_script_message_handler("meronQuote", None);
+    content.register_script_message_handler("meronFocus", None);
+    let (weak, page) = (fold.downgrade(), web.downgrade());
+    content.connect_script_message_received(Some("meronQuote"), move |_, value| {
+        let (Some(fold), Some(page)) = (weak.upgrade(), page.upgrade()) else {
+            return;
+        };
+        if value.to_boolean() {
+            fold.quote_opened();
+        } else {
+            fold.fold().close_quote();
+            fold.refresh();
+        }
+        fit_page_height(&page);
+    });
+    let weak = fold.downgrade();
+    content.connect_script_message_received(Some("meronFocus"), move |_, value| {
+        if let Some(fold) = weak.upgrade() {
+            fold.focused_at(value.to_double());
+        }
+    });
+}
+
+const QUOTE_FOLD_CSS: &str = "
+.meron-quote-folded [data-meron-quote] { display: none !important; }
+.meron-quote-toggle {
+  display: block; margin: 6px 0; padding: 0; width: 28px; height: 14px;
+  border-radius: 999px; border: 1px solid rgba(127, 127, 127, 0.5);
+  background: rgba(127, 127, 127, 0.12); color: inherit; cursor: pointer;
+  font: bold 10px/12px sans-serif;
+}
+.meron-quote-toggle::before { content: '\\2022\\2022\\2022'; letter-spacing: 1px; }
+";
+
+// The dots are drawn by the style sheet, so the page's text has none.
+const QUOTE_FOLD_SCRIPT: &str = "
+(function () {
+  var root = document.documentElement;
+  var first = document.querySelector('[data-meron-quote]');
+  if (first && first.parentNode) {
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'meron-quote-toggle';
+    first.parentNode.insertBefore(toggle, first);
+    var apply = function (open) {
+      root.classList.toggle('meron-quote-folded', !open);
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      toggle.title = open ? 'Hide quoted text' : 'Show quoted text';
+    };
+    toggle.addEventListener('click', function (event) {
+      event.preventDefault();
+      var open = root.classList.contains('meron-quote-folded');
+      apply(open);
+      window.webkit.messageHandlers.meronQuote.postMessage(open);
+    });
+    window.meronCloseQuote = function () { apply(false); };
+    apply(OPEN);
+  }
+  document.addEventListener('focusin', function (event) {
+    var target = event.target;
+    if (target && target.getBoundingClientRect) {
+      window.webkit.messageHandlers.meronFocus.postMessage(target.getBoundingClientRect().bottom + window.scrollY);
+    }
+  });
+})();
+";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_show_by_label_and_open_their_address() {
+        // "Read [the plan](https://x.test/a?b=1&c=2) or www.y.test – ok"
+        let body = "Read [the plan](https://x.test/a?b=1&c=2) or www.y.test – ok";
+        let links = json!([
+            { "start": 5, "end": 41, "href": "https://x.test/a?b=1&c=2", "label": "the plan" },
+            { "start": 45, "end": 55 },
+        ]);
+        assert_eq!(
+            linked_markup(body, 0, links.as_array().unwrap()),
+            "Read <a href=\"https://x.test/a?b=1&amp;c=2\">the plan</a> or \
+             <a href=\"https://www.y.test\">www.y.test</a> – ok"
+        );
+    }
+
+    #[test]
+    fn a_quote_finds_its_links_by_where_it_starts() {
+        // Offsets count UTF-16 units of the whole body: "é" is one, "😀" two.
+        let body = "é 😀\n> see https://z.test\n";
+        let quote_start = 5;
+        let (_, quote) = split_at_utf16(body, quote_start).unwrap();
+        let links = json!([{ "start": 11, "end": 25 }]);
+        assert_eq!(
+            linked_markup(quote, quote_start, links.as_array().unwrap()),
+            "&gt; see <a href=\"https://z.test\">https://z.test</a>\n"
+        );
+    }
+
+    #[test]
+    fn a_link_outside_the_text_is_left_out() {
+        let links =
+            json!([{ "start": 2, "end": 40 }, { "start": 0, "end": 1, "href": "https://a.test" }]);
+        assert_eq!(linked_markup("ab", 1, links.as_array().unwrap()), "ab");
+    }
 }
