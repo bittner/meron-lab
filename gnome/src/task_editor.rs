@@ -36,12 +36,17 @@ pub fn due_time(due_at: i64, has_time: bool) -> Option<NaiveTime> {
 }
 
 /// A day and, optionally, a time as the core stores them: local midnight of
-/// the day, or the time on it.
+/// the day, or the time on it. A time a clock change skips, as 02:30 is
+/// where summer time starts at 02:00, moves to the first one after it.
 pub fn due_at(day: NaiveDate, time: Option<NaiveTime>) -> i64 {
     let at = day.and_time(time.unwrap_or(NaiveTime::MIN));
-    Local
-        .from_local_datetime(&at)
-        .earliest()
+    // Clock changes skip at most two hours.
+    (0..=8)
+        .find_map(|quarter| {
+            Local
+                .from_local_datetime(&(at + chrono::Duration::minutes(quarter * 15)))
+                .earliest()
+        })
         .map_or(0, |when| when.timestamp())
 }
 
@@ -87,13 +92,15 @@ pub fn editor(
         .build();
     notes.add_css_class("task-notes");
     // Filled once shown: a text view measures text set before it has a width
-    // as if each letter were a line of its own.
+    // as if each letter were a line of its own. Until then the field holds
+    // nothing typed, and the saved details stand.
+    let notes_filled = Rc::new(Cell::new(fields.notes.is_empty()));
     notes.connect_map({
         let text = fields.notes.clone();
+        let filled = notes_filled.clone();
         move |notes| {
-            let buffer = notes.buffer();
-            if buffer.char_count() == 0 && !text.is_empty() {
-                buffer.set_text(&text);
+            if !filled.replace(true) {
+                notes.buffer().set_text(&text);
             }
         }
     });
@@ -126,16 +133,19 @@ pub fn editor(
     // Whatever is typed so far, with the due date and time as last saved.
     let typed = {
         let (title, notes, saved) = (title.clone(), notes.clone(), saved.clone());
+        let filled = notes_filled.clone();
         move || {
             let mut fields = saved.borrow().clone();
             let text = title.text().trim().to_string();
             if !text.is_empty() {
                 fields.title = text;
             }
-            let buffer = notes.buffer();
-            fields.notes = buffer
-                .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                .to_string();
+            if filled.get() {
+                let buffer = notes.buffer();
+                fields.notes = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string();
+            }
             fields
         }
     };
@@ -148,12 +158,29 @@ pub fn editor(
             }
         }
     };
+    // The due time, shown once there is one; a time typed but not yet
+    // entered saves along when the editor finishes.
+    let time = gtk::Entry::builder()
+        .width_chars(5)
+        .max_width_chars(5)
+        .tooltip_text("Due Time")
+        .build();
+    time.add_css_class("flat");
     let finish: Rc<dyn Fn()> = {
         let (typed, store, close) = (typed.clone(), store.clone(), close.clone());
+        let time = time.clone();
         let done = Cell::new(false);
         Rc::new(move || {
             if !done.replace(true) {
-                store(typed());
+                let mut fields = typed();
+                let shown = WidgetExt::is_visible(&time);
+                if let (true, Some(day), Some(at)) =
+                    (shown, due_day(fields.due_at), parse_time(&time.text()))
+                {
+                    fields.due_at = due_at(day, Some(at));
+                    fields.due_has_time = true;
+                }
+                store(fields);
                 close();
             }
         })
@@ -180,12 +207,6 @@ pub fn editor(
         .build();
     day.add_css_class("flat");
     due.append(&day);
-    let time = gtk::Entry::builder()
-        .width_chars(5)
-        .max_width_chars(5)
-        .tooltip_text("Due Time")
-        .build();
-    time.add_css_class("flat");
     let add_time = gtk::Button::builder()
         .icon_name("alarm-symbolic")
         .tooltip_text("Due Time")
@@ -278,12 +299,9 @@ pub fn editor(
         // Closed without a day picked, an added date goes away again.
         move |_| show(false)
     });
-    calendar.connect_day_selected({
+    let pick = {
         let (saved, set_due, popover) = (saved.clone(), set_due.clone(), popover.clone());
-        move |calendar| {
-            if quiet.get() {
-                return;
-            }
+        move |calendar: &gtk::Calendar| {
             let date = calendar.date();
             let Some(picked) = NaiveDate::from_ymd_opt(
                 date.year(),
@@ -300,7 +318,36 @@ pub fn editor(
             set_due(at, has_time);
             popover.popdown();
         }
+    };
+    calendar.connect_day_selected({
+        let pick = pick.clone();
+        move |calendar| {
+            if !quiet.get() {
+                pick(calendar)
+            }
+        }
     });
+    // The calendar says nothing when the day it shows picked is clicked, as
+    // today is when there is no due date yet: such a click picks it here.
+    let click = gtk::GestureClick::new();
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    click.connect_pressed(move |click, _, x, y| {
+        let Some(calendar) = click.widget().and_downcast::<gtk::Calendar>() else {
+            return;
+        };
+        let selected = calendar
+            .pick(x, y, gtk::PickFlags::DEFAULT)
+            .is_some_and(|day| {
+                day.has_css_class("day-number")
+                    && !day.has_css_class("other-month")
+                    && day.state_flags().contains(gtk::StateFlags::SELECTED)
+            });
+        if selected {
+            let pick = pick.clone();
+            glib::idle_add_local_once(move || pick(&calendar));
+        }
+    });
+    calendar.add_controller(click);
     let save_time = {
         let (saved, set_due, show, time) =
             (saved.clone(), set_due.clone(), show.clone(), time.clone());
@@ -325,10 +372,17 @@ pub fn editor(
         let save_time = save_time.clone();
         move |_| save_time()
     });
+    // Set while a redraw moves the editor to a new row, which takes focus
+    // from the time but is not the user leaving it.
+    let moving = Rc::new(Cell::new(false));
     let leave = gtk::EventControllerFocus::new();
     leave.connect_leave({
-        let save_time = save_time.clone();
-        move |_| save_time()
+        let (save_time, moving) = (save_time.clone(), moving.clone());
+        move |_| {
+            if !moving.get() {
+                save_time()
+            }
+        }
     });
     time.add_controller(leave);
     add_time.connect_clicked({
@@ -391,7 +445,12 @@ pub fn editor(
         }
     });
     root.add_controller(keys);
-    title.connect_map(|title| {
+    // Focused when first shown, not again when a redraw moves the editor.
+    let shown = Cell::new(false);
+    title.connect_map(move |title| {
+        if shown.replace(true) {
+            return;
+        }
         let title = title.clone();
         glib::idle_add_local_once(move || {
             title.grab_focus_without_selecting();
@@ -402,6 +461,7 @@ pub fn editor(
         widget: root,
         finish,
         picker: popover,
+        moving,
     }
 }
 
@@ -411,6 +471,8 @@ pub struct Editor {
     pub widget: gtk::Box,
     pub finish: Rc<dyn Fn()>,
     pub picker: gtk::Popover,
+    /// Set while a redraw moves the editor to the task's new row.
+    pub moving: Rc<Cell<bool>>,
 }
 
 #[cfg(test)]

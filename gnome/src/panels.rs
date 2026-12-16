@@ -7,7 +7,7 @@ use crate::task_editor::{self, Fields};
 use crate::task_notice::{self, Notice};
 use adw::prelude::*;
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -36,11 +36,14 @@ pub struct Panels {
     /// Task notices show over the panel, as in Meron, next to the task
     /// they are about rather than across the whole window.
     tasks_toasts: adw::ToastOverlay,
-    /// The task open in its editor, if any, and that editor while shown.
+    /// The task open in its editor, if any, and that editor while shown,
+    /// with the task it edits and its row.
     editing: RefCell<String>,
-    editor: RefCell<Option<(gtk::ListBoxRow, task_editor::Editor)>>,
+    editor: RefCell<Option<(String, gtk::ListBoxRow, task_editor::Editor)>>,
     /// Whether the list keeps only due days, not times (Google Tasks).
     date_only: Cell<bool>,
+    /// Whether the server lets this device change the list (CalDAV).
+    read_only: Cell<bool>,
     list_id: RefCell<String>,
 
     /// The full calendar: a month at a time.
@@ -261,6 +264,7 @@ impl Panels {
             editing: RefCell::default(),
             editor: RefCell::default(),
             date_only: Cell::new(false),
+            read_only: Cell::new(false),
             list_id: RefCell::default(),
             full,
             full_header,
@@ -310,26 +314,43 @@ impl Window {
         }
 
         // Clicking outside an open task closes it, as Done does, as in Meron.
-        let outside = gtk::GestureClick::new();
-        outside.set_button(0);
+        // It closes as the click ends, before what was clicked takes it, so
+        // the redraw that follows cannot take away a row being clicked. A
+        // plain event controller sees every click, even one a button takes.
+        let outside = gtk::EventControllerLegacy::new();
         outside.set_propagation_phase(gtk::PropagationPhase::Capture);
-        outside.connect_pressed({
+        let pending: RefCell<Option<Rc<dyn Fn()>>> = RefCell::default();
+        outside.connect_event({
             let w = self.clone();
-            move |_, _, x, y| {
-                let finish = {
-                    let editor = w.panels.editor.borrow();
-                    let Some((row, editor)) = editor.as_ref() else {
-                        return;
-                    };
-                    let inside = editor.picker.is_visible()
-                        || w.window
-                            .pick(x, y, gtk::PickFlags::DEFAULT)
-                            .is_some_and(|picked| picked == *row || picked.is_ancestor(row));
-                    (!inside).then(|| editor.finish.clone())
-                };
-                if let Some(finish) = finish {
-                    finish();
+            move |_, event| {
+                match event.event_type() {
+                    gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => {
+                        let editor = w.panels.editor.borrow();
+                        let finish = editor.as_ref().and_then(|(_, row, editor)| {
+                            let (x, y) = event.position()?;
+                            let (left, top) = w.window.surface_transform();
+                            let inside = editor.picker.is_visible()
+                                || w.window
+                                    .pick(x - left, y - top, gtk::PickFlags::DEFAULT)
+                                    .is_some_and(|picked| {
+                                        picked == *row || picked.is_ancestor(row)
+                                    });
+                            (!inside).then(|| editor.finish.clone())
+                        });
+                        *pending.borrow_mut() = finish;
+                    }
+                    gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd => {
+                        let finish = pending.borrow_mut().take();
+                        if let Some(finish) = finish {
+                            finish();
+                        }
+                    }
+                    gdk::EventType::TouchCancel => {
+                        pending.borrow_mut().take();
+                    }
+                    _ => {}
                 }
+                glib::Propagation::Proceed
             }
         });
         self.window.add_controller(outside);
@@ -352,7 +373,7 @@ impl Window {
                     )
                     .await
                 {
-                    w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
+                    w.task_error(&err);
                 }
             });
         });
@@ -655,7 +676,7 @@ impl Window {
             let lists = match self.core.call("tasks.lists", json!({})).await {
                 Ok(lists) => lists,
                 Err(err) => {
-                    self.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
+                    self.task_error(&err);
                     return;
                 }
             };
@@ -669,28 +690,50 @@ impl Window {
             self.panels
                 .date_only
                 .set(list.is_some_and(|list| str_of(list, "provider") == "google"));
+            self.panels
+                .read_only
+                .set(list.is_some_and(|list| list["read_only"].as_bool().unwrap_or(false)));
             self.panels.tasks_title.set_label(&title);
             *self.panels.list_id.borrow_mut() = list_id.clone();
             let params = json!({ "list_id": list_id, "include_completed": true });
             let tasks = match self.core.call("tasks.items", params).await {
                 Ok(result) => result["tasks"].as_array().cloned().unwrap_or_default(),
                 Err(err) => {
-                    self.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
+                    self.task_error(&err);
                     return;
                 }
             };
-            // A task gone from the list takes its editor with it.
+            // A task gone from the list, or a list that can't be changed,
+            // takes its editor with it.
             let editing = self.panels.editing.borrow().clone();
-            if !tasks.iter().any(|task| str_of(task, "id") == editing) {
+            if self.panels.read_only.get()
+                || !tasks.iter().any(|task| str_of(task, "id") == editing)
+            {
                 self.panels.editing.borrow_mut().clear();
             }
-            self.panels.editor.borrow_mut().take();
+            // The open editor moves to the task's new row, keeping what was
+            // typed and where, rather than being made anew from the core's
+            // copy of the task.
+            let mut previous = self
+                .panels
+                .editor
+                .borrow_mut()
+                .take()
+                .filter(|(task_id, _, _)| *task_id == *self.panels.editing.borrow())
+                .map(|(_, _, editor)| editor);
+            if let Some(editor) = &previous {
+                editor.moving.set(true);
+            }
+            let focus = previous.as_ref().and_then(|editor| {
+                gtk::prelude::GtkWindowExt::focus(&self.window)
+                    .filter(|focus| focus.is_ancestor(&editor.widget))
+            });
             self.panels.tasks_list.remove_all();
             self.panels.done_list.remove_all();
             let mut done = 0;
             for task in &tasks {
                 let finished = task["done"].as_bool().unwrap_or(false);
-                let row = self.clone().task_row(task);
+                let row = self.clone().task_row(task, &mut previous);
                 if finished {
                     done += 1;
                     self.panels.done_list.append(&row);
@@ -702,7 +745,31 @@ impl Window {
                 .done_expander
                 .set_label(Some(&format!("Completed ({done})")));
             self.panels.done_expander.set_visible(done > 0);
+            if let Some((_, _, editor)) = self.panels.editor.borrow().as_ref() {
+                editor.moving.set(false);
+            }
+            if let Some(focus) = focus {
+                match focus.downcast::<gtk::Text>() {
+                    Ok(text) => {
+                        text.grab_focus_without_selecting();
+                    }
+                    Err(focus) => {
+                        focus.grab_focus();
+                    }
+                }
+            }
         });
+    }
+
+    /// Says a task call failed: over My Tasks while it is shown, else over
+    /// the window, so a save that failed after leaving it is not missed.
+    fn task_error(&self, err: &str) {
+        let toasts = if self.side.shows_sidebar() && self.panel() == "tasks" {
+            &self.panels.tasks_toasts
+        } else {
+            &self.toasts
+        };
+        toasts.add_toast(adw::Toast::new(err));
     }
 
     /// Shows a notice over My Tasks, with an Undo when the change can be
@@ -717,7 +784,7 @@ impl Window {
                 let params = params.clone();
                 glib::spawn_future_local(async move {
                     if let Err(err) = w.core.call(method, params).await {
-                        w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
+                        w.task_error(&err);
                     }
                 });
             });
@@ -768,19 +835,20 @@ impl Window {
         text
     }
 
-    /// Opens a task in its editor, closing any other one first, which saves it.
+    /// Opens a task in its editor, closing any other one first, which saves
+    /// it and redraws the list once, with this task open.
     fn edit_task(self: &Rc<Self>, task_id: &str) {
         let open = self
             .panels
             .editor
             .borrow()
             .as_ref()
-            .map(|(_, editor)| editor.finish.clone());
-        if let Some(finish) = open {
-            finish();
-        }
+            .map(|(_, _, editor)| editor.finish.clone());
         *self.panels.editing.borrow_mut() = task_id.to_string();
-        self.clone().load_tasks();
+        match open {
+            Some(finish) => finish(),
+            None => self.clone().load_tasks(),
+        }
     }
 
     /// The editor for `task`, saving through the core; closed, the list
@@ -807,15 +875,20 @@ impl Window {
                 // Saved, the core's "tasks.changed" redraws the list.
                 glib::spawn_future_local(async move {
                     if let Err(err) = w.core.call("tasks.update", params).await {
-                        w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
+                        w.task_error(&err);
                     }
                 });
             }
         };
         let close = {
-            let w = self.clone();
+            let (w, task_id) = (self.clone(), str_of(task, "id"));
             move || {
-                w.panels.editing.borrow_mut().clear();
+                // Unless another task is opening in its place.
+                let mut editing = w.panels.editing.borrow_mut();
+                if *editing == task_id {
+                    editing.clear();
+                }
+                drop(editing);
                 w.clone().load_tasks();
             }
         };
@@ -827,14 +900,21 @@ impl Window {
         )
     }
 
-    /// A task: a box to tick, its title, and when it is due.
-    fn task_row(self: Rc<Self>, task: &Value) -> gtk::ListBoxRow {
+    /// A task: a box to tick, its title, and when it is due. The task open
+    /// for editing takes `previous`, its editor before the redraw, if any.
+    fn task_row(
+        self: Rc<Self>,
+        task: &Value,
+        previous: &mut Option<task_editor::Editor>,
+    ) -> gtk::ListBoxRow {
+        let read_only = self.panels.read_only.get();
         let done = task["done"].as_bool().unwrap_or(false);
         let check = gtk::CheckButton::builder()
             .active(done)
             .valign(gtk::Align::Center)
             .build();
         check.add_css_class("selection-mode");
+        check.set_sensitive(!read_only);
         let task_id = str_of(task, "id");
         let editing = *self.panels.editing.borrow() == task_id;
         let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -842,11 +922,21 @@ impl Window {
         let editor = editing.then(|| {
             check.set_valign(gtk::Align::Start);
             check.set_margin_top(6);
-            let editor = self.clone().task_editor(task);
+            let editor = match previous.take() {
+                Some(editor) => {
+                    if let Some(parent) = editor.widget.parent().and_downcast::<gtk::Box>() {
+                        parent.remove(&editor.widget);
+                    }
+                    editor
+                }
+                None => self.clone().task_editor(task),
+            };
             row_box.append(&editor.widget);
             editor
         });
-        if editor.is_none() {
+        if editor.is_none() && read_only {
+            row_box.append(&self.task_summary(task, done));
+        } else if editor.is_none() {
             let text = self.task_summary(task, done);
             // As in Meron, clicking a task opens it for editing.
             let open = gtk::GestureClick::new();
@@ -870,8 +960,29 @@ impl Window {
             .build();
         delete.add_css_class("circular");
         delete.add_css_class("task-delete");
+        delete.set_visible(!read_only);
+        // Hidden, it takes no clicks: a tap on a touchscreen, which shows no
+        // pointer first, opens the task, whose editor shows delete.
+        delete.set_can_target(editor.is_some());
         let overlay = gtk::Overlay::builder().child(&row_box).build();
         overlay.add_overlay(&delete);
+        if editor.is_none() {
+            let pointing = gtk::EventControllerMotion::new();
+            pointing.connect_enter({
+                let delete = delete.clone();
+                move |pointing, _, _| {
+                    let touch = pointing
+                        .current_event_device()
+                        .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
+                    delete.set_can_target(!touch);
+                }
+            });
+            pointing.connect_leave({
+                let delete = delete.clone();
+                move |_| delete.set_can_target(false)
+            });
+            overlay.add_controller(pointing);
+        }
         let row = gtk::ListBoxRow::builder()
             .child(&overlay)
             .activatable(false)
@@ -881,7 +992,7 @@ impl Window {
         }
         if let Some(editor) = editor {
             row.add_css_class("editing");
-            *self.panels.editor.borrow_mut() = Some((row.clone(), editor));
+            *self.panels.editor.borrow_mut() = Some((task_id.clone(), row.clone(), editor));
         }
         delete.connect_clicked({
             let w = self.clone();
@@ -893,7 +1004,7 @@ impl Window {
                 glib::spawn_future_local(async move {
                     match w.core.call("tasks.delete", params).await {
                         Ok(answer) => w.notify(task_notice::after_delete(&answer)),
-                        Err(err) => w.panels.tasks_toasts.add_toast(adw::Toast::new(&err)),
+                        Err(err) => w.task_error(&err),
                     }
                 });
             }
@@ -901,6 +1012,18 @@ impl Window {
         check.connect_toggled(move |check| {
             let w = self.clone();
             let done = check.is_active();
+            // Ticked, the task closes, saving what was typed, rather than
+            // staying open under Completed.
+            let open = w
+                .panels
+                .editor
+                .borrow()
+                .as_ref()
+                .filter(|(editing, _, _)| done && *editing == task_id)
+                .map(|(_, _, editor)| editor.finish.clone());
+            if let Some(finish) = open {
+                finish();
+            }
             let task_id = task_id.clone();
             let params = json!({ "task_id": task_id, "done": done });
             glib::spawn_future_local(async move {
@@ -913,7 +1036,7 @@ impl Window {
                         }
                     }
                     Err(err) => {
-                        w.panels.tasks_toasts.add_toast(adw::Toast::new(&err));
+                        w.task_error(&err);
                         w.load_tasks();
                     }
                 }
