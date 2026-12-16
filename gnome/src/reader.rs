@@ -971,7 +971,8 @@ impl Window {
         fold::adopt_sent_copy(&id, outgoing, &str_of(message, "body"), date);
         let (fold, body) = FoldBox::new(&id, bodies);
         if formatted {
-            self.mail_html_view(&html, &fold);
+            let web = self.mail_html_view(&html, &fold);
+            search.add_page(&web, &id, &fold);
         } else {
             plain_body(message, &fold, Some(search));
         }
@@ -1069,6 +1070,7 @@ impl Window {
         web.set_focus_on_click(false);
         if let Some(content) = web.user_content_manager() {
             fold_quote_in_page(&content, &web, fold);
+            thread_search::searchable(&content);
         }
         web.load_html(html, Some(MAIL_BASE));
         crate::open_links_outside(&web);

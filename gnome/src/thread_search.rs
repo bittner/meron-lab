@@ -6,10 +6,11 @@
 
 use crate::fold::{Bodies, FoldBox};
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use webkit::prelude::*;
 
 /// A stretch of shown text: plain, or a link's label with where it goes.
 #[derive(Debug, PartialEq)]
@@ -153,11 +154,24 @@ fn web_address(href: &str) -> String {
     }
 }
 
+/// Where a stretch of text shows.
+enum Place {
+    /// In a label, as these pieces.
+    Label {
+        label: glib::WeakRef<gtk::Label>,
+        pieces: Vec<Piece>,
+    },
+    /// In a mail's page, formatted: its text is read out of the page once
+    /// loaded, and the page marks the matches itself (see `PAGE_SEARCH_SCRIPT`).
+    Page(glib::WeakRef<webkit::WebView>),
+}
+
 /// A shown stretch of a message's text, which the search marks.
 struct Text {
-    label: glib::WeakRef<gtk::Label>,
-    pieces: Vec<Piece>,
-    shown: String,
+    place: Place,
+    shown: RefCell<String>,
+    /// Whether `shown` is there yet: a page's text comes once it loads.
+    loaded: Cell<bool>,
     message: String,
     body: glib::WeakRef<FoldBox>,
     /// The quote toggle it sits behind, if it is a quote.
@@ -183,14 +197,23 @@ pub struct ThreadSearch {
     query: RefCell<String>,
     hits: RefCell<Vec<Hit>>,
     active: Cell<usize>,
+    /// The match it is on is in a page still loading: nothing opens or
+    /// scrolls for another one meanwhile.
+    waiting: Cell<bool>,
+    /// The match the search is on, by message and its place among that
+    /// message's matches, so a conversation drawn anew finds it again.
+    /// None: the first.
+    on: RefCell<Option<(String, usize)>>,
     bodies: RefCell<Weak<Bodies>>,
     counted: RefCell<Option<Counted>>,
+    me: RefCell<Weak<ThreadSearch>>,
 }
 
 impl ThreadSearch {
     pub fn new(bodies: &Rc<Bodies>) -> Rc<Self> {
         let this = Rc::new(Self::default());
         this.bodies.replace(Rc::downgrade(bodies));
+        this.me.replace(Rc::downgrade(&this));
         this
     }
 
@@ -212,13 +235,68 @@ impl ThreadSearch {
         label.set_markup(&markup(&pieces, &[]));
         let shown = pieces.iter().map(|piece| piece.text.as_str()).collect();
         self.texts.borrow_mut().push(Text {
-            label: label.downgrade(),
-            pieces,
-            shown,
+            place: Place::Label {
+                label: label.downgrade(),
+                pieces,
+            },
+            shown: RefCell::new(shown),
+            loaded: Cell::new(true),
             message: message.to_string(),
             body: body.downgrade(),
             quote: quote.map(|quote| quote.downgrade()),
             marks: RefCell::default(),
+        });
+    }
+
+    /// Message `message`'s page, shown formatted in `web`, in `body`. Its
+    /// text counts once the page has loaded; the page needs `searchable`
+    /// before it loads.
+    pub fn add_page(&self, web: &webkit::WebView, message: &str, body: &FoldBox) {
+        let index = self.texts.borrow().len();
+        self.texts.borrow_mut().push(Text {
+            place: Place::Page(web.downgrade()),
+            shown: RefCell::default(),
+            loaded: Cell::new(false),
+            message: message.to_string(),
+            body: body.downgrade(),
+            quote: None,
+            marks: RefCell::default(),
+        });
+        let (search, page) = (self.me.borrow().clone(), web.downgrade());
+        web.connect_load_changed(move |web, event| {
+            if event != webkit::LoadEvent::Finished {
+                return;
+            }
+            let (search, page) = (search.clone(), page.clone());
+            web.evaluate_javascript(
+                "window.meronText ? window.meronText() : ''",
+                None,
+                None,
+                None::<&gio::Cancellable>,
+                move |text| {
+                    let (Some(search), Ok(text)) = (search.upgrade(), text) else {
+                        return;
+                    };
+                    // Still this conversation's, not one drawn since.
+                    let texts = search.texts.borrow();
+                    let Some(Text {
+                        place: Place::Page(web),
+                        shown,
+                        loaded,
+                        ..
+                    }) = texts.get(index)
+                    else {
+                        return;
+                    };
+                    if web != &page {
+                        return;
+                    }
+                    shown.replace(text.to_str().to_string());
+                    loaded.set(true);
+                    drop(texts);
+                    search.run();
+                },
+            );
         });
     }
 
@@ -229,7 +307,7 @@ impl ThreadSearch {
     /// Searches for `query`, from its first match; "" ends the search.
     pub fn set_query(&self, query: &str) {
         self.query.replace(query.to_string());
-        self.active.set(0);
+        self.on.replace(None);
         self.run();
     }
 
@@ -243,17 +321,64 @@ impl ThreadSearch {
             .iter()
             .enumerate()
             .flat_map(|(text, shown)| {
-                find(&shown.shown, &query)
+                find(&shown.shown.borrow(), &query)
                     .into_iter()
                     .map(move |(start, end)| Hit { text, start, end })
             })
             .collect();
-        let count = hits.len();
         self.hits.replace(hits);
-        if self.active.get() >= count {
-            self.active.set(0);
-        }
+        let (active, waiting) = self.find_on();
+        self.active.set(active);
+        self.waiting.set(waiting);
         self.show();
+    }
+
+    /// Where the match the search is on is among the hits now: the same
+    /// place in the same message, else that message's last match, else the
+    /// first. And whether it waits for that message's page to load.
+    fn find_on(&self) -> (usize, bool) {
+        if self.query.borrow().is_empty() {
+            return (0, false);
+        }
+        let texts = self.texts.borrow();
+        let hits = self.hits.borrow();
+        // The first match, which waits while a page drawn before the first
+        // one found may still hold an earlier match.
+        let first = || {
+            let before = hits.first().map_or(texts.len(), |hit| hit.text);
+            (0, texts[..before].iter().any(|text| !text.loaded.get()))
+        };
+        let Some((message, nth)) = self.on.borrow().clone() else {
+            return first();
+        };
+        let loading = texts
+            .iter()
+            .any(|text| text.message == message && !text.loaded.get());
+        let in_message: Vec<usize> = hits
+            .iter()
+            .enumerate()
+            .filter(|(_, hit)| texts[hit.text].message == message)
+            .map(|(index, _)| index)
+            .collect();
+        match (in_message.get(nth), in_message.last()) {
+            (Some(&at), _) => (at, false),
+            _ if loading => (0, true),
+            (None, Some(&last)) => (last, false),
+            (None, None) => first(),
+        }
+    }
+
+    /// The message match `index` is in, and its place among its matches.
+    fn place_of(&self, index: usize) -> Option<(String, usize)> {
+        let texts = self.texts.borrow();
+        let hits = self.hits.borrow();
+        let message = &texts[hits.get(index)?.text].message;
+        let nth = hits
+            .iter()
+            .take(index)
+            .filter(|other| &texts[other.text].message == message)
+            .count();
+        Some((message.clone(), nth))
     }
 
     /// The next match, or the one before; round from the last to the first.
@@ -263,11 +388,16 @@ impl ThreadSearch {
             return;
         }
         let active = self.active.get();
-        self.active.set(if forward {
-            (active + 1) % count
-        } else {
-            (active + count - 1) % count
-        });
+        // While waiting it is on none yet: on to the first, back to the last.
+        let active = match (self.waiting.get(), forward) {
+            (true, true) => 0,
+            (true, false) => count - 1,
+            (false, true) => (active + 1) % count,
+            (false, false) => (active + count - 1) % count,
+        };
+        self.active.set(active);
+        self.waiting.set(false);
+        self.on.replace(self.place_of(active));
         self.show();
     }
 
@@ -276,26 +406,12 @@ impl ThreadSearch {
     fn show(&self) {
         let texts = self.texts.borrow();
         let hits = self.hits.borrow();
-        let active = hits.get(self.active.get());
-        for (index, text) in texts.iter().enumerate() {
-            let Some(label) = text.label.upgrade() else {
-                continue;
-            };
-            let marks: Vec<(usize, usize, bool)> = hits
-                .iter()
-                .enumerate()
-                .filter(|(_, hit)| hit.text == index)
-                .map(|(number, hit)| (hit.start, hit.end, number == self.active.get()))
-                .collect();
-            // Only where the marks change, so a selection elsewhere stays.
-            if *text.marks.borrow() != marks {
-                label.set_markup(&markup(&text.pieces, &marks));
-                text.marks.replace(marks);
-            }
-        }
+        let active = hits.get(self.active.get()).filter(|_| !self.waiting.get());
         // Each body learns whether the search is on a match in it, by the
-        // match's place in the message, so stepping on within a message
-        // opens it again (see fold).
+        // query and the match's place in the message, so stepping on within
+        // a message, or searching for something else, opens it again (see
+        // fold).
+        let query = self.query.borrow().clone();
         let on = active.map(|hit| {
             let message = &texts[hit.text].message;
             let nth = hits
@@ -303,9 +419,40 @@ impl ThreadSearch {
                 .take(self.active.get())
                 .filter(|other| &texts[other.text].message == message)
                 .count();
-            (hit.text, format!("{message}:{nth}"))
+            (hit.text, format!("{query}\u{0}{message}:{nth}"))
         });
         for (index, text) in texts.iter().enumerate() {
+            let marks: Vec<(usize, usize, bool)> = hits
+                .iter()
+                .enumerate()
+                .filter(|(_, hit)| hit.text == index)
+                .map(|(number, hit)| {
+                    let on = number == self.active.get() && !self.waiting.get();
+                    (hit.start, hit.end, on)
+                })
+                .collect();
+            // Only where the marks change, so a selection elsewhere stays.
+            if *text.marks.borrow() == marks {
+                continue;
+            }
+            match &text.place {
+                Place::Label { label, pieces } => {
+                    if let Some(label) = label.upgrade() {
+                        label.set_markup(&markup(pieces, &marks));
+                    }
+                }
+                Place::Page(web) => {
+                    if let Some(web) = web.upgrade() {
+                        mark_page(&web, &text.shown.borrow(), &marks);
+                    }
+                }
+            }
+            text.marks.replace(marks);
+        }
+        for (index, text) in texts.iter().enumerate() {
+            if self.waiting.get() {
+                break;
+            }
             let here = on
                 .as_ref()
                 .filter(|(at, _)| texts[*at].message == text.message);
@@ -320,18 +467,35 @@ impl ThreadSearch {
                 body.set_search(here.map(|(_, key)| key.as_str()));
             }
         }
-        if let Some((at, _)) = &on {
+        // What hides the match opens, and the view goes to it, unless the
+        // reader folded its body over it ("Show less").
+        if let Some((at, key)) = &on {
             let text = &texts[*at];
-            if let Some(quote) = text.quote.as_ref().and_then(|quote| quote.upgrade()) {
-                quote.set_active(true);
-            }
-            if let (Some(label), Some(hit)) = (text.label.upgrade(), active) {
-                self.scroll_to(&label, hit.start, hit.end);
+            let dismissed = text
+                .body
+                .upgrade()
+                .is_some_and(|body| body.fold().dismissed(key));
+            if !dismissed {
+                match &text.place {
+                    Place::Label { label, .. } => {
+                        if let Some(quote) = text.quote.as_ref().and_then(|quote| quote.upgrade()) {
+                            quote.set_active(true);
+                        }
+                        if let (Some(label), Some(hit)) = (label.upgrade(), active) {
+                            self.scroll_to(&label, hit.start, hit.end);
+                        }
+                    }
+                    Place::Page(web) => {
+                        if let Some(web) = web.upgrade() {
+                            self.reveal_in_page(&web);
+                        }
+                    }
+                }
             }
         }
         if let Some(counted) = self.counted.borrow().as_ref() {
             counted(
-                if hits.is_empty() {
+                if hits.is_empty() || self.waiting.get() {
                     0
                 } else {
                     self.active.get() + 1
@@ -360,7 +524,147 @@ impl ThreadSearch {
             bodies.show_at(label.upcast_ref(), top, bottom - top);
         });
     }
+
+    /// Opens the page's quote if the match is in it, then brings the match
+    /// into view, once the page has grown to show it.
+    fn reveal_in_page(&self, web: &webkit::WebView) {
+        let (shown, bodies) = (web.downgrade(), self.bodies.borrow().clone());
+        web.evaluate_javascript(
+            "window.meronRevealMark ? window.meronRevealMark() : null",
+            None,
+            None,
+            None::<&gio::Cancellable>,
+            move |rect| {
+                let Ok(rect) = rect else { return };
+                if !rect.is_array() {
+                    return;
+                }
+                let at = |index: u32| {
+                    rect.object_get_property_at_index(index)
+                        .map(|v| v.to_double())
+                };
+                let (Some(top), Some(bottom), Some(height), Some(web)) =
+                    (at(0), at(1), at(2), shown.upgrade())
+                else {
+                    return;
+                };
+                // A quote it opened has grown the page: the view grows with
+                // it now, rather than once told (see reader's fit_page_height),
+                // so the match is there to scroll to.
+                web.set_size_request(-1, (height.ceil() as i32).clamp(40, 20_000));
+                let laid_out = web.downgrade();
+                crate::fold::after_layout(&web, move || {
+                    let (Some(web), Some(bodies)) = (laid_out.upgrade(), bodies.upgrade()) else {
+                        return;
+                    };
+                    bodies.show_at(web.upcast_ref(), top, bottom - top);
+                });
+            },
+        );
+    }
 }
+
+/// Lets the search read and mark a mail's page: before the page loads.
+pub fn searchable(content: &webkit::UserContentManager) {
+    content.add_script(&webkit::UserScript::new(
+        PAGE_SEARCH_SCRIPT,
+        webkit::UserContentInjectedFrames::TopFrame,
+        webkit::UserScriptInjectionTime::End,
+        &[],
+        &[],
+    ));
+}
+
+/// Marks `marks` (byte ranges of `text`, the page's text as read out of it)
+/// in the page.
+fn mark_page(web: &webkit::WebView, text: &str, marks: &[(usize, usize, bool)]) {
+    let units = |at: usize| text[..at].encode_utf16().count();
+    let list: Vec<String> = marks
+        .iter()
+        .map(|&(start, end, on)| format!("[{},{},{}]", units(start), units(end), on))
+        .collect();
+    web.evaluate_javascript(
+        &format!("window.meronMark && window.meronMark([{}])", list.join(",")),
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        |_| {},
+    );
+}
+
+/// The search in a mail's page: its text, as the search reads it, and
+/// marking matches in it by UTF-16 offsets into that text. A match in the
+/// folded quote opens it, as its toggle would.
+const PAGE_SEARCH_SCRIPT: &str = r#"
+(function () {
+  var style = document.createElement('style');
+  style.textContent = 'mark[data-meron]{background:rgba(255,214,10,.5);color:inherit}'
+    + 'mark[data-meron-on]{background:rgba(255,149,0,.75)}';
+  (document.head || document.documentElement).appendChild(style);
+  var nodes = function () {
+    var found = [];
+    if (!document.body) return found;
+    var walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        var parent = node.parentNode && node.parentNode.nodeName;
+        return /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent)
+          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    while (walk.nextNode()) found.push(walk.currentNode);
+    return found;
+  };
+  window.meronText = function () {
+    return nodes().map(function (node) { return node.data; }).join('');
+  };
+  window.meronMark = function (marks) {
+    document.querySelectorAll('mark[data-meron]').forEach(function (mark) {
+      var parent = mark.parentNode;
+      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+      parent.removeChild(mark);
+      parent.normalize();
+    });
+    var all = nodes(), starts = [], at = 0;
+    all.forEach(function (node) { starts.push(at); at += node.data.length; });
+    // From the last, so the offsets of those before stay good as text splits.
+    for (var m = marks.length - 1; m >= 0; m--) {
+      var start = marks[m][0], end = marks[m][1], on = marks[m][2];
+      for (var k = all.length - 1; k >= 0; k--) {
+        var from = starts[k], to = from + all[k].data.length;
+        if (to <= start || from >= end) continue;
+        var a = Math.max(start, from) - from, b = Math.min(end, to) - from;
+        var piece = all[k].splitText(a);
+        piece.splitText(b - a);
+        var mark = document.createElement('mark');
+        mark.setAttribute('data-meron', '');
+        if (on) mark.setAttribute('data-meron-on', '');
+        piece.parentNode.insertBefore(mark, piece);
+        mark.appendChild(piece);
+      }
+    }
+  };
+  window.meronRevealMark = function () {
+    var mark = document.querySelector('mark[data-meron-on]');
+    if (!mark) return null;
+    var root = document.documentElement;
+    if (mark.closest('[data-meron-quote]') && root.classList.contains('meron-quote-folded')) {
+      var toggle = document.querySelector('.meron-quote-toggle');
+      if (toggle) toggle.click();
+    }
+    var rect = mark.getBoundingClientRect();
+    // The page's height, as the reader's PAGE_HEIGHT_SCRIPT measures it.
+    var body = document.body, height = document.documentElement.scrollHeight;
+    if (body) {
+      var shown = document.createRange();
+      shown.selectNodeContents(body);
+      var style = getComputedStyle(body);
+      height = shown.getBoundingClientRect().bottom + window.scrollY
+        + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom);
+    }
+    return [rect.top + window.scrollY, rect.bottom + window.scrollY, height];
+  };
+})();
+"#;
 
 /// The search's place among the conversation's actions: a button that
 /// folds out into the field, with the count, the steps, and a way out.
