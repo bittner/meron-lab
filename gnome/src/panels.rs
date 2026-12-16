@@ -3,9 +3,11 @@
 //! opened from the strip's calendar button, which can go back to the panel.
 
 use super::{Window, label, scrolled, str_of};
+use crate::task_editor::{self, Fields};
+use crate::task_notice::{self, Notice};
 use adw::prelude::*;
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -31,6 +33,17 @@ pub struct Panels {
     tasks_list: gtk::ListBox,
     done_list: gtk::ListBox,
     done_expander: gtk::Expander,
+    /// Task notices show over the panel, as in Meron, next to the task
+    /// they are about rather than across the whole window.
+    tasks_toasts: adw::ToastOverlay,
+    /// The task open in its editor, if any, and that editor while shown,
+    /// with the task it edits and its row.
+    editing: RefCell<String>,
+    editor: RefCell<Option<(String, gtk::ListBoxRow, task_editor::Editor)>>,
+    /// Whether the list keeps only due days, not times (Google Tasks).
+    date_only: Cell<bool>,
+    /// Whether the server lets this device change the list (CalDAV).
+    read_only: Cell<bool>,
     list_id: RefCell<String>,
 
     /// The full calendar: a month at a time.
@@ -105,17 +118,56 @@ impl Panels {
         let done_list = gtk::ListBox::new();
         done_list.add_css_class("task-list");
         done_list.set_selection_mode(gtk::SelectionMode::None);
-        let done_expander = gtk::Expander::builder()
-            .label("Completed")
+        // As in Meron, the done ones are pinned under the open ones rather
+        // than following them, so a long list can't push them out of sight.
+        // Opened, they scroll on their own, up to half the panel.
+        let done_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
             .child(&done_list)
             .build();
+        let done_expander = gtk::Expander::builder()
+            .label("Completed")
+            .child(&done_scroll)
+            .build();
         done_expander.add_css_class("task-done-section");
-        let tasks_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        tasks_content.append(&tasks_list);
-        tasks_content.append(&done_expander);
+        let open_scroll = scrolled(&tasks_list);
         let tasks_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         tasks_box.append(&tasks_entry);
-        tasks_box.append(&scrolled(&tasks_content));
+        tasks_box.append(&open_scroll);
+        tasks_box.append(&done_expander);
+        let cap_done = {
+            let (open_scroll, done_scroll, done_expander) = (
+                open_scroll.downgrade(),
+                done_scroll.downgrade(),
+                done_expander.downgrade(),
+            );
+            move || {
+                let (Some(open), Some(done), Some(section)) = (
+                    open_scroll.upgrade(),
+                    done_scroll.upgrade(),
+                    done_expander.upgrade(),
+                ) else {
+                    return;
+                };
+                let half = (open.height() + section.height()) / 2;
+                let title = section.height() - done.height();
+                let cap = (half - title).max(0);
+                if done.max_content_height() != cap {
+                    done.set_max_content_height(cap);
+                }
+            }
+        };
+        // Sizes are only known after layout, so the cap follows in an idle.
+        let later = move || {
+            let cap_done = cap_done.clone();
+            glib::idle_add_local_once(cap_done);
+        };
+        let on_resize = later.clone();
+        open_scroll
+            .vadjustment()
+            .connect_page_size_notify(move |_| on_resize());
+        done_expander.connect_expanded_notify(move |_| later());
         let list_menu = gio::Menu::new();
         list_menu.append_item(&notice_item("New List…", "Task lists aren't available yet"));
         list_menu.append_item(&notice_item(
@@ -132,12 +184,14 @@ impl Panels {
             .menu_model(&list_menu)
             .build();
         list_button.add_css_class("flat");
+        let tasks_toasts = adw::ToastOverlay::new();
+        tasks_toasts.set_child(Some(&tasks_box));
         let tasks_title = label("Tasks", &["heading"]);
         let tasks = panel_page(
             "checkbox-checked-symbolic",
             &tasks_title,
             &[list_button.upcast()],
-            &tasks_box,
+            &tasks_toasts,
         );
 
         let stack = gtk::Stack::builder()
@@ -206,6 +260,11 @@ impl Panels {
             tasks_list,
             done_list,
             done_expander,
+            tasks_toasts,
+            editing: RefCell::default(),
+            editor: RefCell::default(),
+            date_only: Cell::new(false),
+            read_only: Cell::new(false),
             list_id: RefCell::default(),
             full,
             full_header,
@@ -254,6 +313,47 @@ impl Window {
             });
         }
 
+        // Clicking outside an open task closes it, as Done does, as in Meron.
+        // It closes as the click ends, before what was clicked takes it, so
+        // the redraw that follows cannot take away a row being clicked. A
+        // plain event controller sees every click, even one a button takes.
+        let outside = gtk::EventControllerLegacy::new();
+        outside.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let pending: RefCell<Option<Rc<dyn Fn()>>> = RefCell::default();
+        outside.connect_event({
+            let w = self.clone();
+            move |_, event| {
+                match event.event_type() {
+                    gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => {
+                        let editor = w.panels.editor.borrow();
+                        let finish = editor.as_ref().and_then(|(_, row, editor)| {
+                            let (x, y) = event.position()?;
+                            let (left, top) = w.window.surface_transform();
+                            let inside = editor.picker.is_visible()
+                                || w.window
+                                    .pick(x - left, y - top, gtk::PickFlags::DEFAULT)
+                                    .is_some_and(|picked| {
+                                        picked == *row || picked.is_ancestor(row)
+                                    });
+                            (!inside).then(|| editor.finish.clone())
+                        });
+                        *pending.borrow_mut() = finish;
+                    }
+                    gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd => {
+                        let finish = pending.borrow_mut().take();
+                        if let Some(finish) = finish {
+                            finish();
+                        }
+                    }
+                    gdk::EventType::TouchCancel => {
+                        pending.borrow_mut().take();
+                    }
+                    _ => {}
+                }
+                glib::Propagation::Proceed
+            }
+        });
+        self.window.add_controller(outside);
         let w = self.clone();
         panels.tasks_entry.connect_activate(move |entry| {
             let title = entry.text().trim().to_string();
@@ -273,7 +373,7 @@ impl Window {
                     )
                     .await
                 {
-                    w.toasts.add_toast(adw::Toast::new(&err));
+                    w.task_error(&err);
                 }
             });
         });
@@ -576,32 +676,64 @@ impl Window {
             let lists = match self.core.call("tasks.lists", json!({})).await {
                 Ok(lists) => lists,
                 Err(err) => {
-                    self.toasts.add_toast(adw::Toast::new(&err));
+                    self.task_error(&err);
                     return;
                 }
             };
             let list_id = str_of(&lists, "default_list_id");
-            let title = lists["lists"]
+            let list = lists["lists"]
                 .as_array()
-                .and_then(|lists| lists.iter().find(|list| str_of(list, "id") == list_id))
+                .and_then(|lists| lists.iter().find(|list| str_of(list, "id") == list_id));
+            let title = list
                 .map(|list| str_of(list, "title"))
                 .unwrap_or("Tasks".into());
+            self.panels
+                .date_only
+                .set(list.is_some_and(|list| str_of(list, "provider") == "google"));
+            self.panels
+                .read_only
+                .set(list.is_some_and(|list| list["read_only"].as_bool().unwrap_or(false)));
             self.panels.tasks_title.set_label(&title);
             *self.panels.list_id.borrow_mut() = list_id.clone();
             let params = json!({ "list_id": list_id, "include_completed": true });
             let tasks = match self.core.call("tasks.items", params).await {
                 Ok(result) => result["tasks"].as_array().cloned().unwrap_or_default(),
                 Err(err) => {
-                    self.toasts.add_toast(adw::Toast::new(&err));
+                    self.task_error(&err);
                     return;
                 }
             };
+            // A task gone from the list, or a list that can't be changed,
+            // takes its editor with it.
+            let editing = self.panels.editing.borrow().clone();
+            if self.panels.read_only.get()
+                || !tasks.iter().any(|task| str_of(task, "id") == editing)
+            {
+                self.panels.editing.borrow_mut().clear();
+            }
+            // The open editor moves to the task's new row, keeping what was
+            // typed and where, rather than being made anew from the core's
+            // copy of the task.
+            let mut previous = self
+                .panels
+                .editor
+                .borrow_mut()
+                .take()
+                .filter(|(task_id, _, _)| *task_id == *self.panels.editing.borrow())
+                .map(|(_, _, editor)| editor);
+            if let Some(editor) = &previous {
+                editor.moving.set(true);
+            }
+            let focus = previous.as_ref().and_then(|editor| {
+                gtk::prelude::GtkWindowExt::focus(&self.window)
+                    .filter(|focus| focus.is_ancestor(&editor.widget))
+            });
             self.panels.tasks_list.remove_all();
             self.panels.done_list.remove_all();
             let mut done = 0;
             for task in &tasks {
                 let finished = task["done"].as_bool().unwrap_or(false);
-                let row = self.clone().task_row(task);
+                let row = self.clone().task_row(task, &mut previous);
                 if finished {
                     done += 1;
                     self.panels.done_list.append(&row);
@@ -613,17 +745,56 @@ impl Window {
                 .done_expander
                 .set_label(Some(&format!("Completed ({done})")));
             self.panels.done_expander.set_visible(done > 0);
+            if let Some((_, _, editor)) = self.panels.editor.borrow().as_ref() {
+                editor.moving.set(false);
+            }
+            if let Some(focus) = focus {
+                match focus.downcast::<gtk::Text>() {
+                    Ok(text) => {
+                        text.grab_focus_without_selecting();
+                    }
+                    Err(focus) => {
+                        focus.grab_focus();
+                    }
+                }
+            }
         });
     }
 
-    /// A task: a box to tick, its title, and when it is due.
-    fn task_row(self: Rc<Self>, task: &Value) -> gtk::ListBoxRow {
-        let done = task["done"].as_bool().unwrap_or(false);
-        let check = gtk::CheckButton::builder()
-            .active(done)
-            .valign(gtk::Align::Center)
-            .build();
-        check.add_css_class("selection-mode");
+    /// Says a task call failed: over My Tasks while it is shown, else over
+    /// the window, so a save that failed after leaving it is not missed.
+    fn task_error(&self, err: &str) {
+        let toasts = if self.side.shows_sidebar() && self.panel() == "tasks" {
+            &self.panels.tasks_toasts
+        } else {
+            &self.toasts
+        };
+        toasts.add_toast(adw::Toast::new(err));
+    }
+
+    /// Shows a notice over My Tasks, with an Undo when the change can be
+    /// taken back. Undone, the core's "tasks.changed" redraws the list.
+    fn notify(self: &Rc<Self>, notice: Notice) {
+        let toast = adw::Toast::new(notice.text);
+        if let Some((method, params)) = notice.undo {
+            toast.set_button_label(Some("Undo"));
+            let w = self.clone();
+            toast.connect_button_clicked(move |_| {
+                let w = w.clone();
+                let params = params.clone();
+                glib::spawn_future_local(async move {
+                    if let Err(err) = w.core.call(method, params).await {
+                        w.task_error(&err);
+                    }
+                });
+            });
+        }
+        self.panels.tasks_toasts.add_toast(toast);
+    }
+
+    /// A closed task's title, then, as in Meron, its details and when it is
+    /// due, if it has them.
+    fn task_summary(&self, task: &Value, done: bool) -> gtk::Box {
         let title = label(&str_of(task, "title"), &[]);
         title.set_wrap(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::None);
@@ -631,44 +802,243 @@ impl Window {
         text.set_valign(gtk::Align::Center);
         text.set_hexpand(true);
         text.append(&title);
+        let notes = str_of(task, "notes");
+        if !notes.is_empty() {
+            let notes = label(&notes, &["caption", "dim-label"]);
+            notes.set_wrap(true);
+            notes.set_lines(4);
+            notes.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            text.append(&notes);
+        }
         let due = task["due_at"].as_i64().unwrap_or(0);
-        if due > 0 && !done {
-            let day = Local
-                .timestamp_opt(due, 0)
-                .single()
-                .map(|when| when.date_naive());
+        if let Some(day) = task_editor::due_day(due).filter(|_| !done) {
             let today = Local::now().date_naive();
-            let (text_due, class) = match day {
-                Some(day) if day < today => (day.format("%a, %-d %b").to_string(), "error"),
-                Some(day) if day == today => ("Today".to_string(), "accent"),
-                Some(day) if day == today + Duration::days(1) => {
-                    ("Tomorrow".to_string(), "dim-label")
-                }
-                Some(day) => (day.format("%a, %-d %b").to_string(), "dim-label"),
-                None => (String::new(), "dim-label"),
+            let has_time = task["due_has_time"].as_bool().unwrap_or(false);
+            // Overdue shows red, as in Meron: a time once it has passed, a
+            // day once it is over.
+            let overdue = if has_time {
+                due < Local::now().timestamp()
+            } else {
+                day < today
             };
+            let (mut text_due, class) = match day {
+                day if overdue => (day.format("%a, %-d %b").to_string(), "error"),
+                day if day == today => ("Today".to_string(), "accent"),
+                day if day == today + Duration::days(1) => ("Tomorrow".to_string(), "dim-label"),
+                day => (day.format("%a, %-d %b").to_string(), "dim-label"),
+            };
+            if let Some(time) = task_editor::due_time(due, has_time) {
+                text_due.push_str(&time.format(", %H:%M").to_string());
+            }
             text.append(&label(&text_due, &["caption", class]));
         }
+        text
+    }
+
+    /// Opens a task in its editor, closing any other one first, which saves
+    /// it and redraws the list once, with this task open.
+    fn edit_task(self: &Rc<Self>, task_id: &str) {
+        let open = self
+            .panels
+            .editor
+            .borrow()
+            .as_ref()
+            .map(|(_, _, editor)| editor.finish.clone());
+        *self.panels.editing.borrow_mut() = task_id.to_string();
+        match open {
+            Some(finish) => finish(),
+            None => self.clone().load_tasks(),
+        }
+    }
+
+    /// The editor for `task`, saving through the core; closed, the list
+    /// shows the task as before.
+    fn task_editor(self: Rc<Self>, task: &Value) -> task_editor::Editor {
+        let task_id = str_of(task, "id");
+        let fields = Fields {
+            title: str_of(task, "title"),
+            notes: str_of(task, "notes"),
+            due_at: task["due_at"].as_i64().unwrap_or(0),
+            due_has_time: task["due_has_time"].as_bool().unwrap_or(false),
+        };
+        let save = {
+            let w = self.clone();
+            move |fields: Fields| {
+                let w = w.clone();
+                let params = json!({
+                    "task_id": task_id,
+                    "title": fields.title,
+                    "notes": fields.notes,
+                    "due_at": fields.due_at,
+                    "due_has_time": fields.due_has_time,
+                });
+                // Saved, the core's "tasks.changed" redraws the list.
+                glib::spawn_future_local(async move {
+                    if let Err(err) = w.core.call("tasks.update", params).await {
+                        w.task_error(&err);
+                    }
+                });
+            }
+        };
+        let close = {
+            let (w, task_id) = (self.clone(), str_of(task, "id"));
+            move || {
+                // Unless another task is opening in its place.
+                let mut editing = w.panels.editing.borrow_mut();
+                if *editing == task_id {
+                    editing.clear();
+                }
+                drop(editing);
+                w.clone().load_tasks();
+            }
+        };
+        task_editor::editor(
+            fields,
+            self.panels.date_only.get(),
+            Rc::new(save),
+            Rc::new(close),
+        )
+    }
+
+    /// A task: a box to tick, its title, and when it is due. The task open
+    /// for editing takes `previous`, its editor before the redraw, if any.
+    fn task_row(
+        self: Rc<Self>,
+        task: &Value,
+        previous: &mut Option<task_editor::Editor>,
+    ) -> gtk::ListBoxRow {
+        let read_only = self.panels.read_only.get();
+        let done = task["done"].as_bool().unwrap_or(false);
+        let check = gtk::CheckButton::builder()
+            .active(done)
+            .valign(gtk::Align::Center)
+            .build();
+        check.add_css_class("selection-mode");
+        check.set_sensitive(!read_only);
+        let task_id = str_of(task, "id");
+        let editing = *self.panels.editing.borrow() == task_id;
         let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         row_box.append(&check);
-        row_box.append(&text);
+        let editor = editing.then(|| {
+            check.set_valign(gtk::Align::Start);
+            check.set_margin_top(6);
+            let editor = match previous.take() {
+                Some(editor) => {
+                    if let Some(parent) = editor.widget.parent().and_downcast::<gtk::Box>() {
+                        parent.remove(&editor.widget);
+                    }
+                    editor
+                }
+                None => self.clone().task_editor(task),
+            };
+            row_box.append(&editor.widget);
+            editor
+        });
+        if editor.is_none() && read_only {
+            row_box.append(&self.task_summary(task, done));
+        } else if editor.is_none() {
+            let text = self.task_summary(task, done);
+            // As in Meron, clicking a task opens it for editing.
+            let open = gtk::GestureClick::new();
+            open.connect_released({
+                let (w, task_id) = (self.clone(), task_id.clone());
+                move |gesture, _, _, _| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    w.edit_task(&task_id);
+                }
+            });
+            text.add_controller(open);
+            row_box.append(&text);
+        }
+        // As in Meron, delete shows while pointing at the task and floats over
+        // the end of its title rather than taking a column of its own.
+        let delete = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Delete Task")
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .build();
+        delete.add_css_class("circular");
+        delete.add_css_class("task-delete");
+        delete.set_visible(!read_only);
+        // Hidden, it takes no clicks: a tap on a touchscreen, which shows no
+        // pointer first, opens the task, whose editor shows delete.
+        delete.set_can_target(editor.is_some());
+        let overlay = gtk::Overlay::builder().child(&row_box).build();
+        overlay.add_overlay(&delete);
+        if editor.is_none() {
+            let pointing = gtk::EventControllerMotion::new();
+            pointing.connect_enter({
+                let delete = delete.clone();
+                move |pointing, _, _| {
+                    let touch = pointing
+                        .current_event_device()
+                        .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
+                    delete.set_can_target(!touch);
+                }
+            });
+            pointing.connect_leave({
+                let delete = delete.clone();
+                move |_| delete.set_can_target(false)
+            });
+            overlay.add_controller(pointing);
+        }
         let row = gtk::ListBoxRow::builder()
-            .child(&row_box)
+            .child(&overlay)
             .activatable(false)
             .build();
         if done {
             row.add_css_class("task-done");
         }
-        let task_id = str_of(task, "id");
+        if let Some(editor) = editor {
+            row.add_css_class("editing");
+            *self.panels.editor.borrow_mut() = Some((task_id.clone(), row.clone(), editor));
+        }
+        delete.connect_clicked({
+            let w = self.clone();
+            let params = json!({ "task_id": task_id });
+            move |_| {
+                let w = w.clone();
+                let params = params.clone();
+                // Deleted, the core's "tasks.changed" redraws the list.
+                glib::spawn_future_local(async move {
+                    match w.core.call("tasks.delete", params).await {
+                        Ok(answer) => w.notify(task_notice::after_delete(&answer)),
+                        Err(err) => w.task_error(&err),
+                    }
+                });
+            }
+        });
         check.connect_toggled(move |check| {
             let w = self.clone();
-            let params = json!({ "task_id": task_id, "done": check.is_active() });
+            let done = check.is_active();
+            // Ticked, the task closes, saving what was typed, rather than
+            // staying open under Completed.
+            let open = w
+                .panels
+                .editor
+                .borrow()
+                .as_ref()
+                .filter(|(editing, _, _)| done && *editing == task_id)
+                .map(|(_, _, editor)| editor.finish.clone());
+            if let Some(finish) = open {
+                finish();
+            }
+            let task_id = task_id.clone();
+            let params = json!({ "task_id": task_id, "done": done });
             glib::spawn_future_local(async move {
                 // Done, the core's "tasks.changed" redraws the list; not
                 // done, the redraw puts the box back as it was.
-                if let Err(err) = w.core.call("tasks.setDone", params).await {
-                    w.toasts.add_toast(adw::Toast::new(&err));
-                    w.load_tasks();
+                match w.core.call("tasks.setDone", params).await {
+                    Ok(_) => {
+                        if let Some(notice) = task_notice::after_tick(&task_id, done) {
+                            w.notify(notice);
+                        }
+                    }
+                    Err(err) => {
+                        w.task_error(&err);
+                        w.load_tasks();
+                    }
                 }
             });
         });

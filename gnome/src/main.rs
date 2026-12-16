@@ -24,6 +24,8 @@ mod search;
 mod sign_in;
 mod style;
 mod tabs;
+mod task_editor;
+mod task_notice;
 mod thread_search;
 mod window_state;
 
