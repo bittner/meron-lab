@@ -17,6 +17,7 @@ mod core;
 mod details;
 mod fold;
 mod folders;
+mod forms;
 mod panels;
 mod readable;
 mod reader;
