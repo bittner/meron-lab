@@ -23,6 +23,7 @@ mod search;
 mod sign_in;
 mod style;
 mod tabs;
+mod thread_search;
 mod window_state;
 
 use adw::prelude::*;
@@ -2224,7 +2225,7 @@ impl Window {
             .build();
         let (fold, body) = fold::FoldBox::new(&str_of(post, "id"), bodies);
         fold.fill_width();
-        reader::plain_body(post, &fold);
+        reader::plain_body(post, &fold, None);
 
         let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
         card.add_css_class("card");

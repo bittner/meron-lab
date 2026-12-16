@@ -172,21 +172,44 @@ fn key_for(message_id: &str) -> String {
         .unwrap_or_else(|| message_id.to_string())
 }
 
+/// The search match the reader folded each body over ("Show less"), by
+/// body: one conversation's, kept while it is shown, so drawn anew after a
+/// reply is sent it keeps them folded.
+pub type Dismissed = Rc<RefCell<HashMap<String, String>>>;
+
 /// Whether a message's body is open, and what opened it: the fold's
 /// decisions, apart from the widgets.
 pub struct Fold {
     key: String,
-    /// The search match the reader folded the body over: "Show less" wins
-    /// over the search until it moves on.
-    dismissed: RefCell<Option<String>>,
+    dismissed: Dismissed,
 }
 
 impl Fold {
     pub fn new(message_id: &str) -> Self {
+        Self::sharing(message_id, Dismissed::default())
+    }
+
+    /// One of the conversation's bodies whose dismissed matches are kept in
+    /// `dismissed`.
+    pub fn sharing(message_id: &str, dismissed: Dismissed) -> Self {
         Self {
             key: key_for(message_id),
-            dismissed: RefCell::default(),
+            dismissed,
         }
+    }
+
+    /// The search match the reader folded the body over: "Show less" wins
+    /// over the search until it moves on.
+    fn dismissed_key(&self) -> Option<String> {
+        self.dismissed.borrow().get(&self.key).cloned()
+    }
+
+    fn set_dismissed(&self, search: Option<&str>) {
+        let mut keys = self.dismissed.borrow_mut();
+        match search {
+            Some(search) => keys.insert(self.key.clone(), search.to_string()),
+            None => keys.remove(&self.key),
+        };
     }
 
     pub fn is_open(&self) -> bool {
@@ -200,8 +223,13 @@ impl Fold {
     /// Whether a body that is `long` shows folded, while the search is
     /// parked on match `search` in it.
     pub fn folded(&self, long: bool, search: Option<&str>) -> bool {
-        let held = search.is_some() && search != self.dismissed.borrow().as_deref();
+        let held = search.is_some() && search != self.dismissed_key().as_deref();
         long && !self.is_open() && !held
+    }
+
+    /// Whether the reader folded the body over search match `search`.
+    pub fn dismissed(&self, search: &str) -> bool {
+        self.dismissed_key().as_deref() == Some(search)
     }
 
     /// "… N more lines".
@@ -216,8 +244,8 @@ impl Fold {
         if close {
             remember(&QUOTE_OPEN, &self.key, false);
         }
-        if let Some(search) = search {
-            self.dismissed.replace(Some(search.to_string()));
+        if search.is_some() {
+            self.set_dismissed(search);
         }
         remember(&OPEN, &self.key, false);
         close
@@ -238,11 +266,11 @@ impl Fold {
     /// A body it opens stays open once it leaves.
     pub fn search(&self, search: Option<&str>) {
         match search {
-            None => {
-                self.dismissed.replace(None);
-            }
+            None => self.set_dismissed(None),
             Some(search) => {
-                if self.dismissed.borrow().as_deref() != Some(search) {
+                if !self.dismissed(search) {
+                    // On another match: what was dismissed is over.
+                    self.set_dismissed(None);
                     remember(&OPEN, &self.key, true);
                 }
             }
@@ -319,6 +347,8 @@ mod imp {
         pub less: OnceCell<gtk::Button>,
         pub bodies: OnceCell<Weak<Bodies>>,
         pub close_quote: RefCell<Option<Box<dyn Fn()>>>,
+        /// The search match it is on in this body, if any.
+        pub search: RefCell<Option<String>>,
         /// Takes the whole width it is offered, as a feed post does, rather
         /// than being as wide as its text, as a bubble is.
         pub fills_width: Cell<bool>,
@@ -481,7 +511,9 @@ impl FoldBox {
         this.add_controller(keys);
 
         let imp = this.imp();
-        let _ = imp.fold.set(Fold::new(message_id));
+        let _ = imp
+            .fold
+            .set(Fold::sharing(message_id, bodies.dismissed.clone()));
         let _ = imp.more.set(more.clone());
         let _ = imp.less.set(less.clone());
         let _ = imp.bodies.set(Rc::downgrade(bodies));
@@ -544,9 +576,30 @@ impl FoldBox {
         }
     }
 
+    /// The conversation's search is on match `key` in this body, or not.
+    pub fn set_search(&self, key: Option<&str>) {
+        let imp = self.imp();
+        if imp.search.borrow().as_deref() == key {
+            // A body drawn anew starts with no match, but may have one
+            // dismissed from before: the search is not on it, so that ends.
+            if key.is_none() {
+                self.fold().search(None);
+            }
+            return;
+        }
+        imp.search.replace(key.map(str::to_string));
+        let opens = key.is_some_and(|key| !self.fold().dismissed(key)) && !self.fold().is_open();
+        self.fold().search(key);
+        if opens {
+            self.hold();
+        }
+        self.refresh();
+    }
+
     fn show_less(&self) {
         let imp = self.imp();
-        if self.fold().less(None)
+        let search = imp.search.borrow().clone();
+        if self.fold().less(search.as_deref())
             && let Some(close) = imp.close_quote.borrow().as_ref()
         {
             close();
@@ -614,6 +667,8 @@ pub struct Bodies {
     top_cover: Cell<i32>,
     /// What floats over the view's bottom, such as the quick reply.
     bottom_cover: RefCell<glib::WeakRef<gtk::Widget>>,
+    /// The search matches the reader folded its bodies over.
+    dismissed: Dismissed,
 }
 
 impl Bodies {
@@ -645,6 +700,7 @@ impl Bodies {
             updating: Cell::new(false),
             top_cover: Cell::new(0),
             bottom_cover: RefCell::default(),
+            dismissed: Dismissed::default(),
         });
 
         let weak = Rc::downgrade(&this);
@@ -738,6 +794,36 @@ impl Bodies {
         cover
             .compute_bounds(&overlay)
             .map_or(0, |bounds| (overlay.height() - bounds.y() as i32).max(0))
+    }
+
+    /// Scrolls so the stretch `y` to `y + height` of `widget` shows, clear of
+    /// the controls floating over the view, unless it already does.
+    pub fn show_at(&self, widget: &gtk::Widget, y: f64, height: f64) {
+        let Some(scroll) = self.scroll.upgrade() else {
+            return;
+        };
+        let Some(content) = scroll
+            .child()
+            .and_downcast::<gtk::Viewport>()
+            .and_then(|viewport| viewport.child())
+        else {
+            return;
+        };
+        let Some(bounds) = widget.compute_bounds(&content) else {
+            return;
+        };
+        self.hold();
+        let adjustment = scroll.vadjustment();
+        let top = f64::from(bounds.y()) + y;
+        let covered_top = f64::from(self.top_cover.get());
+        let view_top = adjustment.value() + covered_top;
+        let view_bottom =
+            adjustment.value() + adjustment.page_size() - f64::from(self.bottom_covered());
+        if top < view_top || top + height > view_bottom {
+            let room = view_bottom - view_top;
+            let value = top - covered_top - (room - height) / 2.0;
+            adjustment.set_value(value.clamp(0.0, adjustment.upper() - adjustment.page_size()));
+        }
     }
 
     /// Keeps the conversation where it is, rather than at its end.
