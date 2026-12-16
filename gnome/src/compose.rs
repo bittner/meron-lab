@@ -194,6 +194,22 @@ pub fn split_addresses(list: &str) -> Vec<String> {
         .collect()
 }
 
+/// One entry for `address` under `name`: the name quoted when it holds
+/// what would split or misread the entry, the address alone when there is
+/// no name to give.
+pub fn named_address(name: &str, address: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(address) {
+        return address.to_string();
+    }
+    if name.contains([',', '"', '<', '>', ';', '@', '\\', '(', ')', ':']) {
+        let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\" <{address}>")
+    } else {
+        format!("{name} <{address}>")
+    }
+}
+
 /// The address alone, lowercased: what tells two entries for the same
 /// person apart from two people.
 pub fn bare_address(entry: &str) -> String {
@@ -656,6 +672,19 @@ fn undelivered_warning(result: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_address_survives_splitting() {
+        for name in ["Weber, Carl", r#"Bob "The Boss""#, r"Al \", "carl@work"] {
+            let entry = named_address(name, "carl@a.test");
+            assert_eq!(split_addresses(&entry), vec![entry.clone()]);
+            assert_eq!(address_name(&entry), name);
+            assert_eq!(bare_address(&entry), "carl@a.test");
+        }
+        assert_eq!(named_address("Carl", "carl@a.test"), "Carl <carl@a.test>");
+        assert_eq!(named_address(" ", "carl@a.test"), "carl@a.test");
+        assert_eq!(named_address("Carl@A.test", "carl@a.test"), "carl@a.test");
+    }
 
     #[test]
     fn splits_addresses_around_escaped_quotes_in_names() {

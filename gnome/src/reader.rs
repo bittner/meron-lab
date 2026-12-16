@@ -27,9 +27,20 @@ const MAIL_BASE: &str = "meron-media://mail/";
 /// 12px gap above and their pill, as in Meron (see style.rs).
 const TOOLBAR_COVER: i32 = 12 + 46;
 
+thread_local! {
+    /// Whether conversations show their details at the side.
+    static DETAILS_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A bubble drawn in a conversation, by its message's id.
+type Drawn = (String, glib::WeakRef<gtk::Box>);
+
 /// How a conversation's bubbles show their messages: the text the core reads
 /// out of them, or each message's original formatting.
 type ShowFormatted = Rc<dyn Fn(bool)>;
+
+/// Draws the details panel again, when it is open.
+type Redraw = Rc<dyn Fn()>;
 
 /// Where a mail thread lives. Its id is "account#folder#t.<key>", the key in
 /// URL-safe base64, as the desktop app's bridge reads it.
@@ -123,7 +134,7 @@ impl Window {
         messages: &[Value],
         starred: bool,
         place: Place,
-    ) -> gtk::Overlay {
+    ) -> gtk::Box {
         let reply = Draft::reply(&ids.account, messages, subject);
         let forward = Draft::forward(&ids.account, messages, subject);
         let other = messages
@@ -152,6 +163,8 @@ impl Window {
         let scroll = scrolled(&room);
         let (bodies, conversation) = Bodies::new(&scroll, true);
         let search = ThreadSearch::new(&bodies);
+        // The bubbles drawn now, by message, for the details' way back.
+        let rows: Rc<RefCell<Vec<Drawn>>> = Rc::default();
         // Grows by the replies sent from here, shown before the server has
         // the Sent copy.
         let messages = Rc::new(RefCell::new(messages.to_vec()));
@@ -159,13 +172,14 @@ impl Window {
         let fill: ShowFormatted = {
             let (w, bubbles, messages) = (self.clone(), bubbles.clone(), messages.clone());
             let shows_formatted = shows_formatted.clone();
-            let (bodies, search) = (bodies.clone(), search.clone());
+            let (bodies, search, rows) = (bodies.clone(), search.clone(), rows.clone());
             Rc::new(move |formatted| {
                 shows_formatted.set(formatted);
                 while let Some(child) = bubbles.first_child() {
                     bubbles.remove(&child);
                 }
                 search.clear();
+                rows.borrow_mut().clear();
                 let mut day: Option<NaiveDate> = None;
                 for message in messages.borrow().iter() {
                     let date = message["date"].as_i64().unwrap_or(0);
@@ -185,7 +199,10 @@ impl Window {
                         }
                         day = this_day;
                     }
-                    bubbles.append(&w.bubble(message, formatted, &bodies, &search));
+                    let row = w.bubble(message, formatted, &bodies, &search);
+                    bubbles.append(&row);
+                    rows.borrow_mut()
+                        .push((str_of(message, "id"), row.downgrade()));
                 }
                 // Searched again, in what is drawn now.
                 search.run();
@@ -218,11 +235,19 @@ impl Window {
         column.append(&end);
 
         // The quick reply is as wide as the conversation above it.
+        // Draws the details again, when they are open, as a reply adds to
+        // the messages; set once the details are made, below.
+        let redraw_details: Rc<RefCell<Option<Redraw>>> = Rc::default();
         let sent = {
             let (fill, messages) = (fill.clone(), messages.clone());
+            let redraw_details = redraw_details.clone();
             Rc::new(move |message: Value| {
                 messages.borrow_mut().push(message);
                 fill(shows_formatted.get());
+                let redraw = redraw_details.borrow().clone();
+                if let Some(redraw) = redraw {
+                    redraw();
+                }
             })
         };
         let reply = self.quick_reply(
@@ -246,6 +271,14 @@ impl Window {
         conversation.add_overlay(&veil);
         actions.set_halign(gtk::Align::Start);
         more.set_halign(gtk::Align::End);
+        // The details, in a panel at the side, as in Meron.
+        let details = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-right-symbolic")
+            .tooltip_text(format!("Conversation Details — {subject}"))
+            .build();
+        details.add_css_class("flat");
+        details.add_css_class("circular");
+        more.prepend(&details);
         more.prepend(&thread_search::search_field(&search));
         for pill in [&actions, &more] {
             pill.add_css_class("toolbar-pill");
@@ -298,7 +331,95 @@ impl Window {
         height.add_widget(&band);
         // The box itself, not the veil around it, which still shows through.
         bodies.set_covers(TOOLBAR_COVER, &reply);
-        conversation
+
+        let side = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .width_request(300)
+            .build();
+        side.add_css_class("details-side");
+        // As wide as it asks for; the conversation takes the rest.
+        side.set_hexpand(false);
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideLeft)
+            .hexpand(false)
+            .child(&side)
+            .build();
+        let actions = {
+            let (bodies, rows) = (Rc::downgrade(&bodies), rows.clone());
+            let (saver, keeper, teller) = (self.clone(), self.clone(), self.clone());
+            crate::details::Actions {
+                show: Rc::new(move |id: &str| {
+                    let row = rows
+                        .borrow()
+                        .iter()
+                        .find(|(shown, _)| shown == id)
+                        .and_then(|(_, row)| row.upgrade());
+                    if let (Some(row), Some(bodies)) = (row, bodies.upgrade()) {
+                        bodies.show_at(row.upcast_ref(), 0.0, 48.0);
+                    }
+                }),
+                save: Rc::new(move |key: &str, name: &str| saver.save_attachment(key, name)),
+                file: Rc::new(move |key: &str| keeper.core.profile.media_file(key)),
+                tell: Rc::new(move |text: &str| teller.toasts.add_toast(adw::Toast::new(text))),
+                contact: {
+                    let w = self.clone();
+                    Rc::new(move |address: &str| w.show_contact(address))
+                },
+                write: {
+                    let w = self.clone();
+                    Rc::new(move |name: &str, address: &str| {
+                        w.compose(Draft::to(&crate::compose::named_address(name, address)));
+                    })
+                },
+                messages_with: {
+                    let w = self.clone();
+                    Rc::new(move |address: &str| w.messages_with(address))
+                },
+            }
+        };
+        // One's own address, from the account the conversation is in.
+        let own: Vec<String> = self
+            .accounts
+            .borrow()
+            .iter()
+            .filter(|account| str_of(account, "id") == ids.account)
+            .map(|account| str_of(account, "email"))
+            .collect();
+        // Drawn as it opens, and as a reply is sent while it is open, from
+        // the messages as they are then.
+        let redraw: Redraw = {
+            let (shown, open) = (side.downgrade(), details.downgrade());
+            let subject_text = subject.to_string();
+            Rc::new(move || {
+                let (Some(shown), Some(open)) = (shown.upgrade(), open.upgrade()) else {
+                    return;
+                };
+                if open.is_active() {
+                    shown.set_child(Some(&crate::details::panel(
+                        &subject_text,
+                        &messages.borrow(),
+                        &own,
+                        &actions,
+                    )));
+                }
+            })
+        };
+        *redraw_details.borrow_mut() = Some(redraw.clone());
+        let sliding = revealer.clone();
+        details.connect_toggled(move |details| {
+            DETAILS_OPEN.set(details.is_active());
+            redraw();
+            sliding.set_reveal_child(details.is_active());
+        });
+        // Open as it was in the last conversation, as in Meron.
+        revealer.set_transition_duration(0);
+        details.set_active(DETAILS_OPEN.get());
+        revealer.set_transition_duration(250);
+        conversation.set_hexpand(true);
+        let page = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        page.append(&conversation);
+        page.append(&revealer);
+        page
     }
 
     /// Subject, who takes part, and Meron's conversation actions: archive,
