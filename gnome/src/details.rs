@@ -42,7 +42,10 @@ pub fn people(messages: &[Value], own: &[String]) -> Vec<Person> {
             .find(|person| person.address.to_lowercase() == key)
         {
             // A name seen later fills in one that was missing.
-            if known.name == known.address && name != address {
+            if known.name.eq_ignore_ascii_case(&known.address)
+                && !name.trim().is_empty()
+                && !name.trim().eq_ignore_ascii_case(&address)
+            {
                 known.name = name;
             }
             return;
@@ -178,6 +181,7 @@ pub fn panel(subject: &str, messages: &[Value], own: &[String], actions: &Action
                 &adw::ButtonContent::builder()
                     .icon_name("mail-attachment-symbolic")
                     .label(format!("{name} · {size}"))
+                    .can_shrink(true)
                     .halign(gtk::Align::Start)
                     .build(),
             )
@@ -271,10 +275,12 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
     let (address, open, closing) = (
         person.address.clone(),
         actions.contact.clone(),
-        menu.clone(),
+        menu.downgrade(),
     );
     open_item.connect_clicked(move |_| {
-        closing.popdown();
+        if let Some(closing) = closing.upgrade() {
+            closing.popdown();
+        }
         open(&address);
     });
     let with_item = item(
@@ -284,28 +290,44 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
     let (address, finding, closing) = (
         person.address.clone(),
         actions.messages_with.clone(),
-        menu.clone(),
+        menu.downgrade(),
     );
     with_item.connect_clicked(move |_| {
-        closing.popdown();
+        if let Some(closing) = closing.upgrade() {
+            closing.popdown();
+        }
         finding(&address);
     });
     let copy_item = item("edit-copy-symbolic", "Copy Email Address");
-    let (address, tell, closing) = (person.address.clone(), actions.tell.clone(), menu.clone());
+    let (address, tell, closing) = (
+        person.address.clone(),
+        actions.tell.clone(),
+        menu.downgrade(),
+    );
     copy_item.connect_clicked(move |button| {
-        closing.popdown();
+        if let Some(closing) = closing.upgrade() {
+            closing.popdown();
+        }
         button.clipboard().set_text(&address);
         tell("Address copied");
     });
     let click = gtk::GestureClick::builder().button(3).build();
-    let shown = menu.clone();
+    let shown = menu.downgrade();
     click.connect_pressed(move |_, _, x, y| {
+        let Some(shown) = shown.upgrade() else {
+            return;
+        };
         shown.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         shown.popup();
     });
     row.add_controller(click);
     // The popover goes with the row.
-    row.connect_destroy(move |_| menu.unparent());
+    let menu = menu.downgrade();
+    row.connect_destroy(move |_| {
+        if let Some(menu) = menu.upgrade() {
+            menu.unparent();
+        }
+    });
     row
 }
 
@@ -314,34 +336,85 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
 fn picture(id: &str, file: &Value, actions: &Actions) -> gtk::Widget {
     let key = text(file, "key");
     let name = text(file, "filename");
-    let path = (actions.file)(&key).filter(|path| path.exists());
+    let path = (actions.file)(&key);
     let tile = gtk::Overlay::new();
-    let shown: gtk::Widget = match &path {
-        Some(path) => gtk::Picture::builder()
-            .file(&gio::File::for_path(path))
-            .content_fit(gtk::ContentFit::Cover)
-            .can_shrink(true)
-            .build()
-            .upcast(),
-        None => gtk::Image::from_icon_name("image-missing-symbolic").upcast(),
-    };
+    // A placeholder until the thumbnail is read, off the main thread, so a
+    // conversation of large photos does not hold up the panel.
+    let shown = gtk::Stack::new();
+    shown.add_named(
+        &gtk::Image::from_icon_name("image-x-generic-symbolic"),
+        Some("waiting"),
+    );
     shown.set_size_request(80, 80);
     let open = gtk::Button::builder()
         .child(&shown)
         .tooltip_text(&name)
+        .sensitive(false)
         .build();
     open.add_css_class("flat");
     open.add_css_class("details-picture");
-    open.set_sensitive(path.is_some());
     if let Some(path) = path {
+        let launching = path.clone();
         open.connect_clicked(move |button| {
             let window = button.root().and_downcast::<gtk::Window>();
-            gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(
+            gtk::FileLauncher::new(Some(&gio::File::for_path(&launching))).launch(
                 window.as_ref(),
                 gio::Cancellable::NONE,
                 |_| {},
             );
         });
+        let (stack, button) = (shown.downgrade(), open.downgrade());
+        glib::spawn_future_local(async move {
+            let loaded = gio::spawn_blocking(move || {
+                if !path.exists() {
+                    return None;
+                }
+                // Twice the tile, for scaled displays. A pixbuf stays on
+                // the thread it was made on: its pixels come back.
+                let pixbuf =
+                    gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 160, 160, true).ok()?;
+                Some((
+                    pixbuf.width(),
+                    pixbuf.height(),
+                    pixbuf.has_alpha(),
+                    pixbuf.rowstride() as usize,
+                    pixbuf.read_pixel_bytes(),
+                ))
+            })
+            .await
+            .ok()
+            .flatten();
+            let (Some(stack), Some(button)) = (stack.upgrade(), button.upgrade()) else {
+                return;
+            };
+            let child: gtk::Widget = match loaded {
+                Some((width, height, alpha, stride, pixels)) => {
+                    let format = if alpha {
+                        gtk::gdk::MemoryFormat::R8g8b8a8
+                    } else {
+                        gtk::gdk::MemoryFormat::R8g8b8
+                    };
+                    let texture =
+                        gtk::gdk::MemoryTexture::new(width, height, format, &pixels, stride);
+                    button.set_sensitive(true);
+                    gtk::Picture::builder()
+                        .paintable(&texture)
+                        .content_fit(gtk::ContentFit::Cover)
+                        .can_shrink(true)
+                        .build()
+                        .upcast()
+                }
+                None => gtk::Image::from_icon_name("image-missing-symbolic").upcast(),
+            };
+            stack.add_named(&child, Some("shown"));
+            stack.set_visible_child(&child);
+        });
+    } else {
+        shown.add_named(
+            &gtk::Image::from_icon_name("image-missing-symbolic"),
+            Some("shown"),
+        );
+        shown.set_visible_child_name("shown");
     }
     tile.set_child(Some(&open));
     let back = show_button(id, actions);
@@ -394,6 +467,21 @@ fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_blank_name_seen_later_keeps_the_address() {
+        let messages = [
+            json!({ "from_name": "Alice", "from_addr": "alice@a.test", "to": "bob@a.test" }),
+            json!({ "from_name": " ", "from_addr": "bob@a.test", "to": "alice@a.test" }),
+            json!({ "from_name": "Bob", "from_addr": "Bob@a.test", "to": "alice@a.test" }),
+        ];
+        assert_eq!(people(&messages, &[])[1].name, "Bob");
+        let messages = [
+            json!({ "from_name": "Alice", "from_addr": "alice@a.test", "to": "bob@a.test" }),
+            json!({ "from_name": "", "from_addr": "bob@a.test", "to": "alice@a.test" }),
+        ];
+        assert_eq!(people(&messages, &[])[1].name, "bob@a.test");
+    }
 
     #[test]
     fn ones_account_is_marked_without_having_written() {

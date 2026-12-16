@@ -769,13 +769,7 @@ fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
 
 /// "Name <addr>" for the To field.
 fn address_line(contact: &Value) -> String {
-    let name = str_of(contact, "name");
-    let addr = str_of(contact, "addr");
-    if name.is_empty() {
-        addr
-    } else {
-        format!("{name} <{addr}>")
-    }
+    crate::compose::named_address(&str_of(contact, "name"), &str_of(contact, "addr"))
 }
 
 /// Whether a calendar item falls on `day`, in whole or in part.

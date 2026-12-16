@@ -39,6 +39,9 @@ type Drawn = (String, glib::WeakRef<gtk::Box>);
 /// out of them, or each message's original formatting.
 type ShowFormatted = Rc<dyn Fn(bool)>;
 
+/// Draws the details panel again, when it is open.
+type Redraw = Rc<dyn Fn()>;
+
 /// Where a mail thread lives. Its id is "account#folder#t.<key>", the key in
 /// URL-safe base64, as the desktop app's bridge reads it.
 #[derive(Clone)]
@@ -232,11 +235,19 @@ impl Window {
         column.append(&end);
 
         // The quick reply is as wide as the conversation above it.
+        // Draws the details again, when they are open, as a reply adds to
+        // the messages; set once the details are made, below.
+        let redraw_details: Rc<RefCell<Option<Redraw>>> = Rc::default();
         let sent = {
             let (fill, messages) = (fill.clone(), messages.clone());
+            let redraw_details = redraw_details.clone();
             Rc::new(move |message: Value| {
                 messages.borrow_mut().push(message);
                 fill(shows_formatted.get());
+                let redraw = redraw_details.borrow().clone();
+                if let Some(redraw) = redraw {
+                    redraw();
+                }
             })
         };
         let reply = self.quick_reply(
@@ -357,12 +368,7 @@ impl Window {
                 write: {
                     let w = self.clone();
                     Rc::new(move |name: &str, address: &str| {
-                        let to = if name.is_empty() || name == address {
-                            address.to_string()
-                        } else {
-                            format!("{name} <{address}>")
-                        };
-                        w.compose(Draft::to(&to));
+                        w.compose(Draft::to(&crate::compose::named_address(name, address)));
                     })
                 },
                 messages_with: {
@@ -379,19 +385,30 @@ impl Window {
             .filter(|account| str_of(account, "id") == ids.account)
             .map(|account| str_of(account, "email"))
             .collect();
-        // Drawn as it opens, from the messages as they are then.
-        let (shown, subject_text) = (side.clone(), subject.to_string());
+        // Drawn as it opens, and as a reply is sent while it is open, from
+        // the messages as they are then.
+        let redraw: Redraw = {
+            let (shown, open) = (side.downgrade(), details.downgrade());
+            let subject_text = subject.to_string();
+            Rc::new(move || {
+                let (Some(shown), Some(open)) = (shown.upgrade(), open.upgrade()) else {
+                    return;
+                };
+                if open.is_active() {
+                    shown.set_child(Some(&crate::details::panel(
+                        &subject_text,
+                        &messages.borrow(),
+                        &own,
+                        &actions,
+                    )));
+                }
+            })
+        };
+        *redraw_details.borrow_mut() = Some(redraw.clone());
         let sliding = revealer.clone();
         details.connect_toggled(move |details| {
             DETAILS_OPEN.set(details.is_active());
-            if details.is_active() {
-                shown.set_child(Some(&crate::details::panel(
-                    &subject_text,
-                    &messages.borrow(),
-                    &own,
-                    &actions,
-                )));
-            }
+            redraw();
             sliding.set_reveal_child(details.is_active());
         });
         // Open as it was in the last conversation, as in Meron.
