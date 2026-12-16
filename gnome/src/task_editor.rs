@@ -422,8 +422,9 @@ pub fn editor(
     bar.append(&done);
     root.append(&bar);
 
-    // Enter in the title, and Esc or Ctrl+Enter anywhere, finish, as Done
-    // does; plain Enter in the details is a new line, as in Meron.
+    // Enter in the title, Esc anywhere, and Ctrl+Enter anywhere (through the
+    // forms' shared handling, so Done is never made insensitive) finish, as
+    // Done does; plain Enter in the details is a new line, as in Meron.
     crate::forms::submit_on_shortcut(&root, &done);
     title.connect_activate({
         let finish = finish.clone();

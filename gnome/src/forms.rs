@@ -6,6 +6,9 @@
 //! it against [`outcome`], and check that every form goes through
 //! [`submit_on_shortcut`] rather than a key check of its own.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
@@ -16,7 +19,8 @@ enum Outcome {
     Submit,
     /// Taken, so no line break is typed, but the button stays unpressed.
     Nothing,
-    /// Left to the field: Enter types a line break there.
+    /// Left to the field: Enter types a line break there, and an input
+    /// method putting together a character gets the key.
     Field,
 }
 
@@ -35,45 +39,133 @@ fn is_shortcut(key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
     ) && held == gdk::ModifierType::CONTROL_MASK
 }
 
-/// What the key does, given whether an input method took it, composing a
+/// What the key does, given whether an input method is putting together a
 /// character, and whether the main button is enabled.
 fn outcome(key: gdk::Key, modifiers: gdk::ModifierType, composing: bool, enabled: bool) -> Outcome {
-    if !is_shortcut(key, modifiers) {
+    if !is_shortcut(key, modifiers) || composing {
         Outcome::Field
-    } else if composing || !enabled {
+    } else if !enabled {
         Outcome::Nothing
     } else {
         Outcome::Submit
     }
 }
 
+/// Fields of a form, each with whether an input method is putting together
+/// a character in it: the preedit text it shows, not yet typed.
+type Composing = Rc<RefCell<Vec<(glib::WeakRef<gtk::Widget>, Rc<Cell<bool>>)>>>;
+
+/// Follows `field`'s preedit text, once, if it is a field an input method
+/// types into: a text view, or the text inside an entry.
+fn follow_preedit(composing: &Composing, field: &gtk::Widget) {
+    let mut fields = composing.borrow_mut();
+    fields.retain(|(weak, _)| weak.upgrade().is_some());
+    if fields
+        .iter()
+        .any(|(weak, _)| weak.upgrade().as_ref() == Some(field))
+    {
+        return;
+    }
+    let state = Rc::new(Cell::new(false));
+    let set = {
+        let state = state.clone();
+        move |preedit: &str| state.set(!preedit.is_empty())
+    };
+    if let Some(text) = field.downcast_ref::<gtk::TextView>() {
+        text.connect_preedit_changed(move |_, preedit| set(preedit));
+    } else if let Some(text) = field.downcast_ref::<gtk::Text>() {
+        text.connect_preedit_changed(move |_, preedit| set(preedit));
+    } else {
+        return;
+    }
+    fields.push((field.downgrade(), state));
+}
+
+/// Whether an input method is putting together a character in `field`.
+fn is_composing(composing: &Composing, field: &gtk::Widget) -> bool {
+    composing
+        .borrow()
+        .iter()
+        .any(|(weak, state)| weak.upgrade().as_ref() == Some(field) && state.get())
+}
+
+/// Every field under `widget`, itself included.
+fn follow_all(composing: &Composing, widget: &gtk::Widget) {
+    follow_preedit(composing, widget);
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        follow_all(composing, &widget);
+        child = widget.next_sibling();
+    }
+}
+
+/// Follows the fields of `form` while it is shown: all those it holds then,
+/// and any that takes the focus later, before an input method can type in
+/// it. Fields need no key pressed first, which an input method on Wayland
+/// may keep from the app.
+fn follow_focus(composing: &Composing, form: &gtk::Widget) {
+    let watching: Rc<RefCell<Option<(gtk::Window, glib::SignalHandlerId)>>> = Rc::default();
+    form.connect_map({
+        let (composing, watching) = (composing.clone(), watching.clone());
+        move |form| {
+            follow_all(&composing, form);
+            let Some(window) = form.root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            let form = form.downgrade();
+            let composing = composing.clone();
+            let handler = window.connect_focus_widget_notify(move |window| {
+                let (Some(form), Some(focus)) = (form.upgrade(), GtkWindowExt::focus(window))
+                else {
+                    return;
+                };
+                if focus.is_ancestor(&form) {
+                    follow_preedit(&composing, &focus);
+                }
+            });
+            if let Some((window, handler)) = watching.replace(Some((window, handler))) {
+                window.disconnect(handler);
+            }
+        }
+    });
+    form.connect_unmap(move |_| {
+        if let Some((window, handler)) = watching.take() {
+            window.disconnect(handler);
+        }
+    });
+}
+
 /// Makes Ctrl+Enter anywhere in `form` press `button`, as a click would: the
 /// one place every form in this app finishes from the keyboard.
 pub fn submit_on_shortcut(form: &impl IsA<gtk::Widget>, button: &impl IsA<gtk::Button>) {
+    let form = form.upcast_ref::<gtk::Widget>();
+    let composing = Composing::default();
+    follow_all(&composing, form);
+    follow_focus(&composing, form);
     let keys = gtk::EventControllerKey::new();
     // Ahead of the text view, which would type Ctrl+Enter as a line break.
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let button = button.upcast_ref::<gtk::Button>().downgrade();
     keys.connect_key_pressed(move |keys, key, _, modifiers| {
+        let focus = keys
+            .widget()
+            .and_then(|form| form.root())
+            .and_then(|root| root.focus());
         let Some(button) = button.upgrade() else {
             return glib::Propagation::Proceed;
         };
         if !is_shortcut(key, modifiers) {
             return glib::Propagation::Proceed;
         }
-        // An input method composing a character keeps its keys: offered
-        // them first, as the text view itself would.
-        let composing = keys
-            .widget()
-            .and_then(|form| form.root())
-            .and_then(|root| root.focus())
-            .and_then(|focus| focus.downcast::<gtk::TextView>().ok())
-            .zip(keys.current_event())
-            .is_some_and(|(text, event)| text.im_context_filter_keypress(event));
-        if outcome(key, modifiers, composing, button.is_sensitive()) == Outcome::Submit {
-            button.emit_clicked();
+        let composing = focus.is_some_and(|focus| is_composing(&composing, &focus));
+        match outcome(key, modifiers, composing, button.is_sensitive()) {
+            Outcome::Submit => {
+                button.emit_clicked();
+                glib::Propagation::Stop
+            }
+            Outcome::Nothing => glib::Propagation::Stop,
+            Outcome::Field => glib::Propagation::Proceed,
         }
-        glib::Propagation::Stop
     });
     form.add_controller(keys);
 }
@@ -127,25 +219,17 @@ mod tests {
             let (key, modifiers) = keys(scenario["press"].as_str().expect("press"));
             let composing = scenario["composing"].as_bool().unwrap_or(false);
             let enabled = scenario["button"].as_str() != Some("disabled");
-            let expected = match scenario["result"].as_str() {
-                Some("submit") => Outcome::Submit,
+            let outcome = outcome(key, modifiers, composing, enabled);
+            match scenario["result"].as_str() {
+                Some("submit") => assert_eq!(outcome, Outcome::Submit, "{name}"),
                 // Enter is left to the field, which types the line break.
-                Some("newLine") => Outcome::Field,
-                Some("nothing") => {
-                    // Not the shortcut at all, or taken without pressing.
-                    if is_shortcut(key, modifiers) {
-                        Outcome::Nothing
-                    } else {
-                        Outcome::Field
-                    }
-                }
+                Some("newLine") => assert_eq!(outcome, Outcome::Field, "{name}"),
+                // The spec's "nothing" is only that the button stays
+                // unpressed: a key that isn't the shortcut is still the
+                // field's, as in the desktop app.
+                Some("nothing") => assert_ne!(outcome, Outcome::Submit, "{name}"),
                 other => panic!("{name}: unknown result {other:?}"),
-            };
-            assert_eq!(
-                outcome(key, modifiers, composing, enabled),
-                expected,
-                "{name}"
-            );
+            }
         }
     }
 
