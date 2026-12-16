@@ -64,4 +64,5 @@ if [ ! -f "$READY" ]; then
 fi
 
 # Listeners added above only bind on start.
+unset STALWART_RECOVERY_ADMIN
 exec /usr/local/bin/stalwart --config "$CONFIG"

@@ -4,10 +4,15 @@
 set -eu
 cd "$(dirname "$0")"
 
-# The Meron commit the lab is pinned to, unless .env or the caller says.
-MERON_REV=${MERON_REV:-$(cat ../meron.rev)}
-export MERON_REV
-
-docker compose down --volumes --remove-orphans
-docker compose up --detach --build --wait
-docker image prune --force --filter label=com.docker.compose.project=meron-demo >/dev/null
+if [ "${DEMO_NO_BUILD:-0}" = "1" ]; then
+	docker compose down --volumes --remove-orphans
+	docker compose up --detach --no-build --wait
+else
+	# The Meron commit the lab is pinned to, unless MERON_REV is set in the environment.
+	MERON_REV=${MERON_REV:-$(cat ../meron.rev)}
+	export MERON_REV
+	docker compose build
+	docker compose down --volumes --remove-orphans
+	docker compose up --detach --no-build --wait
+	docker image prune --force --filter label=com.docker.compose.project=meron-demo >/dev/null
+fi

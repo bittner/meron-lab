@@ -6,22 +6,40 @@ x-demo: &demo
   # Only Meron reaches the mail server, on the private network below.
   DEMO_MAIL_PASSWORD: ${DEMO_MAIL_PASSWORD:-demo-mail-password}
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   stalwart:
+    image: meron-demo-stalwart:latest
     build: stalwart
     init: true
     environment:
       <<: *demo
       DEMO_USERS: alice bob carol
     networks: [mail]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /var/lib/stalwart:uid=2000,gid=2000,size=256m,mode=0700
+      - /tmp:size=64m
     healthcheck:
       test: ["CMD-SHELL", "test -f /var/lib/stalwart/.demo-ready && bash -c '</dev/tcp/127.0.0.1/143'"]
       interval: 2s
       retries: 90
+    cpus: 1.0
     mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
+    logging: *logging
     restart: unless-stopped
 
   meron:
+    image: meron-demo-meron:latest
     build:
       context: meron
       additional_contexts:
@@ -37,20 +55,39 @@ services:
     # Only on internal networks: Meron reaches the demo's mail server and
     # nothing else, whatever server a visitor points it at.
     networks: [mail, web]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /home/meron:uid=1000,gid=1000,size=256m,mode=0700
+      - /tmp:size=64m
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
       interval: 5s
       start_period: 2m
+    cpus: 1.5
     mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 256
+    logging: *logging
     restart: unless-stopped
 
   # Serves the demo on 127.0.0.1:8080, so Meron itself stays off any network
   # that reaches the internet.
   port:
-    image: alpine/socat:latest
-    command: TCP-LISTEN:8080,fork,reuseaddr TCP:meron:8080
+    image: alpine/socat@sha256:2443f596b9f49110a2c7de7d55cf64f5398caa1943b9552ff11469afab3137ed
+    user: "65534:65534"
+    command: TCP-LISTEN:8080,fork,reuseaddr,max-children=64 TCP:meron:8080
     ports: ["127.0.0.1:${DEMO_PORT:-8080}:8080"]
     networks: [web, internet]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    cpus: 0.5
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 128
+    logging: *logging
     restart: unless-stopped
 
 networks:
