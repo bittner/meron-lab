@@ -1,8 +1,9 @@
 //! The Settings dialog: a sidebar of sections, boards and accounts beside the
 //! chosen page, matching Meron's Settings dialog in native libadwaita widgets.
 
+use super::accounts::AddAccountTab;
 use super::chats::service_name;
-use super::{Window, ask, is_feeds, str_of};
+use super::{Window, is_feeds, str_of};
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
@@ -1155,44 +1156,11 @@ impl Window {
                 if !chat_services.is_empty() || !chat_accounts.is_empty() {
                     let add_chat = (!chat_services.is_empty()).then(|| {
                         let (w, services) = (Rc::downgrade(&w), chat_services.clone());
-                        Rc::new(move |btn: &gtk::Button| {
-                            if services.len() == 1 {
-                                if let Some(w) = w.upgrade() {
-                                    w.add_chat_account(&services[0]);
-                                }
-                                return;
+                        Rc::new(move |_: &gtk::Button| {
+                            if let Some(w) = w.upgrade() {
+                                let picked = (services.len() == 1).then(|| services[0].clone());
+                                w.add_account_on(AddAccountTab::Chat(picked));
                             }
-                            let choices: Vec<ask::Choice> = services
-                                .iter()
-                                .map(|service| {
-                                    let label = service_name(service);
-                                    let (w, owned) = (w.clone(), service.clone());
-                                    (
-                                        label,
-                                        Rc::new(move || {
-                                            if let Some(w) = w.upgrade() {
-                                                w.add_chat_account(&owned);
-                                            }
-                                        }) as Rc<dyn Fn()>,
-                                    )
-                                })
-                                .collect();
-                            let pop = ask::popover(choices);
-                            pop.set_parent(btn);
-                            pop.connect_closed(|pop| {
-                                if pop.parent().is_some() {
-                                    pop.unparent();
-                                }
-                            });
-                            let weak_pop = pop.downgrade();
-                            btn.connect_destroy(move |_| {
-                                if let Some(pop) = weak_pop.upgrade()
-                                    && pop.parent().is_some()
-                                {
-                                    pop.unparent();
-                                }
-                            });
-                            pop.popup();
                         }) as Rc<dyn Fn(&gtk::Button)>
                     });
                     sidebar_box.append(&group_header(
@@ -1224,7 +1192,7 @@ impl Window {
                         let w = Rc::downgrade(&w);
                         Rc::new(move |_: &gtk::Button| {
                             if let Some(w) = w.upgrade() {
-                                w.add_feed_account();
+                                w.add_account_on(AddAccountTab::Rss);
                             }
                         }) as Rc<dyn Fn(&gtk::Button)>
                     });

@@ -772,6 +772,89 @@ button.event-chip.more-chip {
 .settings-empty-hint {
   padding: 2px 10px 4px;
 }
+
+/* Add Account dialog, matching Meron's tabbed + provider-rail modal. */
+.add-account-tabs {
+  padding: 0 16px;
+}
+.add-account-tab {
+  border-radius: 0;
+  padding: 10px 12px;
+  font-weight: 600;
+  color: color-mix(in srgb, currentColor 65%, transparent);
+  border-bottom: 2px solid transparent;
+}
+.add-account-tab:hover {
+  color: inherit;
+  background: none;
+}
+.add-account-tab.active {
+  color: inherit;
+  border-bottom-color: var(--accent-bg-color);
+}
+.add-account-rail {
+  background-color: var(--sidebar-bg-color);
+  padding: 12px 10px;
+}
+.add-account-rail-item {
+  border-radius: 12px;
+  padding: 7px 10px;
+  font-weight: normal;
+}
+.add-account-rail-item.active {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 12%, transparent);
+}
+.add-account-rail-item.active .add-account-rail-title {
+  color: var(--accent-color);
+}
+.add-account-rail-title {
+  font-weight: 700;
+}
+.add-account-rail-icon {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 8px;
+  background-color: var(--card-bg-color);
+  box-shadow: inset 0 0 0 1px var(--border-color);
+}
+.add-account-pane {
+  padding: 20px 24px;
+}
+.add-account-oauth-button {
+  min-height: 44px;
+  border-radius: 12px;
+  font-weight: 600;
+  background-color: var(--card-bg-color);
+  box-shadow: 0 0 0 1px var(--border-color), 0 1px 2px var(--shade-color);
+}
+.add-account-oauth-button:hover {
+  background-color: color-mix(in srgb, currentColor 5%, var(--card-bg-color));
+}
+.add-account-hint {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 20%, transparent);
+}
+.add-account-inline-link {
+  padding: 0;
+  min-height: 0;
+  font-weight: 600;
+}
+.add-account-disclosure {
+  padding: 2px 4px;
+  min-height: 0;
+}
+.add-account-error {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--error-bg-color) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--error-bg-color) 35%, transparent);
+  color: var(--error-color);
+}
+.add-account-footer {
+  padding: 12px 20px;
+}
 "#;
 
 pub fn load() {

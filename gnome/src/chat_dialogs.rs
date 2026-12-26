@@ -205,11 +205,12 @@ fn failure_text(error: &str) -> String {
     known.map_or(error, |(_, says)| says).to_string()
 }
 
-/// Signing in to a service, step by step. Closing the dialog gives it up.
+/// Signing in to a service, step by step. Closing the dialog or cancelling
+/// gives it up.
 struct SignIn {
     w: Rc<Window>,
     service: String,
-    dialog: adw::Dialog,
+    on_done: Rc<dyn Fn()>,
     body: gtk::Box,
     attempt: RefCell<String>,
     step: RefCell<Value>,
@@ -279,9 +280,15 @@ impl SignIn {
     async fn advance(self: &Rc<Self>, next: Value) {
         if next["kind"] == "done" {
             self.attempt.take();
-            self.next_turn();
+            let turn = self.next_turn();
             self.w.reload_chats().await;
-            self.dialog.close();
+            // Cancelled meanwhile: the account is there, but the dialog may
+            // be on to something else.
+            if self.turn.get() != turn {
+                self.w.say_in_front("Chat account connected");
+                return;
+            }
+            (self.on_done)();
             if self.w.settings_open() {
                 self.w.say_in_front("Chat account connected");
             } else {
@@ -741,7 +748,45 @@ fn picking_dialog(
     dialog
 }
 
+/// Handle to an embedded chat sign-in flow so its host can cancel it when
+/// switching services, changing tabs, or closing the dialog.
+pub struct ChatSignInHandle {
+    inner: Rc<SignIn>,
+}
+
+impl ChatSignInHandle {
+    pub fn cancel(&self) {
+        self.inner.next_turn();
+        self.inner.give_up(self.inner.attempt.take());
+    }
+}
+
 impl Window {
+    /// Mount a chat sign-in flow for `service` directly inside `body`.
+    pub fn mount_chat_sign_in(
+        self: &Rc<Self>,
+        service: &str,
+        body: &gtk::Box,
+        on_done: impl Fn() + 'static,
+    ) -> ChatSignInHandle {
+        let this = Rc::new(SignIn {
+            w: self.clone(),
+            service: service.to_string(),
+            on_done: Rc::new(on_done),
+            body: body.clone(),
+            attempt: RefCell::default(),
+            step: RefCell::default(),
+            resend_at: Cell::new(None),
+            error: RefCell::default(),
+            broken: Cell::new(false),
+            busy: Cell::new(false),
+            turn: Cell::new(0),
+            opened: RefCell::default(),
+        });
+        this.start();
+        ChatSignInHandle { inner: this }
+    }
+
     /// A line of such a list: an avatar, a name and what is said of it.
     fn picking_row(&self, avatar: &adw::Avatar, name: &str, below: &str) -> gtk::ListBoxRow {
         let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -761,26 +806,16 @@ impl Window {
     pub fn add_chat_account(self: &Rc<Self>, service: &str) {
         let title = format!("Add {} Account", service_name(service));
         let (dialog, body) = shell(&title);
-        let this = Rc::new(SignIn {
-            w: self.clone(),
-            service: service.to_string(),
-            dialog: dialog.clone(),
-            body,
-            attempt: RefCell::default(),
-            step: RefCell::default(),
-            resend_at: Cell::new(None),
-            error: RefCell::default(),
-            broken: Cell::new(false),
-            busy: Cell::new(false),
-            turn: Cell::new(0),
-            opened: RefCell::default(),
+        let closing = dialog.downgrade();
+        let handle = self.mount_chat_sign_in(service, &body, move || {
+            if let Some(dialog) = closing.upgrade() {
+                dialog.close();
+            }
         });
-        this.start();
-        let held = RefCell::new(Some(this));
+        let held = RefCell::new(Some(handle));
         dialog.connect_closed(move |_| {
-            if let Some(this) = held.take() {
-                this.next_turn();
-                this.give_up(this.attempt.take());
+            if let Some(handle) = held.take() {
+                handle.cancel();
             }
         });
         dialog.present(Some(&self.front()));
