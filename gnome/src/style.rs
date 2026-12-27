@@ -218,7 +218,8 @@ const CSS: &str = r#"
   background: alpha(currentColor, 0.08);
 }
 
-/* Read rows are toned down and unread ones semibold, as in Meron. */
+/* Read rows are toned down and unread ones semibold, as in Meron. In the dark
+   style, see DARK_CSS. */
 .unread {
   font-weight: 600;
 }
@@ -1469,6 +1470,16 @@ button.event-chip.event-block.filled:dir(rtl) {
 }
 "#;
 
+/// Weight alone reads weakly on dark, so read rows step down to about the
+/// strength of dimmed text there, as in Meron. By color, as an opacity would
+/// fade the preview that follows a subject twice.
+const DARK_CSS: &str = "
+.read {
+  opacity: 1;
+  color: color-mix(in srgb, currentColor 60%, transparent);
+}
+";
+
 pub fn load() {
     // The app's own icons, such as the search options' sliders, which
     // GNOME's icon theme has no match for, and Meron's app icon, which isn't
@@ -1485,5 +1496,20 @@ pub fn load() {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        // GTK's own media queries for this are newer than what we support.
+        let dark = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &dark,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+        let follow = move |style: &adw::StyleManager| {
+            let on = style.is_dark() && !style.is_high_contrast();
+            dark.load_from_string(if on { DARK_CSS } else { "" });
+        };
+        let style = adw::StyleManager::for_display(&display);
+        follow(&style);
+        style.connect_dark_notify(follow.clone());
+        style.connect_high_contrast_notify(follow);
     }
 }
