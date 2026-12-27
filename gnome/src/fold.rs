@@ -150,21 +150,69 @@ fn says_first(body: &str, said: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
 }
 
+/// The last layout of a frame after which something may still change: GTK lays
+/// out at most four times for one, and what then still waits for a layout
+/// isn't drawn at all.
+const LAST_CHANGE: u32 = 3;
+
+/// How many times `clock` has laid out for its frame now, none between frames.
+/// Within a layout, that one may not be counted yet.
+fn layouts(clock: &gdk::FrameClock) -> Rc<Cell<u32>> {
+    type Counts = Vec<(glib::WeakRef<gdk::FrameClock>, Rc<Cell<u32>>)>;
+    thread_local!(static COUNTS: RefCell<Counts> = RefCell::default());
+    COUNTS.with_borrow_mut(|counts| {
+        counts.retain(|(of, _)| of.upgrade().is_some());
+        if let Some((_, count)) = counts
+            .iter()
+            .find(|(of, _)| of.upgrade().as_ref() == Some(clock))
+        {
+            return count.clone();
+        }
+        // Which layout this first one is asked from isn't known: as if late.
+        let count = Rc::new(Cell::new(LAST_CHANGE));
+        let counted = count.clone();
+        clock.connect_before_paint(move |_| counted.set(0));
+        let counted = count.clone();
+        clock.connect_after_paint(move |_| counted.set(0));
+        let counted = count.clone();
+        clock.connect_layout(move |_| counted.set(counted.get() + 1));
+        counts.push((clock.downgrade(), count.clone()));
+        count
+    })
+}
+
+/// Has `clock` lay out once more, in its next frame when this one, laid out
+/// `layouts` times, has no room for what that may change.
+fn request_layout(clock: &gdk::FrameClock, layouts: u32) {
+    if layouts < LAST_CHANGE {
+        clock.request_phase(gdk::FrameClockPhase::LAYOUT);
+        return;
+    }
+    let clock = clock.clone();
+    glib::idle_add_local_once(move || clock.request_phase(gdk::FrameClockPhase::LAYOUT));
+}
+
 /// Runs `f` once the window `widget` is in has laid out what changed, before
 /// it is drawn: where things are on screen is known only then. What `f`
 /// changes in turn is laid out again for the same frame, so the reader never
-/// sees a frame of it half done.
+/// sees a frame of it half done; after too many layouts for one frame, `f`
+/// waits for the next.
 pub fn after_layout(widget: &impl IsA<gtk::Widget>, f: impl FnOnce() + 'static) {
     let Some(clock) = widget.frame_clock() else {
         // Not shown yet: no frame to wait for.
         glib::idle_add_local_once(f);
         return;
     };
+    let layouts = layouts(&clock);
     let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
     let f = Cell::new(Some(f));
     let id = clock.connect_layout({
-        let handler = handler.clone();
+        let (handler, layouts) = (handler.clone(), layouts.clone());
         move |clock| {
+            if layouts.get() > LAST_CHANGE {
+                request_layout(clock, layouts.get());
+                return;
+            }
             if let Some(id) = handler.take() {
                 clock.disconnect(id);
             }
@@ -174,7 +222,7 @@ pub fn after_layout(widget: &impl IsA<gtk::Widget>, f: impl FnOnce() + 'static) 
         }
     });
     handler.set(Some(id));
-    clock.request_phase(gdk::FrameClockPhase::LAYOUT);
+    request_layout(&clock, layouts.get());
 }
 
 fn remember(keys: &'static LocalKey<Keys>, key: &str, on: bool) {
@@ -1338,7 +1386,10 @@ impl Bodies {
             matches!((top, end), (Some(top), Some(end)) if top < bottom - 48.0 && end > bottom)
         });
         self.floating.set_visible(under.is_some());
-        if let Some(overlay) = self.overlay.upgrade() {
+        // Moved along with its message.
+        if under.is_some()
+            && let Some(overlay) = self.overlay.upgrade()
+        {
             overlay.queue_allocate();
         }
         self.under
