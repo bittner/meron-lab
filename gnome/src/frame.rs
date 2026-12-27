@@ -171,15 +171,20 @@ impl Away {
 
 /// Put a chat service's own mark on the corner of its account's tile.
 pub fn mark_service(tile: &gtk::Overlay, icon: &str) {
-    let mark = gtk::Image::builder()
-        .icon_name(icon)
-        .pixel_size(16)
+    let mark = service_mark(16);
+    mark.set_icon_name(Some(icon));
+    tile.add_overlay(&mark);
+}
+
+/// The mark of a chat service, `size` large, for the corner of an avatar.
+pub fn service_mark(size: i32) -> gtk::Image {
+    gtk::Image::builder()
+        .pixel_size(size)
         .css_classes(["rail-mark", "service"])
         .halign(gtk::Align::End)
         .valign(gtk::Align::End)
         .can_target(false)
-        .build();
-    tile.add_overlay(&mark);
+        .build()
 }
 
 /// A tile as wide as the strip, with the bar at the window's edge that marks

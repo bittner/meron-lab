@@ -307,6 +307,8 @@ struct Window {
     contact_accounts_changed: RefCell<Option<Rc<dyn Fn()>>>,
     pictures: pictures::Pictures,
     key_watches: keys::Watches,
+    /// The conversations open, to draw anew as how they are laid out changes.
+    layout_watches: keys::Watches,
     mail_watches: refresh::Watches,
     syncing: sync::Syncing,
     here: here::Here,
@@ -722,8 +724,9 @@ impl Window {
         reader_stack.add_named(&tabs, Some("tabs"));
         reader_stack.add_named(&placeholder(), Some("empty"));
         reader_stack.set_visible_child_name("empty");
-        // As in other GNOME apps, the tabs fill their own row. Every open tab shows, even a single one, so tabs never
-        // appear out of nowhere; with none open, the row goes.
+        // As in other GNOME apps, the tabs fill their own row. Every open tab
+        // shows, even a single one, so tabs never appear out of nowhere; with
+        // none open, the row goes (see `follow_tabs`).
         let tab_bar = adw::TabBar::builder()
             .view(&tabs)
             .autohide(false)
@@ -788,7 +791,7 @@ impl Window {
             .hhomogeneous(false)
             .build();
         views.add_named(&resizable(&inner, &thread_page), Some("mail"));
-        views.add_named(&board.split, Some("board"));
+        views.add_named(&board.root, Some("board"));
         views.add_named(&chats.view.root, Some("chats"));
         views.add_named(&panels.full, Some("calendar"));
 
@@ -914,6 +917,7 @@ impl Window {
             contact_accounts_changed: RefCell::default(),
             pictures: pictures::Pictures::default(),
             key_watches: keys::Watches::default(),
+            layout_watches: keys::Watches::default(),
             mail_watches: refresh::Watches::default(),
             syncing: sync::Syncing::default(),
             here,
@@ -1276,7 +1280,7 @@ impl Window {
             let empty = tabs.n_pages() == 0;
             w.reader_stack
                 .set_visible_child_name(if empty { "empty" } else { "tabs" });
-            w.tab_bar.set_visible(!empty);
+            w.follow_tabs();
             if empty {
                 w.inner.set_show_content(false);
                 w.board.show_reader(false);
@@ -2452,9 +2456,10 @@ impl Window {
             0
         };
         let open = self.open_thread_id.borrow().clone();
+        let on_board = list.has_css_class("kanban-list");
         for thread in &threads[kept..] {
             let id = str_of(thread, "thread_id");
-            let row = self.clone().thread_row(thread);
+            let row = self.clone().thread_row(thread, on_board);
             list.append(&row);
             if open.as_deref() == Some(id.as_str()) {
                 list.select_row(Some(&row));
@@ -2467,7 +2472,7 @@ impl Window {
         kept
     }
 
-    fn thread_row(self: Rc<Self>, thread: &Value) -> gtk::ListBoxRow {
+    fn thread_row(self: Rc<Self>, thread: &Value, on_board: bool) -> gtk::ListBoxRow {
         if chat_sources::is_chat(thread) {
             let row = self.chat_row(thread, false);
             return gtk::ListBoxRow::builder().child(&row).build();
@@ -2480,7 +2485,7 @@ impl Window {
             || thread["has_starred_items"].as_bool().unwrap_or(false);
         let bold: &[&str] = if unread > 0 { &["unread"] } else { &["read"] };
 
-        let avatar = crate::avatar::new(44, Some(&sender), true);
+        let avatar = crate::avatar::new(if on_board { 40 } else { 44 }, Some(&sender), true);
         if !is_feed_thread(thread) {
             self.picture(&avatar, &str_of(thread, "from_addr"));
         }
@@ -2488,7 +2493,14 @@ impl Window {
 
         let name = label(&boards::one_line(&sender), bold);
         name.add_css_class("row-name");
-        name.set_hexpand(true);
+        let who = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        who.set_hexpand(true);
+        who.append(&name);
+        // On a card, how many messages the conversation has, once answered.
+        let messages = thread["message_count"].as_u64().unwrap_or(0);
+        if on_board && messages > 1 {
+            who.append(&label(&messages.to_string(), &["caption", "dim-label"]));
+        }
         let subject_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         if starred {
             let star = gtk::Image::from_icon_name("starred-symbolic");
@@ -2513,11 +2525,31 @@ impl Window {
         subject.add_css_class("row-line");
         subject.set_hexpand(true);
         subject_line.append(&subject);
+        let preview = boards::one_line(&str_of(thread, "preview"));
+        let previewed = line != "preview" && !preview.is_empty();
+        // A card without a line for it has the preview after its subject.
+        if on_board && previewed && !self.prefs.preview_line() {
+            let start = subject.label().len() as u32;
+            subject.set_label(&format!("{} - {preview}", subject.label()));
+            let looks = gtk::pango::AttrList::new();
+            let mut plain = gtk::pango::AttrInt::new_weight(gtk::pango::Weight::Normal);
+            plain.set_start_index(start);
+            looks.insert(plain);
+            let mut faint = gtk::pango::AttrInt::new_foreground_alpha(u16::MAX / 20 * 11);
+            faint.set_start_index(start);
+            looks.insert(faint);
+            subject.set_attributes(Some(&looks));
+        }
+        let tags = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for tag in mail_actions::tags_on(std::slice::from_ref(thread))
             .iter()
-            .take(2)
+            .take(if on_board { 3 } else { 2 })
         {
-            subject_line.append(&mail_actions::tag_pill(tag));
+            tags.append(&mail_actions::tag_pill(tag));
+        }
+        let tagged = tags.first_child().is_some();
+        if tagged && !on_board {
+            subject_line.append(&tags);
         }
         if unread > 0 {
             let badge = gtk::Label::new(Some(&unread.to_string()));
@@ -2576,24 +2608,26 @@ impl Window {
         corner.add_named(&actions, Some("actions"));
 
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        top.append(&name);
+        top.append(&who);
         top.append(&corner);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_valign(gtk::Align::Center);
         text.append(&top);
         text.append(&subject_line);
-        let preview = boards::one_line(&str_of(thread, "preview"));
-        if self.prefs.preview_line() && line != "preview" && !preview.is_empty() {
+        if self.prefs.preview_line() && previewed {
             text.append(&label(&preview, &["caption", "dim-label"]));
         }
+        if tagged && on_board {
+            text.append(&tags);
+        }
 
-        let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let row_box = gtk::Box::new(gtk::Orientation::Horizontal, if on_board { 10 } else { 12 });
         if self.prefs.avatars() {
             row_box.append(&avatar);
         }
         row_box.append(&text);
         // In a list of several accounts, whose it is.
-        let mixed = self.on_board() || !matches!(&*self.mailbox.borrow(), Mailbox::Account { .. });
+        let mixed = on_board || !matches!(&*self.mailbox.borrow(), Mailbox::Account { .. });
         let content = if mixed {
             self.with_account_bar(&row_box, &str_of(thread, "account_id"))
         } else {
@@ -2722,6 +2756,7 @@ impl Window {
             names.append(&heading);
             names.append(&count);
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            header.append(&self.close_button());
             header.append(&avatar);
             names.set_hexpand(true);
             header.append(&names);
@@ -3266,6 +3301,69 @@ impl Window {
             .is_some_and(|page| widget.is_ancestor(&page.child()))
     }
 
+    /// The tabs show while there are any, but for a single one of who would
+    /// rather have none: then what it holds has a button to close it.
+    pub fn follow_tabs(&self) {
+        let open = self.tabs.n_pages();
+        self.tab_bar
+            .set_visible(open > 1 || (open == 1 && self.prefs.tabs()));
+    }
+
+    /// Closes the tab it is in, while the tab bar doesn't, as in Meron. What
+    /// it is in may also be shown outside the tabs: there it isn't.
+    pub fn close_button(self: &Rc<Self>) -> gtk::Button {
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text(t("chat.closeConversation"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular"])
+            .build();
+        self.show_without_tabs(&close);
+        let w = Rc::downgrade(self);
+        close.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade()
+                && let Some(page) = w.tabs.selected_page()
+            {
+                w.tabs.close_page(&page);
+            }
+        });
+        close
+    }
+
+    /// Shows `widget` where it is in a tab and the tab bar is hidden.
+    fn show_without_tabs(&self, widget: &impl IsA<gtk::Widget>) {
+        let widget = widget.upcast_ref::<gtk::Widget>();
+        let (tabs, bar) = (self.tabs.downgrade(), self.tab_bar.downgrade());
+        let follow = move |widget: &gtk::Widget| {
+            if let (Some(tabs), Some(bar)) = (tabs.upgrade(), bar.upgrade()) {
+                widget.set_visible(!bar.get_visible() && widget.is_ancestor(&tabs));
+            }
+        };
+        follow(widget);
+        widget.connect_root_notify(follow.clone());
+        // Goes with the widget, which the bar outlives.
+        self.tab_bar.connect_closure(
+            "notify::visible",
+            false,
+            glib::closure_local!(
+                #[watch]
+                widget,
+                move |_: adw::TabBar, _: glib::ParamSpec| follow(widget)
+            ),
+        );
+    }
+
+    /// A head for what is in a tab and has none of its own: its title and the
+    /// button closing it, while the tab bar shows neither.
+    pub fn tab_head(self: &Rc<Self>, title: &str) -> gtk::Box {
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        head.add_css_class("chat-head");
+        head.append(&self.close_button());
+        head.append(&label(title, &["heading"]));
+        self.show_without_tabs(&head);
+        head
+    }
+
     /// Set the following tab's title in italics. The tab bar offers no style
     /// per tab, so its tab is found by the hint in its tooltip.
     fn mark_preview_tab(&self) {
@@ -3370,7 +3468,10 @@ impl Window {
         let full = post.clone();
         let tab_title = title.clone();
         read.connect_clicked(move |_| {
-            this.open_tab(&post_view(&full), &tab_title, "text-x-generic-symbolic");
+            let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            view.append(&this.tab_head(&tab_title));
+            view.append(&post_view(&full));
+            this.open_tab(&view, &tab_title, "text-x-generic-symbolic");
         });
         head.append(&read);
         let link = str_of(post, "link");

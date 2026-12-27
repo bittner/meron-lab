@@ -171,16 +171,16 @@ impl Window {
                 let addr = str_of(contact, "addr");
                 let name = str_of(contact, "name");
                 let shown = if name.is_empty() { addr.clone() } else { name };
-                let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
                 text.set_valign(gtk::Align::Center);
                 text.append(&label(&shown, &[]));
-                let below = if addr.is_empty() {
-                    t("contacts.noEmail")
-                } else {
-                    &addr
-                };
-                text.append(&label(below, &["caption", "dim-label"]));
-                let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                // Named by their address, it isn't said twice.
+                if addr.is_empty() {
+                    text.append(&label(t("contacts.noEmail"), &["caption", "dim-label"]));
+                } else if addr != shown {
+                    text.append(&label(&addr, &["caption", "dim-label"]));
+                }
+                let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
                 let avatar = crate::avatar::new(32, Some(&shown), true);
                 self.picture(&avatar, &addr);
                 row_box.append(&avatar);
@@ -305,34 +305,60 @@ impl Window {
         self.edit_contact(Some(card), Start::default(), Rc::new(|| {}));
     }
 
-    /// Everything about the contact at `address`.
+    /// Back from a contact to the list.
+    pub fn leave_contact(&self) {
+        self.panels.contacts_views.set_visible_child_name("list");
+        self.panels.contact_place.set_child(None::<&gtk::Widget>);
+    }
+
+    /// Everything about the contact at `address`, in place of the list, as in
+    /// Meron.
     pub fn contact_card(self: &Rc<Self>, address: &str, name: &str) {
         let page = adw::PreferencesPage::new();
-        let view = adw::ToolbarView::builder().focusable(true).build();
-        view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(&page));
-        let dialog = adw::Dialog::builder()
-            .title(t("chats.contact"))
-            .content_width(460)
-            .content_height(620)
-            .child(&view)
+        page.set_vexpand(true);
+        let back = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("go-previous-symbolic")
+                    .label(t("buttons.back"))
+                    .build(),
+            )
+            .halign(gtk::Align::Start)
+            .css_classes(["flat", "contact-back"])
             .build();
+        let w = Rc::downgrade(self);
+        back.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.leave_contact();
+                w.panels
+                    .contacts_list
+                    .child_focus(gtk::DirectionType::TabForward);
+            }
+        });
+        let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        view.append(&back);
+        view.append(&page);
+        let keys = gtk::EventControllerKey::new();
+        let leaving = back.downgrade();
+        keys.connect_key_pressed(move |_, key, _, _| match leaving.upgrade() {
+            Some(back) if key == gtk::gdk::Key::Escape => {
+                back.emit_clicked();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        view.add_controller(keys);
         // Held by the page alone: their buttons hold what fills it.
         let shown: Rc<RefCell<Vec<glib::WeakRef<adw::PreferencesGroup>>>> = Rc::default();
         // A private note typed and not saved, for when the card is redrawn.
         let typed: Typed = Rc::default();
         let again: Rc<RefCell<Option<Then>>> = Rc::default();
         let fill: Rc<dyn Fn()> = {
-            let (w, page, dialog) = (Rc::downgrade(self), page.downgrade(), dialog.downgrade());
+            let (w, page, back) = (Rc::downgrade(self), page.downgrade(), back.downgrade());
             let (address, name) = (address.trim().to_string(), name.to_string());
             let again = Rc::downgrade(&again);
             Rc::new(move || {
-                let (Some(w), Some(page), Some(dialog), Some(again)) = (
-                    w.upgrade(),
-                    page.upgrade(),
-                    dialog.upgrade(),
-                    again.upgrade(),
-                ) else {
+                let (Some(w), Some(again)) = (w.upgrade(), again.upgrade()) else {
                     return;
                 };
                 let Some(again) = again.borrow().clone() else {
@@ -340,12 +366,17 @@ impl Window {
                 };
                 let (address, name) = (address.clone(), name.clone());
                 let (shown, typed) = (shown.clone(), typed.clone());
+                let (page, back) = (page.clone(), back.clone());
                 glib::spawn_future_local(async move {
-                    let groups = w.card_groups(&address, &name, &dialog, &typed, again).await;
-                    // What had the focus may be about to go. Kept in the
-                    // dialog, so that Escape still closes it.
-                    if let Some(view) = dialog.child() {
-                        view.grab_focus();
+                    let groups = w.card_groups(&address, &name, &typed, again).await;
+                    let (Some(page), Some(back)) = (page.upgrade(), back.upgrade()) else {
+                        return;
+                    };
+                    // What had the focus is about to go. Kept in the card, so
+                    // that Escape still leaves it.
+                    let focus = gtk::prelude::GtkWindowExt::focus(&w.window);
+                    if focus.is_some_and(|focus| focus.is_ancestor(&page)) {
+                        back.grab_focus();
                     }
                     for old in shown.take().iter().filter_map(glib::WeakRef::upgrade) {
                         page.remove(&old);
@@ -359,17 +390,18 @@ impl Window {
         };
         again.replace(Some(fill.clone()));
         fill();
-        dialog.connect_closed(move |_| {
+        view.connect_destroy(move |_| {
             again.take();
         });
-        dialog.present(Some(&self.front()));
+        self.panels.contact_place.set_child(Some(&view));
+        self.panels.contacts_views.set_visible_child_name("contact");
+        back.grab_focus();
     }
 
     async fn card_groups(
         self: &Rc<Self>,
         address: &str,
         name: &str,
-        dialog: &adw::Dialog,
         typed: &Typed,
         again: Rc<dyn Fn()>,
     ) -> Vec<adw::PreferencesGroup> {
@@ -407,7 +439,7 @@ impl Window {
         } else {
             name
         };
-        let mut groups = vec![self.card_head(address, &name, dialog)];
+        let mut groups = vec![self.card_head(address, &name)];
 
         for card in &cards {
             let group = adw::PreferencesGroup::builder()
@@ -485,17 +517,12 @@ impl Window {
         }
         if let Ok(threads) = threads {
             let threads = threads["threads"].as_array().cloned().unwrap_or_default();
-            groups.push(self.recent_threads(&threads, dialog));
+            groups.push(self.recent_threads(&threads));
         }
         groups
     }
 
-    fn card_head(
-        self: &Rc<Self>,
-        address: &str,
-        name: &str,
-        dialog: &adw::Dialog,
-    ) -> adw::PreferencesGroup {
+    fn card_head(self: &Rc<Self>, address: &str, name: &str) -> adw::PreferencesGroup {
         let avatar = crate::avatar::new(72, Some(name), true);
         self.picture(&avatar, address);
         let names = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -509,9 +536,11 @@ impl Window {
             below.set_selectable(true);
             names.append(&below);
         }
-        let buttons = gtk::Box::builder()
-            .spacing(12)
-            .halign(gtk::Align::Center)
+        // One under the other where they are too long for the panel.
+        let buttons = adw::WrapBox::builder()
+            .child_spacing(6)
+            .line_spacing(6)
+            .align(0.5)
             .margin_top(6)
             .build();
         let button = |icon: &str, text: &str, run: Run| {
@@ -522,14 +551,13 @@ impl Window {
                         .label(text)
                         .build(),
                 )
-                .css_classes(["pill"])
                 .build();
-            let (w, dialog) = (self.clone(), dialog.downgrade());
+            let w = Rc::downgrade(self);
             button.connect_clicked(move |_| {
-                if let Some(dialog) = dialog.upgrade() {
-                    dialog.close();
+                if let Some(w) = w.upgrade() {
+                    w.uncover();
+                    run(&w);
                 }
-                run(&w);
             });
             buttons.append(&button);
         };
@@ -706,11 +734,7 @@ impl Window {
         self.set_note(key, "").await
     }
 
-    fn recent_threads(
-        self: &Rc<Self>,
-        threads: &[Value],
-        dialog: &adw::Dialog,
-    ) -> adw::PreferencesGroup {
+    fn recent_threads(self: &Rc<Self>, threads: &[Value]) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
             .title(t("contacts.recentConversations"))
             .build();
@@ -733,11 +757,10 @@ impl Window {
                 row.set_subtitle(&super::long_date(date));
             }
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            let (w, thread, dialog) = (self.clone(), thread.clone(), dialog.downgrade());
+            let (w, thread) = (Rc::downgrade(self), thread.clone());
             row.connect_activated(move |_| {
-                if let Some(dialog) = dialog.upgrade() {
-                    dialog.close();
-                }
+                let Some(w) = w.upgrade() else { return };
+                w.uncover();
                 if w.on_calendar() {
                     w.leave_full_calendar();
                 }

@@ -62,10 +62,11 @@ pub fn parse_time(text: &str) -> Option<NaiveTime> {
 
 /// The editor for `fields`. `save` stores changed fields, `close` ends editing
 /// (after `finish` saved what changed), and `date_only` leaves out the time
-/// for lists that keep only days.
+/// for lists that keep only days. `mail` opens the mail it is about.
 pub fn editor(
     fields: Fields,
     date_only: bool,
+    mail: Option<gtk::Button>,
     save: Rc<dyn Fn(Fields)>,
     close: Rc<dyn Fn()>,
 ) -> Editor {
@@ -421,6 +422,9 @@ pub fn editor(
     });
     bar.append(&done);
     root.append(&bar);
+    if let Some(mail) = mail {
+        root.append(&mail);
+    }
 
     // Enter in the title, Esc anywhere, and Ctrl+Enter anywhere (through the
     // forms' shared handling, so Done is never made insensitive) finish, as

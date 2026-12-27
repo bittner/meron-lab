@@ -306,7 +306,7 @@ tabbar tabbox.single-tab tab:selected:hover {
 /* The kanban board: light, outlined columns on the bright view surface,
    threads as white cards inside them, as in Meron. */
 .board {
-  background-color: var(--view-bg-color);
+  background-color: var(--window-bg-color);
 }
 .board-title,
 .calendar-head {
@@ -346,7 +346,7 @@ tabbar tabbox.single-tab tab:selected:hover {
   padding: 8px;
 }
 .kanban-column {
-  background-color: var(--window-bg-color);
+  background-color: var(--view-bg-color);
   border: 1px solid var(--border-color);
   border-radius: 9px;
 }
@@ -360,7 +360,7 @@ tabbar tabbox.single-tab tab:selected:hover {
   border-bottom: none;
 }
 .kanban-column.minimized:hover {
-  background-color: color-mix(in srgb, currentColor 5%, var(--window-bg-color));
+  background-color: color-mix(in srgb, currentColor 5%, var(--view-bg-color));
 }
 .kanban-column.minimized:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent-color) 50%, transparent);
@@ -401,18 +401,26 @@ tabbar tabbox.single-tab tab:selected:hover {
 }
 .kanban-list {
   background: none;
-  padding: 6px;
 }
+/* Cards as wide as their column, with a faint line between them. */
 .kanban-list > row {
-  background-color: var(--card-bg-color);
-  box-shadow: 0 0 0 1px var(--card-shade-color), 0 1px 3px var(--card-shade-color);
-  border-radius: 9px;
+  border-radius: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 50%, transparent);
   padding: 10px 12px;
-  margin-bottom: 6px;
 }
 .kanban-list > row:selected {
-  background-color: color-mix(in srgb, var(--accent-bg-color) 16%, var(--card-bg-color));
+  background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
   color: inherit;
+}
+/* The bar in an account's color stands at the column's edge. */
+.kanban-list .account-bar {
+  transform: translateX(-12px);
+}
+.kanban-head .rail-mark.service {
+  min-width: 14px;
+  min-height: 14px;
+  background-color: var(--view-bg-color);
+  box-shadow: 0 0 0 2px var(--view-bg-color);
 }
 .menu-stepper {
   padding: 0 0 0 34px;
@@ -482,30 +490,21 @@ entry.with-options {
   outline: 2px solid var(--profile-color);
   outline-offset: 2px;
 }
-/* A column being dragged, and where it will land. */
+/* A column being dragged, where it will land. */
 .kanban-column.dragging {
-  opacity: 0.4;
+  opacity: 0.5;
 }
+.board-columns:drop(active),
 .kanban-column:drop(active) {
   box-shadow: none;
 }
+/* Over its cards, not behind them. */
 .kanban-column.drop-here {
-  box-shadow: inset 0 0 0 2px var(--accent-bg-color);
+  outline: 2px solid var(--accent-bg-color);
+  outline-offset: -2px;
 }
 .kanban-list > row.dragging {
   opacity: 0.4;
-}
-.kanban-column.drop-before {
-  box-shadow: inset 3px 0 0 var(--accent-bg-color);
-}
-.kanban-column.drop-after {
-  box-shadow: inset -3px 0 0 var(--accent-bg-color);
-}
-.kanban-column.drop-before:dir(rtl) {
-  box-shadow: inset -3px 0 0 var(--accent-bg-color);
-}
-.kanban-column.drop-after:dir(rtl) {
-  box-shadow: inset 3px 0 0 var(--accent-bg-color);
 }
 /* The button's room is around the name, which stays where it was. */
 .column-title {
@@ -619,6 +618,22 @@ button.agenda-row {
 }
 .task-notes-scroll scrollbar.vertical slider {
   min-height: 12px;
+}
+/* The mail a task is about. */
+.task-mail {
+  min-height: 0;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.8em;
+  font-weight: normal;
+}
+.contacts-list > row {
+  padding: 8px;
+  margin-bottom: 2px;
+}
+.contact-back {
+  margin: 6px 6px 0;
 }
 .task-due {
   border-radius: 8px;
@@ -846,8 +861,21 @@ button.event-chip.event-block.filled:hover {
   border-radius: 18px;
   min-width: 160px;
 }
+/* One letter over the other, whoever wrote them. */
 .stacked .bubble {
   border-radius: 12px;
+}
+.stacked .bubble-out {
+  background-color: var(--card-bg-color);
+  box-shadow: 0 0 0 1px var(--card-shade-color), 0 1px 3px var(--card-shade-color);
+}
+.stacked-head {
+  margin: 0 -14px 4px;
+  padding: 0 14px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 50%, transparent);
+}
+.reaches-edge {
+  margin-right: -14px;
 }
 .stacked-line {
   padding: 8px 14px;
@@ -898,8 +926,23 @@ button.event-chip.event-block.filled:hover {
   background-color: var(--window-bg-color);
   background-image: linear-gradient(var(--card-bg-color), var(--card-bg-color));
   box-shadow: 0 0 0 1px var(--card-shade-color), 0 2px 6px var(--card-shade-color);
-  border-radius: 22px;
-  padding: 4px;
+  border-radius: 16px;
+  padding: 8px;
+}
+.quick-reply:focus-within {
+  box-shadow: 0 0 0 1px var(--accent-color), 0 2px 6px var(--card-shade-color);
+}
+/* Its scrollbar is at the box's edge. */
+.reply-text {
+  margin-right: -8px;
+}
+.quick-reply button {
+  min-width: 32px;
+  min-height: 32px;
+}
+.quick-reply .attachment-chip button {
+  min-width: 24px;
+  min-height: 24px;
 }
 /* The one message a reply answers, over its text. */
 .reply-chosen {
@@ -1257,6 +1300,17 @@ button.event-chip.filled.starts:dir(rtl) {
 .bubble-draft:dir(rtl) {
   border-bottom-right-radius: 18px;
   border-bottom-left-radius: 6px;
+}
+.reaches-edge:dir(rtl) {
+  margin-right: 0;
+  margin-left: -14px;
+}
+.reply-text:dir(rtl) {
+  margin-right: 0;
+  margin-left: -8px;
+}
+.kanban-list .account-bar:dir(rtl) {
+  transform: translateX(12px);
 }
 .stacked .bubble:dir(rtl) {
   border-radius: 12px;

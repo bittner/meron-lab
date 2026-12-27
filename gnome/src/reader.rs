@@ -264,10 +264,7 @@ impl Window {
         let shows_formatted = Rc::new(Cell::new(false));
         // Meron's other layout: each message as wide as the conversation, the
         // read ones but the newest closed to a line.
-        let stack = self
-            .prefs
-            .stacks()
-            .then(|| Rc::new(Stack::new(&messages.borrow())));
+        let stack: Rc<RefCell<Option<Rc<Stack>>>> = Rc::default();
         let fill: ShowFormatted = {
             let stack = stack.clone();
             let (w, bubbles, messages) = (self.clone(), bubbles.clone(), messages.clone());
@@ -281,6 +278,12 @@ impl Window {
                 }
                 search.clear();
                 rows.borrow_mut().clear();
+                // Another layout may have been chosen since.
+                if w.prefs.stacks() != stack.borrow().is_some() {
+                    let new = || Rc::new(Stack::new(&messages.borrow()));
+                    stack.replace(w.prefs.stacks().then(new));
+                }
+                let stack = stack.borrow().clone();
                 if let Some(stack) = &stack {
                     stack.arrived(&messages.borrow());
                 }
@@ -417,9 +420,31 @@ impl Window {
         };
         self.watch_keys(&watch);
         self.watch_mail(&ids.account, &watch);
+        let relaid: Rc<dyn Fn()> = {
+            let (fill, shows_formatted) = (Rc::downgrade(&fill), shows_formatted.clone());
+            let (bodies, rows) = (Rc::downgrade(&bodies), Rc::downgrade(&rows));
+            Rc::new(move || {
+                let (Some(fill), Some(bodies), Some(rows)) =
+                    (fill.upgrade(), bodies.upgrade(), rows.upgrade())
+                else {
+                    return;
+                };
+                let place = bodies.place(&rows.borrow());
+                fill(shows_formatted.get());
+                if let Some((id, y)) = place
+                    && let Some((_, row)) = rows.borrow().iter().find(|(of, _)| *of == id)
+                    && let Some(row) = row.upgrade()
+                {
+                    // The one being read stays open, where it was.
+                    row.set_visible(true);
+                    bodies.keep_place(&row, y);
+                }
+            })
+        };
+        self.layout_watches.add(&relaid);
         let kept = changed.clone();
         bubbles.connect_destroy(move |_| {
-            let _ = (&watch, &kept);
+            let _ = (&watch, &relaid, &kept);
         });
         // Only offered when a message has formatting of its own.
         let formatting = messages
@@ -465,7 +490,7 @@ impl Window {
         // As in Meron, Local Folders have no box: they send nothing
         // themselves, so an answer is written in the full editor.
         let reply = (ids.account != "local")
-            .then(|| self.reply_box(&ids.account, subject, &other, &reply, &messages, sent))
+            .then(|| self.reply_box(&ids.account, subject, &reply, &messages, sent))
             .map(|(place, action)| {
                 conversation.insert_action_group("reply", Some(&action));
                 place
@@ -497,6 +522,7 @@ impl Window {
         veil.set_valign(gtk::Align::Start);
         veil.set_can_target(false);
         conversation.add_overlay(&veil);
+        actions.prepend(&self.close_button());
         actions.set_halign(gtk::Align::Start);
         more.set_halign(gtk::Align::End);
         // The details, in a panel at the side, as in Meron.
@@ -680,7 +706,6 @@ impl Window {
         self: &Rc<Self>,
         account: &str,
         subject: &str,
-        other: &str,
         reply: &Draft,
         messages: &Rc<RefCell<Vec<Value>>>,
         sent: Rc<dyn Fn(Value)>,
@@ -690,7 +715,7 @@ impl Window {
         let replying = {
             let (w, place) = (Rc::downgrade(self), place.downgrade());
             let (account, subject) = (account.to_string(), subject.to_string());
-            let (other, reply) = (other.to_string(), reply.clone());
+            let reply = reply.clone();
             Rc::new(ReplyBox {
                 take: RefCell::default(),
                 make: Box::new(move |this, chosen, begun| {
@@ -709,8 +734,7 @@ impl Window {
                             || !begun.is_blank()
                             || !matches!(w.prefs.footer(), "actions" | "none"),
                     );
-                    let card =
-                        w.quick_reply(&other, &draft, extras, begun, chosen, this, sent.clone());
+                    let card = w.quick_reply(&draft, extras, begun, chosen, this, sent.clone());
                     while let Some(old) = place.first_child() {
                         place.remove(&old);
                     }
@@ -774,7 +798,7 @@ impl Window {
         forward: &Draft,
         place: Place,
         formatting: Option<ShowFormatted>,
-        stack: Option<Rc<Stack>>,
+        stack: Rc<RefCell<Option<Rc<Stack>>>>,
         changed: &RefCell<Vec<Redraw>>,
     ) -> (gtk::Box, gtk::Box, gtk::Box) {
         let messages = conversation.borrow();
@@ -1081,16 +1105,22 @@ impl Window {
             toggle.connect_toggled(move |toggle| show(toggle.is_active()));
             more_box.append(&toggle);
         }
-        if let Some(stack) = stack {
+        {
             let all = item("view-list-symbolic", t("chat.expandAll"));
             let menu = more.downgrade();
             let opening = stack.clone();
             all.connect_clicked(move |_| {
                 close(&menu);
-                opening.show_all(opening.any_closed());
+                if let Some(stack) = &*opening.borrow() {
+                    stack.show_all(stack.any_closed());
+                }
             });
             more.popover().expect("popover set").connect_show(move |_| {
-                all.set_visible(stack.is_several());
+                let stack = stack.borrow().clone();
+                let Some(stack) = stack.filter(|stack| stack.is_several()) else {
+                    return all.set_visible(false);
+                };
+                all.set_visible(true);
                 if let Some(look) = all.child().and_downcast::<adw::ButtonContent>() {
                     look.set_label(if stack.any_closed() {
                         t("chat.expandAll")
@@ -1250,13 +1280,34 @@ impl Window {
         button
     }
 
+    /// The name and address mail from `account` goes out with, from its
+    /// address `from`, or its own when empty.
+    fn own_name(&self, account: &str, from: &str) -> (String, String) {
+        let accounts = self.accounts.borrow();
+        let Some(account) = accounts.iter().find(|a| str_of(a, "id") == account) else {
+            return (String::new(), from.to_string());
+        };
+        let own = str_of(account, "display_name");
+        let alias = account["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|alias| !from.is_empty() && str_of(alias, "email").eq_ignore_ascii_case(from));
+        match alias {
+            Some(alias) => {
+                let name = Some(str_of(alias, "name")).filter(|name| !name.is_empty());
+                (name.unwrap_or(own), from.to_string())
+            }
+            None => (own, str_of(account, "email")),
+        }
+    }
+
     /// Meron's quick reply: write below the conversation and send, with the
     /// full editor a click away. `chosen` is the message it answers, if not the
     /// conversation, and `begun` what is written already.
     #[allow(clippy::too_many_arguments)]
     fn quick_reply(
         self: &Rc<Self>,
-        other: &str,
         reply: &Draft,
         extras: Vec<String>,
         begun: Begun,
@@ -1266,25 +1317,18 @@ impl Window {
     ) -> gtk::Box {
         let text = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
-            .top_margin(9)
-            .bottom_margin(9)
-            .left_margin(4)
-            .right_margin(4)
+            .top_margin(4)
+            .bottom_margin(4)
+            .left_margin(6)
+            .right_margin(14)
             .accepts_tab(false)
             .build();
         // A text view has no placeholder of its own. This one sits where the
         // first line, and the cursor, are.
-        // It names whom the reply goes to: not always who began.
-        let other = crate::compose::split_addresses(&reply.to)
-            .first()
-            .map(|entry| crate::compose::address_name(entry))
-            .unwrap_or_else(|| other.to_string());
-        let hint = label(
-            &tf("chat.replyToName", &[("other", &other)]),
-            &["dim-label"],
-        );
-        hint.set_margin_start(4);
-        hint.set_margin_top(9);
+        // Whom it goes to is said below.
+        let hint = label(t("composer.placeholders.quickMessage"), &["dim-label"]);
+        hint.set_margin_start(6);
+        hint.set_margin_top(4);
         hint.set_valign(gtk::Align::Start);
         hint.set_can_target(false);
         let overlay = gtk::Overlay::builder().child(&text).build();
@@ -1292,10 +1336,11 @@ impl Window {
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(180)
+            .max_content_height(254)
             .hexpand(true)
             .child(&overlay)
             .build();
+        scroll.add_css_class("reply-text");
 
         // feature: compose.attachments
         let attachments = Attachments::new(begun.files);
@@ -1306,13 +1351,26 @@ impl Window {
         let (picking, w) = (attachments.clone(), self.clone());
         attach.connect_clicked(move |_| picking.pick(&w.window, &w.toasts));
         attachments.accept_images(&text, self.core.profile.draft_files(""), &self.toasts);
-        let full = round_button(
+        // In the menu beside it, with sending later.
+        let choice = |icon: &str, text: &str| {
+            gtk::Button::builder()
+                .child(
+                    &adw::ButtonContent::builder()
+                        .icon_name(icon)
+                        .label(text)
+                        .halign(gtk::Align::Start)
+                        .build(),
+                )
+                .css_classes(["flat"])
+                .build()
+        };
+        let full = choice(
             "view-fullscreen-symbolic",
             t("composer.actions.openFullEditor"),
         );
         full.set_widget_name(hotkeys::FULL_EDITOR);
         text.set_widget_name(hotkeys::QUICK_REPLY);
-        let send = gtk::Button::from_icon_name("document-send-symbolic");
+        let send = gtk::Button::from_icon_name("mail-send-symbolic");
         send.set_tooltip_text(Some(&send_with(if self.prefs.enter_sends() {
             "Enter"
         } else {
@@ -1321,15 +1379,24 @@ impl Window {
         send.add_css_class("circular");
         send.add_css_class("suggested-action");
         send.set_sensitive(false);
-        for button in [&attach, &full, &send] {
+        for button in [&attach, &send] {
             button.set_valign(gtk::Align::Center);
         }
         // Whom Reply all would add, copied in from the recipients' line.
         let added: Rc<RefCell<Vec<String>>> = Rc::default();
 
         // The files sit in the reply's card, above what is written.
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
         card.add_css_class("quick-reply");
+        // Around the text and between the buttons, a press is for the text.
+        let press = gtk::GestureClick::new();
+        let into = text.downgrade();
+        press.connect_pressed(move |_, _, _, _| {
+            if let Some(text) = into.upgrade() {
+                text.grab_focus();
+            }
+        });
+        card.add_controller(press);
 
         let buffer = text.buffer();
         // Something to send: words, or files alone. The card says so, for
@@ -1394,13 +1461,39 @@ impl Window {
             })
         };
 
-        // The reply as it goes out, signed below what is written.
+        // The reply as it goes out, signed below what is written, unless this
+        // one isn't to be.
         let signature = self.signature_of(&reply.account);
+        let signs = gtk::ToggleButton::builder()
+            .icon_name("document-edit-symbolic")
+            .active(!begun.unsigned)
+            .valign(gtk::Align::Center)
+            .visible(!signature.is_empty())
+            .css_classes(["flat", "circular"])
+            .build();
+        {
+            let (signature, on_sign) = (signature.clone(), can_send.clone());
+            let say = move |signs: &gtk::ToggleButton| {
+                signs.set_tooltip_text(Some(&if signs.is_active() {
+                    format!("{}\n\n{signature}", t("composer.signature.on"))
+                } else {
+                    t("composer.signature.off").to_string()
+                }));
+            };
+            say(&signs);
+            signs.connect_toggled(move |signs| {
+                say(signs);
+                on_sign();
+            });
+        }
         let written = {
             let (buffer, files) = (buffer.clone(), attachments.clone());
             let lock = lock.clone();
             let (reply, added) = (reply.clone(), added.clone());
+            let signs = signs.downgrade();
             move || {
+                let signed = signs.upgrade().is_none_or(|signs| signs.is_active());
+                let signature = if signed { signature.as_str() } else { "" };
                 let text = buffer
                     .text(&buffer.start_iter(), &buffer.end_iter(), false)
                     .to_string();
@@ -1411,7 +1504,7 @@ impl Window {
                         String::new()
                     } else {
                         crate::compose::with_quote(
-                            &crate::signature::sign_reply(&text, &signature),
+                            &crate::signature::sign_reply(&text, signature),
                             &reply.quote,
                         )
                     },
@@ -1469,6 +1562,7 @@ impl Window {
         let moved_plain = plain_again.clone();
         let (moving_slot, starting) = (slot.clone(), new_keeper.clone());
         let moving_lock = lock.clone();
+        let moving_signs = signs.downgrade();
         full.connect_clicked(move |_| {
             let body = moving
                 .text(&moving.start_iter(), &moving.end_iter(), false)
@@ -1480,6 +1574,7 @@ impl Window {
             // draft kept of them.
             let keeper = moving_slot.borrow().clone();
             w.come_forward();
+            let signs = moving_signs.upgrade();
             let opened = w.compose_from(
                 Draft {
                     body,
@@ -1490,6 +1585,8 @@ impl Window {
                 },
                 Opening {
                     keeper: Some(keeper),
+                    // Taken off here, it stays off there.
+                    signed: signs.as_ref().is_some_and(|signs| !signs.is_active()),
                     ..Opening::default()
                 },
             );
@@ -1498,6 +1595,9 @@ impl Window {
                 // is followed from when it is empty.
                 moving_slot.replace(Keeper::new(&w.core));
                 moving.set_text("");
+                if let Some(signs) = &signs {
+                    signs.set_active(true);
+                }
                 moving_files.clear();
                 // Whom it copied in went with it: the next reply starts plain.
                 if let Some(plain_again) = &moved_plain {
@@ -1524,12 +1624,14 @@ impl Window {
         // the reply goes out.
         let addressing = recipients.clone();
         let sending_lock = lock.clone();
+        let sending_signs = signs.downgrade();
         let (reply_secrecy, quoted) = (reply.secrecy.clone(), reply.quote.clone());
         let busy = Rc::new(Cell::new(false));
         // What is written moves to the box made in place of this one.
         let take: Take = {
             let (w, busy, slot) = (Rc::downgrade(self), busy.clone(), slot.clone());
             let (buffer, files, lock) = (buffer.clone(), attachments.clone(), lock.clone());
+            let signs = signs.downgrade();
             Box::new(move || {
                 let w = w.upgrade()?;
                 if busy.get() || files.wait_for_pending(&w.toasts) {
@@ -1549,6 +1651,7 @@ impl Window {
                     keeper.close();
                 }
                 begun.locked = !begun.is_blank() && lock.secrecy().on;
+                begun.unsigned = signs.upgrade().is_some_and(|signs| !signs.is_active());
                 w.forget(std::slice::from_ref(&looked_after));
                 Some(begun)
             })
@@ -1591,6 +1694,7 @@ impl Window {
             let mut draft = written().draft;
             let addressing = addressing.clone();
             let (lock, usual) = (sending_lock.clone(), reply_secrecy.clone());
+            let signs = sending_signs.clone();
             let quote = quoted.clone();
             let (w, sending, button, writing, to_full, attaching, files, busy, sent) = (
                 w.clone(),
@@ -1674,6 +1778,9 @@ impl Window {
                         };
                         sending.set_text("");
                         files.clear();
+                        if let Some(signs) = signs.upgrade() {
+                            signs.set_active(true);
+                        }
                         // The next reply starts as a plain one, as in Meron.
                         if let Some(plain_again) = &plain_again {
                             plain_again();
@@ -1704,9 +1811,12 @@ impl Window {
                             .strip_suffix(&quote)
                             .filter(|_| !quote.is_empty())
                             .map(|own| own.encode_utf16().count());
+                        let (from_name, from_addr) = w.own_name(&draft.account, &draft.from);
                         sent(json!({
                             "id": fold::stand_in(&draft.body, now),
                             "outgoing": true,
+                            "from_name": from_name,
+                            "from_addr": from_addr,
                             "to": draft.to,
                             "body": draft.body,
                             "body_quote_start": quote_start,
@@ -1735,12 +1845,50 @@ impl Window {
         };
         let (on_click, on_time) = (do_send.clone(), do_send);
         send.connect_clicked(move |_| on_click(None));
-        let later = crate::outbox::send_later_button(self, move |at| on_time(Some(at)));
-        later.add_css_class("circular");
-        later.set_valign(gtk::Align::Center);
-        later.set_direction(gtk::ArrowType::Up);
+        // As in Meron, one menu for sending later and the full editor. The
+        // times to send at take the place of its choices.
+        let popover = gtk::Popover::builder().has_arrow(false).build();
+        let times = crate::outbox::send_times(self, &popover, move |at| on_time(Some(at)));
+        let later = choice("alarm-symbolic", t("scheduled.sendLater"));
+        later.set_visible(crate::outbox::can_send_later(self));
         send.bind_property("sensitive", &later, "sensitive")
             .sync_create()
+            .build();
+        let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        choices.append(&later);
+        choices.append(&full);
+        let views = gtk::Stack::builder()
+            .vhomogeneous(false)
+            .hhomogeneous(false)
+            .build();
+        views.add_named(&choices, Some("choices"));
+        views.add_named(&times, Some("times"));
+        popover.set_child(Some(&views));
+        let shown = views.downgrade();
+        popover.connect_show(move |_| {
+            if let Some(views) = shown.upgrade() {
+                views.set_visible_child_name("choices");
+            }
+        });
+        let shown = views.downgrade();
+        later.connect_clicked(move |_| {
+            if let Some(views) = shown.upgrade() {
+                views.set_visible_child_name("times");
+            }
+        });
+        let closing = popover.downgrade();
+        full.connect_clicked(move |_| {
+            if let Some(popover) = closing.upgrade() {
+                popover.popdown();
+            }
+        });
+        let actions = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text(t("chat.moreActions"))
+            .valign(gtk::Align::Center)
+            .direction(gtk::ArrowType::Up)
+            .popover(&popover)
+            .css_classes(["flat", "circular"])
             .build();
         let w = Rc::downgrade(self);
         crate::forms::submit_on_enter(&card, &send, move || {
@@ -1752,16 +1900,16 @@ impl Window {
         // the send button.
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         bar.append(&attach);
-        bar.append(&later);
-        bar.append(&full);
+        bar.append(&actions);
+        let [sign, padlock] = lock.buttons();
+        bar.append(padlock);
+        bar.append(sign);
+        bar.append(&signs);
         let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         gap.set_hexpand(true);
         bar.append(&gap);
         if let Some(recipients) = &recipients {
             bar.append(recipients);
-        }
-        for button in lock.buttons() {
-            bar.append(button);
         }
         bar.append(&send);
         if let Some(message) = chosen {
@@ -1788,6 +1936,8 @@ struct Begun {
     keeper: Option<Rc<Keeper>>,
     /// It was to go out encrypted.
     locked: bool,
+    /// It was to go out without the signature.
+    unsigned: bool,
 }
 
 impl Begun {
@@ -2147,6 +2297,11 @@ impl Window {
         let date = message["date"].as_i64().unwrap_or(0);
         fold::adopt_sent_copy(&id, outgoing, &str_of(message, "body"), date);
         let (fold, body) = FoldBox::new(&id, bodies);
+        fold.reach_edge();
+        if self.prefs.stacks() {
+            // Closed to a line instead, as in Meron.
+            fold.show_whole();
+        }
         let mut remote = None;
         if formatted {
             let shown = if self.shows_remote(message) {
@@ -2351,6 +2506,13 @@ impl Window {
                     &[],
                 ));
             }
+            content.add_style_sheet(&webkit::UserStyleSheet::new(
+                WHOLE_PAGE_CSS,
+                webkit::UserContentInjectedFrames::TopFrame,
+                webkit::UserStyleLevel::User,
+                &[],
+                &[],
+            ));
             if self.prefs.fits_wide() {
                 run_in_page(&content, FIT_WIDE_SCRIPT);
             }
@@ -2920,6 +3082,16 @@ fn round_button(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
+/// How tall a mail's web view gets at most.
+const TALLEST: i32 = 20_000;
+
+/// The view is as tall as its page, so the page has no scrollbar of its own
+/// beside its text, as in Meron: what it measures short is only a margin.
+const WHOLE_PAGE_CSS: &str = "
+html:not(.meron-tall) { overflow-y: hidden !important; }
+html:not(.meron-tall) body { height: auto !important; max-height: none !important; }
+";
+
 /// Sizes a mail's web view to its page, which it doesn't grow with by itself.
 /// It measures what the page shows rather than how far it scrolls, which is
 /// never less than the view's own height: so the view shrinks again when the
@@ -2934,7 +3106,17 @@ fn fit_page_height(web: &webkit::WebView) {
         move |height| {
             let height = height.map(|value| value.to_int32()).unwrap_or(480);
             let height = (f64::from(height) * sized.zoom_level()).ceil() as i32;
-            sized.set_size_request(-1, height.clamp(40, 20_000));
+            sized.set_size_request(-1, height.clamp(40, TALLEST));
+            if height > TALLEST {
+                // The rest is reached by scrolling the page itself.
+                sized.evaluate_javascript(
+                    "document.documentElement.classList.add('meron-tall')",
+                    None,
+                    None,
+                    None::<&gio::Cancellable>,
+                    |_| {},
+                );
+            }
         },
     );
 }
@@ -3011,8 +3193,22 @@ const PAGE_HEIGHT_SCRIPT: &str = r#"(() => {
   const shown = document.createRange();
   shown.selectNodeContents(body);
   const style = getComputedStyle(body);
-  return Math.ceil(shown.getBoundingClientRect().bottom + window.scrollY
-    + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom));
+  const end = shown.getBoundingClientRect().bottom
+    + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom);
+  // A part may stick out below the one it is in, as a floated picture does,
+  // unless that one cuts it off.
+  const lowest = (parent) => {
+    let low = 0;
+    for (const part of parent.children) {
+      const look = getComputedStyle(part);
+      if (look.display === 'none' || look.position === 'fixed') continue;
+      const box = part.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0) low = Math.max(low, box.bottom);
+      if (look.overflowY === 'visible') low = Math.max(low, lowest(part));
+    }
+    return low;
+  };
+  return Math.ceil(Math.max(end, lowest(body)) + window.scrollY);
 })()"#;
 
 /// Folds the quoted tail the core marked in a mail's page behind a "•••"

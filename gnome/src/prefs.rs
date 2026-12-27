@@ -385,6 +385,7 @@ impl Window {
         SCALE.set(self.prefs.message_scale());
         FONT.set(families(&str_of(&self.prefs.0.borrow(), MESSAGE_FONT)));
         crate::fold::set_long(self.prefs.long());
+        self.follow_tabs();
         let (calendar, tasks) = (self.prefs.calendar(), self.prefs.tasks());
         self.calendar_button
             .set_visible(calendar && self.prefs.calendar_in_strip());
@@ -439,6 +440,8 @@ impl Window {
             WEEK_NUMBERS if self.on_calendar() => self.load_full_calendar(),
             crate::views::VIEWS => self.views_changed(),
             crate::hotkeys::OVERRIDES => self.follow_hotkeys(),
+            // Those open show it at once.
+            LAYOUT | LONG_WHOLE | LONG_SCROLLS => self.layout_watches.tell(),
             _ => {}
         }
         true
@@ -563,7 +566,6 @@ impl Window {
 
         let appearance = adw::PreferencesGroup::builder()
             .title(t("settings.pages.appearance"))
-            .description(t("gnome.settings.layoutHint"))
             .build();
         appearance.add(
             &self.pref_choice(
@@ -633,19 +635,25 @@ impl Window {
                 }
             },
         ));
-        appearance.add(&self.pref_switch(
+        page.add(&appearance);
+
+        // Read as a conversation opens; the ones above show at once.
+        let at_opening = adw::PreferencesGroup::builder()
+            .description(t("gnome.settings.layoutHint"))
+            .build();
+        at_opening.add(&self.pref_switch(
             t("settings.appearance.darkMessageBodies"),
             t("settings.appearance.darkMessageBodiesHint"),
             DARK_BODIES,
             prefs.dark_bodies(),
         ));
-        appearance.add(&self.pref_switch(
+        at_opening.add(&self.pref_switch(
             t("settings.appearance.autoFitMessages"),
             t("settings.appearance.autoFitMessagesHint"),
             FITS_WIDE,
             prefs.fits_wide(),
         ));
-        appearance.add(&self.pref_choice(
+        at_opening.add(&self.pref_choice(
             t("settings.appearance.conversationFooter"),
             t("settings.appearance.conversationFooterHint"),
             FOOTER,
@@ -657,7 +665,7 @@ impl Window {
             FOOTERS.iter().map(|value| json!(value)).collect(),
             &json!(prefs.footer()),
         ));
-        page.add(&appearance);
+        page.add(&at_opening);
 
         let toolbar_group = adw::PreferencesGroup::builder()
             .title(t("settings.appearance.conversationToolbar"))

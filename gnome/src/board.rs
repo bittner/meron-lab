@@ -22,6 +22,8 @@ pub struct Column {
     spec: ColumnSpec,
     widget: gtk::Box,
     avatar: adw::Avatar,
+    /// Which service the chats of a column of them are on.
+    service: gtk::Image,
     pub title: gtk::Label,
     /// The button its name is in, for the account's other folders.
     pub switch: Option<gtk::MenuButton>,
@@ -117,10 +119,50 @@ fn reading(
     ("messages.recent", params)
 }
 
-/// Whether what is dropped at `x` on a column goes before it.
-fn lands_before(column: &gtk::Box, x: f64) -> bool {
-    let left = x < column.width() as f64 / 2.0;
-    left == (column.direction() != gtk::TextDirection::Rtl)
+/// Whether a column `carried` wide, held at `x` over another `width` wide,
+/// has gone far enough to change places with it. `onward` when it comes from
+/// before that one. Of unlike widths, the pointer may still be over the other
+/// one then, but not where it would send them back.
+fn passes(onward: bool, x: f64, width: f64, carried: f64) -> bool {
+    if onward {
+        x >= (width - carried).min(width / 2.0)
+    } else {
+        x <= carried.max(width / 2.0)
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::passes;
+
+    #[test]
+    fn a_carried_column_changes_places_once() {
+        // As wide as the other, wide over narrow, and narrow over wide.
+        for (width, carried) in [(360.0, 360.0), (48.0, 360.0), (360.0, 48.0)] {
+            let mut x = 0.0;
+            while x < width {
+                // Where the pointer is over the other one after it moved, if
+                // it still is, doesn't send them back.
+                let after = x + carried + 8.0;
+                if passes(true, x, width, carried) && after < width {
+                    assert!(
+                        !passes(false, after, width, carried),
+                        "{width} {carried} {x}"
+                    );
+                }
+                let after = x - carried - 8.0;
+                if passes(false, x, width, carried) && after >= 0.0 {
+                    assert!(
+                        !passes(true, after, width, carried),
+                        "{width} {carried} {x}"
+                    );
+                }
+                x += 1.0;
+            }
+            assert!(passes(true, width - 1.0, width, carried));
+            assert!(passes(false, 0.0, width, carried));
+        }
+    }
 }
 
 /// What a column says when it lists nothing.
@@ -139,6 +181,8 @@ fn nothing_here(says: &str) -> gtk::Label {
 const COLUMN_WIDTH: i32 = 360;
 const COLUMN_WIDTH_RANGE: (i32, i32) = (240, 700);
 const COLUMN_WIDTH_STEP: i32 = 20;
+/// The room around the columns (see `.board-columns` in style.rs).
+const COLUMNS_MARGIN: f64 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Filter {
@@ -148,8 +192,10 @@ pub enum Filter {
 }
 
 pub struct Board {
+    /// The board's title row, over all that is under it.
+    pub root: gtk::Box,
     /// The columns, and the conversation open beside them.
-    pub split: gtk::Paned,
+    split: gtk::Paned,
     /// Whether the divider has had its first place; after that it stays
     /// where the user drags it.
     placed: Cell<bool>,
@@ -184,6 +230,8 @@ pub struct Board {
     /// The card being dragged and the column it is from, and whether the
     /// columns wait for it to land before they are drawn again.
     carried: RefCell<Option<(Rc<Column>, Card)>>,
+    /// The column being dragged, and the board's columns as they were before.
+    moving: RefCell<Option<(gtk::Box, Vec<gtk::Box>)>>,
     redraw: Cell<bool>,
     lock_scroll: Cell<bool>,
     lock_action: gio::SimpleAction,
@@ -301,6 +349,37 @@ impl Board {
         self.reader_slot.set_visible(show);
     }
 
+    /// Scroll the board as far as it takes to show all of `column`.
+    fn show_column(&self, column: &gtk::Box) {
+        let scroll = self
+            .columns_box
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>();
+        let Some((scroll, at)) = scroll.zip(column.compute_bounds(&self.columns_box)) else {
+            return;
+        };
+        // With the board's own margin beside it.
+        let (start, end) = (f64::from(at.x()), f64::from(at.x() + at.width()));
+        scroll
+            .hadjustment()
+            .clamp_page(start - COLUMNS_MARGIN, end + COLUMNS_MARGIN);
+    }
+
+    /// The columns as they stand, those of web pages among them.
+    fn columns_drawn(&self) -> Vec<gtk::Box> {
+        let mut columns = Vec::new();
+        let mut child = self.columns_box.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if widget.has_css_class("kanban-column")
+                && let Ok(column) = widget.downcast::<gtk::Box>()
+            {
+                columns.push(column);
+            }
+        }
+        columns
+    }
+
     /// The core watches none of the folders any more.
     pub fn forget_watches(&self) {
         self.watched.take();
@@ -405,15 +484,16 @@ impl Board {
             .vexpand(true)
             .child(&columns_box)
             .build();
+        // The view would take a menu's place for the menu button's, and go to
+        // the board's start: see `follow_focus`.
+        if let Some(view) = columns_scroll.child().and_downcast::<gtk::Viewport>() {
+            view.set_scroll_to_focus(false);
+        }
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.add_css_class("board");
-        content.append(&title_row);
         let behind = gtk::Overlay::new();
         behind.set_vexpand(true);
         behind.add_overlay(&columns_scroll);
         behind.set_measure_overlay(&columns_scroll, true);
-        content.append(&behind);
 
         // The conversation opens beside the board, so the columns stay in
         // view while reading. The divider between them can be dragged to
@@ -424,15 +504,22 @@ impl Board {
             .build();
         let split = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .start_child(&content)
+            .start_child(&behind)
             .end_child(&reader_slot)
             // The columns scroll sideways, so they give way when room is
             // short; the conversation keeps its minimum width.
             .shrink_start_child(true)
             .shrink_end_child(false)
             .build();
+        // The conversation opens under the title row, as in Meron: the
+        // filters stay where they are as it comes and goes.
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.add_css_class("board");
+        root.append(&title_row);
+        root.append(&split);
 
         Board {
+            root,
             split,
             placed: Cell::new(false),
             reader_slot,
@@ -455,6 +542,7 @@ impl Board {
             stale: Cell::new(false),
             counts: Cell::new(0),
             carried: RefCell::default(),
+            moving: RefCell::default(),
             redraw: Cell::new(false),
             lock_scroll: Cell::new(false),
             lock_action: gio::SimpleAction::new_stateful("lock-scroll", None, &false.to_variant()),
@@ -548,6 +636,8 @@ impl Window {
             }
         });
         self.scroll_while_dragging();
+        self.move_columns_live();
+        self.follow_focus();
         self.read_web_columns();
         self.tell_web_notifiers();
         let w = self.clone();
@@ -1168,6 +1258,8 @@ impl Window {
     }
 
     fn new_column(self: &Rc<Self>, spec: ColumnSpec) -> Rc<Column> {
+        let service = super::frame::service_mark(14);
+        service.set_visible(false);
         let avatar = match self.account(&spec.account) {
             Some(account) => self.account_avatar(&account, 28),
             None if spec.of_chats() => {
@@ -1199,7 +1291,13 @@ impl Window {
         menu.set_valign(gtk::Align::Center);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.add_css_class("kanban-head");
-        head.append(&avatar);
+        let tile = gtk::Overlay::builder()
+            .child(&avatar)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        tile.add_overlay(&service);
+        head.append(&tile);
         head.append(&name);
         head.append(&count);
         head.append(&minimize);
@@ -1225,6 +1323,7 @@ impl Window {
             spec,
             widget,
             avatar,
+            service,
             title: title.clone(),
             switch,
             list,
@@ -1514,85 +1613,193 @@ impl Window {
     }
 
     /// Columns are reordered by dragging them by their header, as in Meron.
-    /// The column dims while it is carried, and a line on the left or right
-    /// of another column shows where it will land.
+    /// The column dims while it is carried, and goes along as it does (see
+    /// `move_columns_live`).
     pub(super) fn make_draggable(self: &Rc<Self>, column: &gtk::Box, head: &gtk::Box) {
-        // A column is known by its widget's address while it is carried.
-        let id = |column: &gtk::Box| column.as_ptr() as usize as u64;
         let source = gtk::DragSource::new();
         source.set_actions(gtk::gdk::DragAction::MOVE);
-        let carried = column.downgrade();
-        source.connect_prepare(move |_, _, _| {
-            Some(gtk::gdk::ContentProvider::for_value(
-                &id(&carried.upgrade()?).to_value(),
-            ))
+        // Of this app alone: which column it is, the board knows.
+        source.connect_prepare(|_, _, _| {
+            Some(gtk::gdk::ContentProvider::for_value(&0u64.to_value()))
         });
-        let carried = column.downgrade();
+        let (w, carried) = (Rc::downgrade(self), column.downgrade());
         source.connect_drag_begin(move |source, _| {
-            let Some(carried) = carried.upgrade() else {
+            let (Some(w), Some(carried)) = (w.upgrade(), carried.upgrade()) else {
                 return;
             };
             let picture = gtk::WidgetPaintable::new(Some(&carried)).current_image();
             source.set_icon(Some(&picture), 24, 24);
             carried.add_css_class("dragging");
+            let before = w.board.columns_drawn();
+            w.board.moving.replace(Some((carried, before)));
         });
-        let carried = column.downgrade();
+        let (w, carried) = (Rc::downgrade(self), column.downgrade());
         source.connect_drag_end(move |_, _, _| {
             if let Some(carried) = carried.upgrade() {
                 carried.remove_css_class("dragging");
+            }
+            // Let go of elsewhere, or given up: back where it was.
+            if let Some(w) = w.upgrade()
+                && w.board.moving.take().is_some()
+            {
+                w.place_web_columns();
             }
         });
         // By its name too, which is a button.
         source.set_propagation_phase(gtk::PropagationPhase::Capture);
         head.add_controller(source);
 
-        let target = gtk::DropTarget::new(u64::static_type(), gtk::gdk::DragAction::MOVE);
-        let landing = column.downgrade();
-        let mark = move |x: f64| {
-            let Some(landing) = landing.upgrade() else {
-                return gtk::gdk::DragAction::empty();
-            };
-            let before = lands_before(&landing, x);
-            landing.remove_css_class(if before { "drop-after" } else { "drop-before" });
-            landing.add_css_class(if before { "drop-before" } else { "drop-after" });
-            gtk::gdk::DragAction::MOVE
-        };
-        let marked = mark.clone();
-        target.connect_enter(move |_, x, _| marked(x));
-        target.connect_motion(move |_, x, _| mark(x));
-        let landing = column.downgrade();
-        let unmark = move || {
-            if let Some(landing) = landing.upgrade() {
-                landing.remove_css_class("drop-before");
-                landing.remove_css_class("drop-after");
+        // One partly out of view comes into it by a click there, as in Meron.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (w, clicked) = (Rc::downgrade(self), column.downgrade());
+        click.connect_released(move |_, _, _, _| {
+            if let (Some(w), Some(column)) = (w.upgrade(), clicked.upgrade()) {
+                w.bring_into_view(&column);
             }
-        };
-        let unmarked = unmark.clone();
-        target.connect_leave(move |_| unmarked());
-        let (w, landing) = (Rc::downgrade(self), column.downgrade());
-        target.connect_drop(move |_, value, x, _| {
-            unmark();
-            let (Some(w), Some(landing)) = (w.upgrade(), landing.upgrade()) else {
-                return false;
+        });
+        head.add_controller(click);
+    }
+
+    /// The column the focus goes to comes into view, also as one of its menus
+    /// opens, its name's among them.
+    fn follow_focus(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        self.window.connect_focus_widget_notify(move |window| {
+            let Some(w) = w.upgrade().filter(|w| w.on_board()) else {
+                return;
             };
-            let Ok(carried) = value.get::<u64>() else {
-                return false;
-            };
-            let mut child = w.board.columns_box.first_child();
-            while let Some(widget) = child {
-                child = widget.next_sibling();
-                if let Some(moved) = widget
-                    .downcast_ref::<gtk::Box>()
-                    .filter(|c| id(c) == carried)
-                {
-                    return w.move_column(moved, &landing, !lands_before(&landing, x));
+            let mut at = gtk::prelude::GtkWindowExt::focus(window);
+            while let Some(widget) = at {
+                if widget.has_css_class("kanban-column") {
+                    if let Ok(column) = widget.downcast::<gtk::Box>() {
+                        w.bring_into_view(&column);
+                    }
+                    return;
                 }
+                at = widget.parent();
             }
-            false
+        });
+    }
+
+    /// Scroll the board to `column`, as wide as it is once laid out: a
+    /// minimized one opens as it is clicked.
+    fn bring_into_view(self: &Rc<Self>, column: &gtk::Box) {
+        let (w, shown) = (Rc::downgrade(self), column.downgrade());
+        crate::fold::after_layout(column, move || {
+            if let (Some(w), Some(shown)) = (w.upgrade(), shown.upgrade()) {
+                w.board.show_column(&shown);
+            }
+        });
+    }
+
+    /// While a column is dragged over the board, the others make room for it
+    /// where it would land, as in Meron. It stays there once let go.
+    fn move_columns_live(self: &Rc<Self>) {
+        let target = gtk::DropTarget::new(u64::static_type(), gtk::gdk::DragAction::MOVE);
+        let w = Rc::downgrade(self);
+        // The frame it last moved in: until the next one, the columns are
+        // still where they were.
+        let moved_in = Cell::new(-1);
+        let follow = Rc::new(move |x: f64| {
+            let action = gtk::gdk::DragAction::MOVE;
+            let Some(w) = w.upgrade() else { return action };
+            let Some((carried, _)) = w.board.moving.borrow().clone() else {
+                return action;
+            };
+            let columns = &w.board.columns_box;
+            let frame = columns
+                .frame_clock()
+                .map_or(0, |clock| clock.frame_counter());
+            let drawn = w.board.columns_drawn();
+            let over = drawn.iter().position(|column| {
+                column
+                    .compute_bounds(columns)
+                    .is_some_and(|at| f64::from(at.x()) <= x && x < f64::from(at.x() + at.width()))
+            });
+            let from = drawn.iter().position(|column| *column == carried);
+            let (Some(over), Some(from)) = (over, from) else {
+                return action;
+            };
+            if over == from || moved_in.get() == frame {
+                return action;
+            }
+            let landing = &drawn[over];
+            let Some(at) = landing.compute_bounds(columns) else {
+                return action;
+            };
+            let width = f64::from(at.width());
+            // From the side a line begins on.
+            let within = match columns.direction() {
+                gtk::TextDirection::Rtl => f64::from(at.x()) + width - x,
+                _ => x - f64::from(at.x()),
+            };
+            if passes(from < over, within, width, f64::from(carried.width())) {
+                moved_in.set(frame);
+                let before = if from < over {
+                    Some(landing.clone())
+                } else {
+                    over.checked_sub(1).map(|at| drawn[at].clone())
+                };
+                columns.reorder_child_after(&carried, before.as_ref());
+            }
+            action
+        });
+        // Where the pointer was last, and how far the board was scrolled then:
+        // held at an edge, it stays while the columns go by under it.
+        let scrolled = self
+            .board
+            .columns_box
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .map(|scroll| scroll.hadjustment());
+        let last = Rc::new(Cell::new((0.0, 0.0)));
+        let follow = {
+            let (last, scrolled) = (last.clone(), scrolled.clone());
+            Rc::new(move |x: f64| {
+                last.set((
+                    x,
+                    scrolled.as_ref().map_or(0.0, |scrolled| scrolled.value()),
+                ));
+                follow(x)
+            })
+        };
+        if let Some(scrolled) = &scrolled {
+            let follow = Rc::downgrade(&follow);
+            scrolled.connect_value_changed(move |scrolled| {
+                let (x, from) = last.get();
+                if let Some(follow) = follow.upgrade() {
+                    follow(x + scrolled.value() - from);
+                }
+            });
+        }
+        let (entered, dropped) = (follow.clone(), follow.clone());
+        target.connect_enter(move |_, x, _| entered(x));
+        target.connect_motion(move |_, x, _| follow(x));
+        let w = Rc::downgrade(self);
+        target.connect_drop(move |_, _, x, _| {
+            dropped(x);
+            let Some(w) = w.upgrade() else { return false };
+            let Some((carried, before)) = w.board.moving.take() else {
+                return false;
+            };
+            let now = w.board.columns_drawn();
+            let Some(at) = now.iter().position(|column| *column == carried) else {
+                return false;
+            };
+            // Beside the same one it is beside now: columns of accounts not
+            // here, which aren't drawn, keep their places.
+            now == before
+                || match at.checked_sub(1) {
+                    Some(earlier) => w.move_column(&carried, &now[earlier], true),
+                    None => now
+                        .get(1)
+                        .is_some_and(|next| w.move_column(&carried, next, false)),
+                }
         });
         // Before a web page takes what is dragged over it for its own.
         target.set_propagation_phase(gtk::PropagationPhase::Capture);
-        column.add_controller(target);
+        self.board.columns_box.add_controller(target);
     }
 
     /// Put a column before or after another, as the board and the web columns
@@ -1694,6 +1901,11 @@ impl Window {
         let account = self.source_account(&spec.account).unwrap_or_default();
         column.avatar.set_text(Some(&str_of(&account, "name")));
         self.show_chat_picture(&column.avatar, &str_of(&account, "avatar"));
+        let service = str_of(&account, "service");
+        column.service.set_visible(!service.is_empty());
+        column
+            .service
+            .set_icon_name(Some(super::accounts::service_icon(&service)));
         column.title.set_label(&self.column_title(spec));
         column
             .title

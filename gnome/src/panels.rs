@@ -5,7 +5,7 @@
 use super::calendars::dot;
 use super::contacts::Book;
 use super::i18n::{date, t};
-use super::{Window, label, scrolled, str_of};
+use super::{Target, Window, label, scrolled, str_of};
 use crate::here::SIDE_PANEL;
 use crate::task_editor::{self, Fields};
 use crate::task_notice::{self, Notice};
@@ -31,6 +31,9 @@ pub struct Panels {
     restored: Cell<bool>,
     pub contacts_search: gtk::SearchEntry,
     pub contacts_list: gtk::ListBox,
+    /// The list, or in its place the contact picked there.
+    pub contacts_views: gtk::Stack,
+    pub contact_place: adw::Bin,
     pub contacts: RefCell<Vec<Value>>,
     /// The address books to list, and the one listed; empty for everyone.
     pub contacts_books: gtk::DropDown,
@@ -131,6 +134,7 @@ impl Panels {
         contacts_search.add_css_class("panel-search");
         let contacts_list = gtk::ListBox::new();
         contacts_list.add_css_class("navigation-sidebar");
+        contacts_list.add_css_class("contacts-list");
         let contacts_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         contacts_box.append(&contacts_search);
         let contacts_books = gtk::DropDown::builder()
@@ -141,6 +145,10 @@ impl Panels {
             .build();
         contacts_box.append(&contacts_books);
         contacts_box.append(&scrolled(&contacts_list));
+        let contact_place = adw::Bin::new();
+        let contacts_views = gtk::Stack::new();
+        contacts_views.add_named(&contacts_box, Some("list"));
+        contacts_views.add_named(&contact_place, Some("contact"));
         let new_contact = icon_button("list-add-symbolic", t("contacts.newContact"));
         new_contact.set_visible(contacts_kept);
         new_contact.set_action_name(Some("win.new-contact"));
@@ -150,7 +158,7 @@ impl Panels {
             "system-users-symbolic",
             &label(t("contacts.title"), &["heading"]),
             &[new_contact.upcast(), manage.upcast()],
-            &contacts_box,
+            &contacts_views,
         );
 
         // The calendar: a small month to pick a day, and the week from that
@@ -394,6 +402,8 @@ impl Panels {
             restored: Cell::new(false),
             contacts_search,
             contacts_list,
+            contacts_views,
+            contact_place,
             contacts: RefCell::default(),
             contacts_books,
             contacts_books_quiet: Cell::new(false),
@@ -653,7 +663,10 @@ impl Window {
         self.panels.stack.set_visible_child_name(name);
         self.side.set_show_sidebar(true);
         match name {
-            "contacts" => self.clone().load_contacts(),
+            "contacts" => {
+                self.leave_contact();
+                self.clone().load_contacts();
+            }
             "calendar" => {
                 self.follow_today();
                 self.clone().load_calendar_panel();
@@ -705,6 +718,8 @@ impl Window {
 
     /// Shows the contact at `address`.
     pub fn show_contact(self: &Rc<Self>, address: &str) {
+        self.come_forward();
+        self.set_panel("contacts");
         self.contact_card(address, "");
     }
 
@@ -717,6 +732,14 @@ impl Window {
             &self.search
         };
         search.set_text(address);
+    }
+
+    /// Something opened from the side panel shows beside it: where it lies
+    /// over the rest instead, it goes.
+    pub fn uncover(self: &Rc<Self>) {
+        if self.side.is_collapsed() {
+            self.set_panel("");
+        }
     }
 
     pub fn panel(&self) -> String {
@@ -1003,7 +1026,7 @@ impl Window {
 
     /// A closed task's title, then, as in Meron, its details and when it is
     /// due, if it has them.
-    fn task_summary(&self, task: &Value, done: bool) -> gtk::Box {
+    fn task_summary(self: &Rc<Self>, task: &Value, done: bool) -> gtk::Box {
         let title = label(&str_of(task, "title"), &[]);
         title.set_wrap(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::None);
@@ -1043,7 +1066,57 @@ impl Window {
             }
             text.append(&label(&text_due, &["caption", class]));
         }
+        if let Some(open) = self.task_mail(task) {
+            text.append(&open);
+        }
         text
+    }
+
+    /// Opens the mail a task was made from, as in Meron. None for a task that
+    /// wasn't.
+    fn task_mail(self: &Rc<Self>, task: &Value) -> Option<gtk::Button> {
+        let thread = str_of(task, "thread_id");
+        if thread.is_empty() {
+            return None;
+        }
+        let open = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("mail-unread-symbolic")
+                    .label(t("tasks.openMessage"))
+                    .build(),
+            )
+            .halign(gtk::Align::Start)
+            .css_classes(["task-mail"])
+            .build();
+        let w = Rc::downgrade(self);
+        open.connect_clicked(move |_| {
+            let Some(w) = w.upgrade() else { return };
+            let thread = thread.clone();
+            glib::spawn_future_local(async move {
+                let params = json!({ "thread_id": thread, "limit": 1 });
+                let read = match w.core.call("mail.threadRead", params).await {
+                    Ok(read) => read,
+                    Err(err) => return w.task_error(&err),
+                };
+                // Gone, or moved since.
+                let messages = read["messages"].as_array();
+                let Some(newest) = messages.and_then(|messages| messages.last()) else {
+                    return w.notify(Notice {
+                        text: t("tasks.mailNotFound").to_string(),
+                        undo: None,
+                    });
+                };
+                w.uncover();
+                if w.on_calendar() {
+                    w.leave_full_calendar();
+                }
+                let title = str_of(newest, "subject");
+                let thread = json!({ "thread_id": thread, "subject": title, "from_name": title });
+                w.open_thread(thread, Target::NewTab);
+            });
+        });
+        Some(open)
     }
 
     /// Opens a task in its editor, closing any other one first, which saves
@@ -1106,6 +1179,7 @@ impl Window {
         task_editor::editor(
             fields,
             self.panels.date_only.get(),
+            self.task_mail(task),
             Rc::new(save),
             Rc::new(close),
         )

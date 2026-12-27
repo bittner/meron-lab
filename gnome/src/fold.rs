@@ -22,6 +22,8 @@ pub const FOLD_HEIGHT: i32 = 360;
 /// less room than the button takes.
 const MIN_FOLDED_LINES: i32 = 3;
 const FADE_HEIGHT: f32 = 48.0;
+/// The room at a bubble's sides (see `.bubble` in style.rs).
+const BUBBLE_PADDING: i32 = 14;
 /// One arrow-key step through a conversation, as in Meron.
 const LINE_STEP: f64 = 40.0;
 /// Share of the visible height a page moves, leaving a few lines of overlap
@@ -446,6 +448,12 @@ mod imp {
         /// Takes the whole width it is offered, as a feed post does, rather
         /// than being as wide as its text, as a bubble is.
         pub fills_width: Cell<bool>,
+        /// Shown in full, however long.
+        pub whole: Cell<bool>,
+        /// How far it reaches past its text, over the padding of the bubble
+        /// around it: its scrollbar is at the bubble's edge, as in Meron.
+        pub gutter: Cell<i32>,
+        pub bar: OnceCell<gtk::Scrollbar>,
         /// How far a folded body has scrolled inside itself, in a
         /// conversation that fits its view.
         pub offset: Cell<f64>,
@@ -482,6 +490,30 @@ mod imp {
                 }
             });
             self.obj().add_controller(scroll);
+            let bar = gtk::Scrollbar::new(gtk::Orientation::Vertical, None::<&gtk::Adjustment>);
+            // Thin over the text until it is pointed at, as others are.
+            bar.add_css_class("overlay-indicator");
+            let pointing = gtk::EventControllerMotion::new();
+            pointing.connect_enter(|pointing, _, _| {
+                if let Some(bar) = pointing.widget() {
+                    bar.add_css_class("hovering");
+                }
+            });
+            pointing.connect_leave(|pointing| {
+                if let Some(bar) = pointing.widget() {
+                    bar.remove_css_class("hovering");
+                }
+            });
+            bar.add_controller(pointing);
+            let this = self.obj().downgrade();
+            bar.adjustment().connect_value_changed(move |adjustment| {
+                if let Some(this) = this.upgrade() {
+                    this.scroll_to(adjustment.value());
+                }
+            });
+            bar.set_parent(&*self.obj());
+            bar.set_child_visible(false);
+            let _ = self.bar.set(bar);
             // Unmeasured, a body starts folded, so a long one never shows
             // whole for a moment before it folds.
             self.folded.set(true);
@@ -490,6 +522,9 @@ mod imp {
         fn dispose(&self) {
             if let Some(child) = self.child.take() {
                 child.unparent();
+            }
+            if let Some(bar) = self.bar.get() {
+                bar.unparent();
             }
         }
     }
@@ -508,13 +543,20 @@ mod imp {
             // Its height is for the width it will get, at most its natural
             // one: a bubble is as wide as its text, so asked for the whole
             // row's width, the text would wrap less there than it will.
+            let gutter = self.gutter.get();
             let for_size = match orientation {
                 gtk::Orientation::Horizontal => -1,
-                _ if for_size < 0 || self.fills_width.get() => for_size,
-                _ => for_size.min(child.measure(gtk::Orientation::Horizontal, -1).1),
+                _ if for_size < 0 => for_size,
+                _ if self.fills_width.get() => (for_size - gutter).max(0),
+                _ => (for_size - gutter)
+                    .max(0)
+                    .min(child.measure(gtk::Orientation::Horizontal, -1).1),
             };
             let (min, natural) = asked_size(&child, orientation, for_size);
-            if orientation == gtk::Orientation::Vertical && self.folded.get() {
+            if orientation == gtk::Orientation::Horizontal {
+                return (min + gutter, natural + gutter, -1, -1);
+            }
+            if self.folded.get() {
                 (min.min(FOLD_HEIGHT), natural.min(FOLD_HEIGHT), -1, -1)
             } else {
                 (min, natural, -1, -1)
@@ -527,6 +569,9 @@ mod imp {
             let Some(child) = self.child.borrow().clone() else {
                 return;
             };
+            let (whole, gutter) = (width, self.gutter.get());
+            let width = (whole - gutter).max(0);
+            let mirrored = self.obj().direction() == gtk::TextDirection::Rtl;
             let (_, natural) = asked_size(&child, gtk::Orientation::Vertical, width);
             let offset = if self.folded.get() {
                 scrolled_offset(self.offset.get(), 0.0, natural, height)
@@ -534,8 +579,27 @@ mod imp {
                 0.0
             };
             self.offset.set(offset);
-            let shift = gsk::Transform::new().translate(&graphene::Point::new(0.0, -offset as f32));
+            let left = if mirrored { gutter } else { 0 };
+            let shift =
+                gsk::Transform::new().translate(&graphene::Point::new(left as f32, -offset as f32));
             child.allocate(width, natural.max(height), baseline, Some(shift));
+            if let Some(bar) = self.bar.get() {
+                let page = f64::from(height);
+                bar.adjustment().configure(
+                    offset,
+                    0.0,
+                    f64::from(natural),
+                    40.0,
+                    page * 0.85,
+                    page,
+                );
+                let (_, wide, _, _) = bar.measure(gtk::Orientation::Horizontal, -1);
+                let (least, _, _, _) = bar.measure(gtk::Orientation::Vertical, wide);
+                let left = if mirrored { 0 } else { whole - wide };
+                let shift =
+                    gsk::Transform::new().translate(&graphene::Point::new(left as f32, 0.0));
+                bar.allocate(wide, height.max(least), -1, Some(shift));
+            }
             if self.content_height.replace(natural) != natural {
                 // Not from within a layout pass: folding changes the layout.
                 let this = self.obj().downgrade();
@@ -558,6 +622,9 @@ mod imp {
                 || self.content_height.get() as f32 <= height + self.offset.get() as f32
             {
                 this.snapshot_child(&child, snapshot);
+                if let Some(bar) = self.bar.get() {
+                    this.snapshot_child(bar, snapshot);
+                }
                 return;
             }
             // Faded out towards the cut, whatever the bubble's color.
@@ -574,6 +641,9 @@ mod imp {
             snapshot.pop();
             this.snapshot_child(&child, snapshot);
             snapshot.pop();
+            if let Some(bar) = self.bar.get() {
+                this.snapshot_child(bar, snapshot);
+            }
         }
     }
 }
@@ -662,6 +732,39 @@ impl FoldBox {
     pub fn fill_width(&self) {
         self.imp().fills_width.set(true);
         self.queue_resize();
+    }
+
+    /// Reaches over the padding of the bubble it is in, as `.reaches-edge` in
+    /// style.rs has it do.
+    pub fn reach_edge(&self) {
+        self.add_css_class("reaches-edge");
+        self.imp().gutter.set(BUBBLE_PADDING);
+        self.queue_resize();
+    }
+
+    /// Never folds, nor scrolls inside.
+    pub fn show_whole(&self) {
+        self.imp().whole.set(true);
+        self.refresh();
+    }
+
+    /// Its scrollbar was moved.
+    fn scroll_to(&self, offset: f64) {
+        let was = self.imp().offset.get();
+        if (offset - was).abs() > 0.5 {
+            self.scroll_inside(offset - was);
+        }
+    }
+
+    /// Shows its scrollbar while there is something to scroll in it.
+    fn follow_bar(&self) {
+        if let Some(bar) = self.imp().bar.get() {
+            let scrolls = self.scrolls_inside();
+            if bar.is_child_visible() != scrolls {
+                bar.set_child_visible(scrolls);
+                self.queue_draw();
+            }
+        }
     }
 
     /// Puts the body's content in, with the way to close its quote, if it
@@ -781,7 +884,7 @@ impl FoldBox {
     }
 
     fn hidden_lines(&self) -> i32 {
-        if LONG.get() == Long::Whole {
+        if LONG.get() == Long::Whole || self.imp().whole.get() {
             return 0;
         }
         let metrics = self.pango_context().metrics(None, None);
@@ -804,6 +907,9 @@ impl FoldBox {
             more.set_visible(folded && hidden > 0 && LONG.get() == Long::Folds);
             more.set_label(&tf("chat.moreLines", &[("count", &hidden)]));
             less.set_visible(hidden > 0 && self.fold().is_open());
+        }
+        if let Some(bodies) = self.bodies() {
+            bodies.update_after_layout();
         }
     }
 }
@@ -1373,6 +1479,7 @@ impl Bodies {
             .iter()
             .filter_map(|body| body.upgrade())
             .collect();
+        bodies.iter().for_each(FoldBox::follow_bar);
         let under = bodies.into_iter().find(|body| {
             let Some(less) = body.showing_less() else {
                 return false;

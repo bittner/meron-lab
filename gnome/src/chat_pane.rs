@@ -176,6 +176,7 @@ impl Pane {
         let menu = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         head.add_css_class("chat-head");
+        head.append(&w.close_button());
         head.append(&avatar);
         head.append(&names);
         let find = gtk::Button::builder()

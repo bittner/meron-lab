@@ -3,9 +3,10 @@
 //! newest and those not read yet. A closed one is opened with a click, an
 //! open one closed with a click on its head.
 
-use super::i18n::t;
+use super::i18n::{t, tf};
 use super::reader::{is_draft, sender_name, split_at_utf16};
 use super::{label, long_date, str_of};
+use crate::compose::{address_name, split_addresses};
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
@@ -66,13 +67,9 @@ impl Stack {
         if let Some(card) = row.last_child().and_downcast::<gtk::Box>() {
             card.set_hexpand(true);
             if let Some(head) = card.first_child().and_downcast::<gtk::Box>() {
+                name_in(&head, row, message);
                 self.close_from(&head, row, message);
             }
-        }
-        // Its picture is at its top, where its name is.
-        if let Some(avatar) = row.first_child().and_downcast::<adw::Avatar>() {
-            avatar.set_valign(gtk::Align::Start);
-            avatar.set_margin_top(6);
         }
 
         let line = summary(message);
@@ -151,6 +148,48 @@ impl Stack {
             row.set_visible(open || at == newest);
         }
     }
+}
+
+/// Say in an open message's head who wrote it and to whom, beside their
+/// picture, whoever wrote it: a letter, rather than one side of a chat.
+fn name_in(head: &gtk::Box, row: &gtk::Box, message: &Value) {
+    head.add_css_class("stacked-head");
+    // What a bubble says of it.
+    let said = head.first_child().and_downcast::<gtk::Label>();
+    if let Some(said) = said.filter(|said| !said.hexpands() && !said.has_css_class("accent")) {
+        head.remove(&said);
+    }
+    let name = sender_name(message);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    line.append(&label(&name, &["heading"]));
+    let address = str_of(message, "from_addr");
+    if !address.is_empty() && address != name {
+        line.append(&label(&address, &["caption", "dim-label"]));
+    }
+    let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    names.set_valign(gtk::Align::Center);
+    names.append(&line);
+    let to: Vec<String> = ["to", "cc"]
+        .iter()
+        .flat_map(|key| split_addresses(&str_of(message, key)))
+        .map(|entry| address_name(&entry))
+        .collect();
+    if !to.is_empty() {
+        names.append(&label(
+            &tf("chat.toRecipients", &[("recipients", &to.join(", "))]),
+            &["caption", "dim-label"],
+        ));
+    }
+    head.prepend(&names);
+    let avatar = match row.first_child().and_downcast::<adw::Avatar>() {
+        Some(avatar) => {
+            row.remove(&avatar);
+            avatar
+        }
+        None => crate::avatar::new(32, Some(&name), true),
+    };
+    avatar.set_valign(gtk::Align::Center);
+    head.prepend(&avatar);
 }
 
 /// Open the message `widget` is in, when it is closed to a line.

@@ -772,6 +772,7 @@ impl Window {
         body.buffer().place_cursor(&body.buffer().start_iter());
 
         let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        view.append(&self.tab_head(t("composer.actions.newMessage")));
         let formatted = adw::Banner::builder()
             .title(t("gnome.compose.textOnly"))
             .revealed(opening.formatted)

@@ -199,22 +199,41 @@ pub async fn ask_time(
         .or_else(|| when.get().and_then(unix_of).filter(|_| done))
 }
 
+/// Whether a message can be left to go later: a server that does nothing on
+/// its own can't send it.
+pub fn can_send_later(w: &Window) -> bool {
+    w.core.offers("scheduled.create")
+}
+
 /// The menu beside Send: `then` hears the moment picked.
 pub fn send_later_button(w: &Rc<Window>, then: impl Fn(i64) + 'static) -> gtk::MenuButton {
-    let then = Rc::new(then);
-    let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let popover = gtk::Popover::builder().child(&choices).build();
-    let button = gtk::MenuButton::builder()
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&send_times(w, &popover, then)));
+    gtk::MenuButton::builder()
         .icon_name("alarm-symbolic")
         .tooltip_text(t("scheduled.sendLater"))
         .popover(&popover)
         .css_classes(["flat"])
-        // A server that does nothing on its own can't send later.
-        .visible(w.core.offers("scheduled.create"))
-        .build();
+        .visible(can_send_later(w))
+        .build()
+}
+
+/// The times to send at, for `popover`, which holds them: `then` hears the
+/// moment picked.
+pub fn send_times(
+    w: &Rc<Window>,
+    popover: &gtk::Popover,
+    then: impl Fn(i64) + 'static,
+) -> gtk::Box {
+    let then = Rc::new(then);
+    let times = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let choices = times.downgrade();
     let w = Rc::downgrade(w);
     // The times are tomorrow's as of now, not as of when writing began.
     popover.connect_show(move |popover| {
+        let Some(choices) = choices.upgrade() else {
+            return;
+        };
         while let Some(old) = choices.first_child() {
             choices.remove(&old);
         }
@@ -263,7 +282,7 @@ pub fn send_later_button(w: &Rc<Window>, then: impl Fn(i64) + 'static) -> gtk::M
             });
         });
     });
-    button
+    times
 }
 
 impl Window {

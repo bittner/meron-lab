@@ -68,6 +68,11 @@ impl Window {
             .find(|val| !val.trim().is_empty())
             .unwrap_or_default();
         let avatar = crate::avatar::new(size, Some(&label), true);
+        // Local Folders are on this computer's disk, as in Meron.
+        if account["id"] == "local" {
+            avatar.set_show_initials(false);
+            avatar.set_icon_name(Some("drive-harddisk-symbolic"));
+        }
         let picture = self.kept_picture(&str_of(account, "avatar_url"));
         avatar.set_custom_image(picture.as_ref());
         avatar

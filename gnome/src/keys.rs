@@ -134,6 +134,22 @@ type Watch = Rc<dyn Fn()>;
 #[derive(Default)]
 pub struct Watches(RefCell<Vec<Weak<dyn Fn()>>>);
 
+impl Watches {
+    /// Tell `watch`, for as long as its owner keeps it.
+    pub fn add(&self, watch: &Watch) {
+        let mut watches = self.0.borrow_mut();
+        watches.retain(|old| old.strong_count() > 0);
+        watches.push(Rc::downgrade(watch));
+    }
+
+    pub fn tell(&self) {
+        let watches: Vec<Watch> = self.0.borrow().iter().filter_map(Weak::upgrade).collect();
+        for watch in watches {
+            watch();
+        }
+    }
+}
+
 /// An account's encryption settings, drawn again as its keys change.
 struct OwnKey {
     w: Weak<Window>,
@@ -145,24 +161,13 @@ struct OwnKey {
 impl Window {
     /// Tell `watch` when keys change, for as long as its owner keeps it.
     pub fn watch_keys(&self, watch: &Watch) {
-        let mut watches = self.key_watches.0.borrow_mut();
-        watches.retain(|old| old.strong_count() > 0);
-        watches.push(Rc::downgrade(watch));
+        self.key_watches.add(watch);
     }
 
     /// A key was added, verified or removed: what shows or uses them looks
     /// again.
     pub fn keys_changed(&self) {
-        let watches: Vec<Watch> = self
-            .key_watches
-            .0
-            .borrow()
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect();
-        for watch in watches {
-            watch();
-        }
+        self.key_watches.tell();
     }
 
     // feature: pgp.enable
