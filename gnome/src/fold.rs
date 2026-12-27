@@ -13,6 +13,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::thread::LocalKey;
+use std::time::{Duration, Instant};
 
 /// How tall a folded body is, as in Meron.
 pub const FOLD_HEIGHT: i32 = 360;
@@ -800,15 +801,59 @@ fn key_scroll(
     }
 }
 
+/// Where a conversation is opened: at the top of the first message not read
+/// yet, else of the newest, as in Meron. None when there are no messages.
+pub fn opens_at(messages: &[serde_json::Value]) -> Option<String> {
+    messages
+        .iter()
+        .find(|message| message["unread"] == true)
+        .or(messages.last())
+        .map(|message| crate::str_of(message, "id"))
+}
+
+/// The scroll position that has a message, `top` down the content, below the
+/// `covered` part of a view `page` high, or as near as `upper` allows.
+fn start_value(top: f64, covered: f64, upper: f64, page: f64) -> f64 {
+    (top - covered).min(upper - page).max(0.0)
+}
+
+/// The message a conversation opened at.
+struct Start {
+    id: String,
+    /// As drawn now.
+    row: glib::WeakRef<gtk::Box>,
+    /// The first one shows with the conversation's header above it.
+    first: bool,
+    /// When it was opened: its bodies take a while to get their height.
+    since: Instant,
+}
+
+/// For how long after opening the conversation's end says nothing about what
+/// was read, as in Meron: a long body may still be short.
+const SETTLES: Duration = Duration::from_millis(1800);
+
+/// Room left above the message a conversation opens at, under the controls
+/// floating there: as much as the first one has.
+const START_GAP: f64 = 14.0;
+
 /// The message bodies of one conversation and the view they scroll in. It
-/// stays at the latest message, as a chat does, until the reader scrolls or
-/// opens a long message, which then grows from where it sits; while an open
+/// opens at the top of a message and stays there as bodies load, or follows
+/// its end once that was scrolled to, until the reader scrolls or opens a
+/// long message, which then grows from where it sits; while an open
 /// message runs past the bottom of the view, its "Show less" floats there,
 /// so it is always at hand.
 pub struct Bodies {
     /// Whether the view follows its end (a conversation) or not (a feed).
     stays_at_end: bool,
     pinned: Cell<bool>,
+    /// Where the conversation opened: kept at the top of the view until the
+    /// reader moves it.
+    start: RefCell<Option<Start>>,
+    /// The view's `upper` and page size when last looked at. A move with
+    /// other ones comes from the layout, not from the reader.
+    laid_out: Cell<(f64, f64)>,
+    /// The view is being moved to `start`.
+    placing: Cell<bool>,
     bodies: RefCell<Vec<glib::WeakRef<FoldBox>>>,
     scroll: glib::WeakRef<gtk::ScrolledWindow>,
     overlay: glib::WeakRef<gtk::Overlay>,
@@ -855,6 +900,9 @@ impl Bodies {
         let this = Rc::new(Self {
             stays_at_end,
             pinned: Cell::new(stays_at_end),
+            start: RefCell::default(),
+            laid_out: Cell::default(),
+            placing: Cell::new(false),
             bodies: RefCell::default(),
             scroll: scroll.downgrade(),
             overlay: overlay.downgrade(),
@@ -918,9 +966,18 @@ impl Bodies {
         let weak = Rc::downgrade(&this);
         adjustment.connect_value_changed(move |adjustment| {
             let Some(this) = weak.upgrade() else { return };
-            let end = adjustment.upper() - adjustment.page_size();
-            this.pinned
-                .set(this.stays_at_end && adjustment.value() >= end - 2.0);
+            let laid_out = (adjustment.upper(), adjustment.page_size());
+            if this.start.borrow().is_some()
+                && !this.placing.get()
+                && this.laid_out.get() == laid_out
+            {
+                this.start.replace(None);
+            }
+            if this.start.borrow().is_none() {
+                let end = adjustment.upper() - adjustment.page_size();
+                this.pinned
+                    .set(this.stays_at_end && adjustment.value() >= end - 2.0);
+            }
             // Scrolling moves nothing in the content: no layout to wait for.
             this.update();
         });
@@ -1057,9 +1114,100 @@ impl Bodies {
         }
     }
 
+    /// Opens the conversation at the top of message `id`, one of `rows`.
+    pub fn start_at(self: &Rc<Self>, id: String, rows: &[(String, glib::WeakRef<gtk::Box>)]) {
+        self.pinned.set(false);
+        self.start.replace(Some(Start {
+            id,
+            row: glib::WeakRef::new(),
+            first: false,
+            since: Instant::now(),
+        }));
+        self.drawn(rows);
+    }
+
+    /// The messages were drawn anew, as `rows`: the one the conversation
+    /// opened at is still kept in place, unless it is gone.
+    pub fn drawn(self: &Rc<Self>, rows: &[(String, glib::WeakRef<gtk::Box>)]) {
+        let start = self.start.take();
+        if let Some(Start { id, since, .. }) = start {
+            match rows.iter().position(|(of, _)| *of == id) {
+                Some(at) => {
+                    self.start.replace(Some(Start {
+                        id,
+                        row: rows[at].1.clone(),
+                        first: at == 0,
+                        since,
+                    }));
+                }
+                None => self.pinned.set(self.stays_at_end && self.at_end()),
+            }
+        }
+        self.update_after_layout();
+    }
+
+    /// Whether what arrives now is to be followed: the view shows the
+    /// conversation's end, and has settled since it was opened.
+    pub fn follows_end(&self) -> bool {
+        let settled = match &*self.start.borrow() {
+            Some(start) => start.since.elapsed() >= SETTLES,
+            None => true,
+        };
+        settled && self.at_end()
+    }
+
+    /// Whether the view shows the conversation's end. Not before it is laid
+    /// out: it has no size yet.
+    fn at_end(&self) -> bool {
+        self.scroll.upgrade().is_some_and(|scroll| {
+            let adjustment = scroll.vadjustment();
+            adjustment.page_size() > 0.0
+                && adjustment.value() >= adjustment.upper() - adjustment.page_size() - 2.0
+        })
+    }
+
+    /// Moves the view to the message the conversation opened at, if it is
+    /// still kept there.
+    fn place_start(&self, scroll: &gtk::ScrolledWindow) {
+        let (row, first) = match &*self.start.borrow() {
+            Some(start) => (start.row.upgrade(), start.first),
+            None => return,
+        };
+        let adjustment = scroll.vadjustment();
+        self.laid_out
+            .set((adjustment.upper(), adjustment.page_size()));
+        // Closed to a line, it is where its line is.
+        let shown = row.and_then(|row| match row.is_visible() {
+            true => Some(row.upcast::<gtk::Widget>()),
+            false => row.parent(),
+        });
+        let top = shown.and_then(|shown| {
+            let content = scroll
+                .child()
+                .and_downcast::<gtk::Viewport>()
+                .and_then(|viewport| viewport.child())?;
+            shown.compute_bounds(&content)
+        });
+        if let Some(bounds) = top {
+            let top = if first { 0.0 } else { f64::from(bounds.y()) };
+            self.placing.set(true);
+            adjustment.set_value(start_value(
+                top,
+                f64::from(self.top_cover.get()) + START_GAP,
+                adjustment.upper(),
+                adjustment.page_size(),
+            ));
+            self.placing.set(false);
+        }
+    }
+
     /// The first of `rows` on screen, and how far down the view it is, unless
-    /// the view keeps to its end: for `keep_place`, once drawn anew.
+    /// the view keeps to its end or to where it opened: for `keep_place`,
+    /// once drawn anew.
     pub fn place(&self, rows: &[(String, glib::WeakRef<gtk::Box>)]) -> Option<(String, f32)> {
+        if self.start.borrow().is_some() {
+            return None;
+        }
         let scroll = self.scroll.upgrade().filter(|_| !self.pinned.get())?;
         let covered = self.top_cover.get() as f32;
         rows.iter().find_map(|(id, row)| {
@@ -1089,6 +1237,7 @@ impl Bodies {
     /// Goes to the conversation's end and stays there, as what was just sent
     /// is added to it.
     pub fn go_to_end(self: &Rc<Self>) {
+        self.start.replace(None);
         self.pinned.set(self.stays_at_end);
         self.update_after_layout();
     }
@@ -1105,8 +1254,10 @@ impl Bodies {
         })
     }
 
-    /// Keeps the conversation where it is, rather than at its end.
-    fn hold(&self) {
+    /// Keeps the conversation where it is, rather than at its end or where it
+    /// opened.
+    pub fn hold(&self) {
+        self.start.replace(None);
         self.pinned.set(false);
     }
 
@@ -1140,6 +1291,9 @@ impl Bodies {
         after_layout(&scroll, move || {
             if let Some(this) = weak.upgrade() {
                 this.updating.set(false);
+                if let Some(scroll) = this.scroll.upgrade() {
+                    this.place_start(&scroll);
+                }
                 if this.pinned.get()
                     && let Some(scroll) = this.scroll.upgrade()
                 {
@@ -1249,6 +1403,28 @@ mod tests {
             1_000_000,
         );
         assert!(Fold::new("server-6").is_open());
+    }
+
+    #[test]
+    fn opens_at_the_first_unread_message_or_the_newest() {
+        let message = |id: &str, unread: bool| serde_json::json!({ "id": id, "unread": unread });
+        let read = [message("a", false), message("b", false)];
+        assert_eq!(opens_at(&read).as_deref(), Some("b"));
+        let unread = [message("a", false), message("b", true), message("c", true)];
+        assert_eq!(opens_at(&unread).as_deref(), Some("b"));
+        assert_eq!(opens_at(&[]), None);
+    }
+
+    #[test]
+    fn starts_at_a_messages_top_within_the_content() {
+        // A long last message shows from its top, clear of the toolbar.
+        assert_eq!(start_value(500.0, 72.0, 3000.0, 600.0), 428.0);
+        // A short one sits at the end.
+        assert_eq!(start_value(900.0, 72.0, 1000.0, 600.0), 400.0);
+        // The first, whose top is the content's, or one that fits, at the
+        // start.
+        assert_eq!(start_value(0.0, 72.0, 3000.0, 600.0), 0.0);
+        assert_eq!(start_value(300.0, 72.0, 600.0, 600.0), 0.0);
     }
 
     #[test]

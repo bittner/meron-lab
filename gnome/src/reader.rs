@@ -310,18 +310,31 @@ impl Window {
                     });
                     let row = w.bubble(message, formatted, &bodies, &search, edit);
                     match &stack {
-                        Some(stack) => bubbles.append(&stack.place(message, &row)),
+                        Some(stack) => {
+                            bubbles.append(&stack.place(message, &row));
+                            // Opened or closed, it does so where it is.
+                            let bodies = Rc::downgrade(&bodies);
+                            row.connect_visible_notify(move |_| {
+                                if let Some(bodies) = bodies.upgrade() {
+                                    bodies.hold();
+                                }
+                            });
+                        }
                         None => bubbles.append(&row),
                     }
                     rows.borrow_mut()
                         .push((str_of(message, "id"), row.downgrade()));
                 }
+                bodies.drawn(&rows.borrow());
                 // Searched again, in what is drawn now.
                 search.run();
             })
         };
         let formatted_first = self.shows_formatting(&ids.account);
         fill(formatted_first);
+        if let Some(id) = fold::opens_at(&messages.borrow()) {
+            bodies.start_at(id, &rows.borrow());
+        }
         // Run as messages were added or changed: what else shows them.
         let changed: Rc<RefCell<Vec<Redraw>>> = Rc::default();
         // Read again as the core finds more of it, or more arrives; and as
@@ -373,6 +386,8 @@ impl Window {
                     let read = read["messages"].as_array().cloned().unwrap_or_default();
                     let (merged, differs) = crate::refresh::merge(&messages.borrow(), read, more);
                     let arrived = crate::refresh::arrived(&messages.borrow(), &merged);
+                    let newest = |all: &[Value]| all.last().map(|one| str_of(one, "id"));
+                    let follows = newest(&messages.borrow()) != newest(&merged);
                     messages.replace(merged);
                     arrivals.read_once_seen(arrived);
                     if !differs {
@@ -381,6 +396,10 @@ impl Window {
                     let (Some(bodies), Some(rows)) = (bodies.upgrade(), rows.upgrade()) else {
                         return;
                     };
+                    // Seen to its end, the conversation goes on to what came.
+                    if follows && bodies.follows_end() {
+                        bodies.go_to_end();
+                    }
                     let place = bodies.place(&rows.borrow());
                     fill(shows_formatted.get());
                     if let Some((id, y)) = place
