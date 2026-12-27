@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-const DAY: i64 = 86_400;
+pub const DAY: i64 = 86_400;
 
 /// Before a timed event, in minutes; before an all-day one, in days.
 pub const ALERT_MINUTES: [i64; 9] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880];
@@ -83,7 +83,7 @@ fn utc_midnight(day: NaiveDate) -> i64 {
 
 /// The moment a day and time stand for; an hour on where a change of the
 /// clocks skips them.
-fn moment(at: NaiveDateTime) -> i64 {
+pub fn moment(at: NaiveDateTime) -> i64 {
     unix_of(at)
         .or_else(|| unix_of(at + Duration::hours(1)))
         .unwrap_or_else(|| at.and_utc().timestamp())
@@ -590,7 +590,7 @@ impl Form {
 /// Whether a change is to one date of a repeating event alone (true) or to
 /// all of them. None when backed out of. An event with no dates of its own is
 /// changed as a whole, unasked.
-async fn only_this_date(
+pub async fn only_this_date(
     parent: &impl IsA<gtk::Widget>,
     item: &Value,
     action: &str,

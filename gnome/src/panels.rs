@@ -93,6 +93,11 @@ pub struct Panels {
     /// The boxes to tick there by calendar, and the calendars they are for.
     pub calendar_checks: RefCell<Vec<(String, gtk::CheckButton)>>,
     pub calendars_listed: RefCell<Option<Vec<Value>>>,
+    /// The event being dragged, whether the calendar changed meanwhile, and
+    /// whether one dropped is being saved.
+    pub carried: RefCell<Option<super::reschedule::Carried>>,
+    pub redraw: Cell<bool>,
+    pub saving_move: Cell<bool>,
     /// The calendars' colours, as style classes.
     pub colors: gtk::CssProvider,
 }
@@ -378,6 +383,9 @@ impl Panels {
             full_calendars,
             calendar_checks: RefCell::default(),
             calendars_listed: RefCell::default(),
+            carried: RefCell::default(),
+            redraw: Cell::new(false),
+            saving_move: Cell::new(false),
             colors,
         }
     }

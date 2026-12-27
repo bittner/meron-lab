@@ -402,6 +402,14 @@ button.agenda-row {
   border-right: 1px solid var(--border-color);
   border-bottom: 1px solid var(--border-color);
 }
+/* The day under the pointer is marked, not its whole week. */
+.month-grid > grid:drop(active) {
+  box-shadow: none;
+}
+.month-cell.drop-here {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 12%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent-bg-color);
+}
 .month-other {
   background-color: color-mix(in srgb, currentColor 3%, transparent);
 }
@@ -455,6 +463,9 @@ button.event-chip.filled:hover {
 }
 button.event-chip.filled.starts {
   box-shadow: inset 3px 0 0 0 var(--calendar-color, var(--accent-bg-color));
+}
+button.event-chip.dragging {
+  opacity: 0.4;
 }
 button.event-chip.task-chip {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 40%, transparent);

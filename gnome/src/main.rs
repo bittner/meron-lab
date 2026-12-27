@@ -81,6 +81,7 @@ mod refresh;
 mod reminders;
 mod remote;
 mod repeat;
+mod reschedule;
 mod rich;
 mod rules;
 mod seals;

@@ -197,6 +197,11 @@ impl Window {
             if w.full_month() != month {
                 return;
             }
+            // A drag ends where what is dragged goes away: drawn after it.
+            if w.panels.carried.borrow().is_some() {
+                w.panels.redraw.set(true);
+                return;
+            }
             w.list_calendars();
             w.panels.mark_days(&w.panels.full_mini, month, &items);
             let weeks = &w.panels.weeks;
@@ -220,6 +225,7 @@ impl Window {
         let (bars, more) = week_bars(items, start);
         let today = Local::now().date_naive();
         let picked = date_of(&self.panels.full_mini.date());
+        let mut cells = Vec::new();
         for column in 0..7 {
             let day = start + Duration::days(column as i64);
             // The day lies under its number and events, so that a click
@@ -237,6 +243,7 @@ impl Window {
             });
             cell.add_controller(click);
             row.attach(&cell, column as i32, 0, 1, REST_ROW + 1);
+            cells.push(cell.clone());
 
             let number = gtk::Label::builder()
                 .label(day.day().to_string())
@@ -282,13 +289,16 @@ impl Window {
                 row.attach(&button, column as i32, MORE_ROW, 1, 1);
             }
         }
+        let mut drawn = Vec::new();
         for bar in &bars {
             let before = on_day(bar.item, start + Duration::days(bar.first as i64 - 1));
             let after = on_day(bar.item, start + Duration::days(bar.last as i64 + 1));
             let chip = self.event_chip(bar, before, after);
             let days = (bar.last - bar.first + 1) as i32;
             row.attach(&chip, bar.first as i32, bar.lane as i32 + 1, days, 1);
+            drawn.push((chip, bar.item.clone()));
         }
+        self.carry_events(&row, start, drawn, cells);
         row
     }
 
