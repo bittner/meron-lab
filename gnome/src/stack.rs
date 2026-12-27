@@ -155,9 +155,15 @@ impl Stack {
 fn name_in(head: &gtk::Box, row: &gtk::Box, message: &Value) {
     head.add_css_class("stacked-head");
     // What a bubble says of it.
-    let said = head.first_child().and_downcast::<gtk::Label>();
-    if let Some(said) = said.filter(|said| !said.hexpands() && !said.has_css_class("accent")) {
-        head.remove(&said);
+    let mut child = head.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Ok(said) = widget.downcast::<gtk::Label>()
+            && !said.hexpands()
+            && !said.has_css_class("accent")
+        {
+            head.remove(&said);
+        }
     }
     let name = sender_name(message);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);

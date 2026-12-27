@@ -11,6 +11,7 @@
 mod account_look;
 mod account_settings;
 mod accounts;
+mod addressed;
 mod app_settings;
 mod arrival;
 mod ask;
@@ -99,6 +100,7 @@ mod server_profiles;
 mod server_settings;
 mod settings;
 mod shortcuts;
+mod side;
 mod sideways;
 mod sign_in;
 mod signature;

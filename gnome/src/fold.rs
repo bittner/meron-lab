@@ -418,12 +418,16 @@ fn label_cursor(label: &gtk::Label) -> Option<i32> {
     Some(start)
 }
 
+/// Wider than any conversation gets.
+const AS_WIDE_AS_IT_MAY: i32 = 4096;
+
 /// How large `child` must and would like to be. A web view would like to be
-/// as tall as it already is, so it could only ever grow: it is as tall as its
-/// page was measured to be, which is what it is told to be at least.
+/// as large as its page already is, so it could only ever grow: it is as tall
+/// as its page was measured to be, which is what it is told to be at least,
+/// and how wide is for `wanted` to say.
 fn asked_size(child: &gtk::Widget, orientation: gtk::Orientation, for_size: i32) -> (i32, i32) {
     let (min, natural, _, _) = child.measure(orientation, for_size);
-    if orientation == gtk::Orientation::Vertical && child.is::<webkit::WebView>() {
+    if child.is::<webkit::WebView>() {
         (min, min)
     } else {
         (min, natural)
@@ -448,6 +452,9 @@ mod imp {
         /// Takes the whole width it is offered, as a feed post does, rather
         /// than being as wide as its text, as a bubble is.
         pub fills_width: Cell<bool>,
+        /// How wide a web page in it would like to be, which it can't say
+        /// itself. 0 for what says so.
+        pub wanted: Cell<i32>,
         /// Shown in full, however long.
         pub whole: Cell<bool>,
         /// How far it reaches past its text, over the padding of the bubble
@@ -548,12 +555,15 @@ mod imp {
                 gtk::Orientation::Horizontal => -1,
                 _ if for_size < 0 => for_size,
                 _ if self.fills_width.get() => (for_size - gutter).max(0),
-                _ => (for_size - gutter)
-                    .max(0)
-                    .min(child.measure(gtk::Orientation::Horizontal, -1).1),
+                _ => (for_size - gutter).max(0).min(
+                    asked_size(&child, gtk::Orientation::Horizontal, -1)
+                        .1
+                        .max(self.wanted.get()),
+                ),
             };
             let (min, natural) = asked_size(&child, orientation, for_size);
             if orientation == gtk::Orientation::Horizontal {
+                let natural = natural.max(self.wanted.get());
                 return (min + gutter, natural + gutter, -1, -1);
             }
             if self.folded.get() {
@@ -740,6 +750,14 @@ impl FoldBox {
         self.add_css_class("reaches-edge");
         self.imp().gutter.set(BUBBLE_PADDING);
         self.queue_resize();
+    }
+
+    /// A web page in it would like to be `width` wide, or as wide as it may.
+    pub fn set_wanted(&self, width: Option<i32>) {
+        let width = width.unwrap_or(AS_WIDE_AS_IT_MAY);
+        if self.imp().wanted.replace(width) != width {
+            self.queue_resize();
+        }
     }
 
     /// Never folds, nor scrolls inside.

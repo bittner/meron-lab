@@ -869,6 +869,30 @@ button.event-chip.event-block.filled:hover {
   background-color: var(--card-bg-color);
   box-shadow: 0 0 0 1px var(--card-shade-color), 0 1px 3px var(--card-shade-color);
 }
+/* Whom a message is from and to, after its sender's name. */
+.addressed,
+.addressed > button {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+}
+.addressed > button:checked image {
+  -gtk-icon-transform: rotate(180deg);
+}
+.address {
+  min-height: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-weight: normal;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 10%, transparent);
+}
+.address image {
+  opacity: 0;
+}
+.address:hover image,
+.address:focus-visible image {
+  opacity: 0.75;
+}
 .stacked-head {
   margin: 0 -14px 4px;
   padding: 0 14px 8px;

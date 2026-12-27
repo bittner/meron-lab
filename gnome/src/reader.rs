@@ -13,6 +13,7 @@ use crate::core::Core;
 use crate::drafts::{Keeper, Writing, Written};
 use crate::fold::{self, Bodies, FoldBox};
 use crate::hotkeys;
+use crate::side::Side;
 use crate::thread_search::{self, ThreadSearch};
 use adw::prelude::*;
 use base64::Engine;
@@ -324,7 +325,9 @@ impl Window {
                                 }
                             });
                         }
-                        None => bubbles.append(&row),
+                        None => {
+                            bubbles.append(&Side::new(&row, message["outgoing"] == true));
+                        }
                     }
                     rows.borrow_mut()
                         .push((str_of(message, "id"), row.downgrade()));
@@ -2278,8 +2281,8 @@ impl Window {
         );
     }
 
-    /// One message as a bubble: the other side's on the left with their
-    /// avatar, yours on the right, drafts dashed. `formatted` shows its
+    /// One message as a bubble: the other side's on the left, yours on the
+    /// right, drafts dashed. `formatted` shows its
     /// original formatting where it has any, else the text the core reads out
     /// of it.
     pub fn bubble(
@@ -2323,7 +2326,13 @@ impl Window {
         } else {
             plain_body(message, &fold, Some(search));
         }
-        let card = bubble_card(message, &body, formatted, &self.message_menu(message));
+        let card = bubble_card(
+            message,
+            &body,
+            formatted,
+            &self.addressed_button(message),
+            &self.message_menu(message),
+        );
         self.offer_quoting(message, body.upcast_ref());
         self.place_translation(message, &card, &body);
         if let Some(strip) = self.seal_strip(message) {
@@ -2375,7 +2384,9 @@ impl Window {
         } else {
             gtk::Align::Start
         });
-        if !outgoing {
+        // Beside its writer's name in the traditional layout. A chat's bubble
+        // has none, as in Meron: its side and its name say who wrote it.
+        if !outgoing && self.prefs.stacks() {
             let avatar = crate::avatar::new(32, Some(&sender_name(message)), true);
             self.picture(&avatar, &str_of(message, "from_addr"));
             avatar.set_valign(gtk::Align::End);
@@ -2576,9 +2587,10 @@ impl Window {
         // once loaded.
         web.connect_load_changed(|web, event| {
             if event == webkit::LoadEvent::Finished {
-                fit_page_height(web);
+                fit_page(web);
             }
         });
+        fold.set_wanted(None);
         let closing = web.downgrade();
         fold.set_content(&web, move || {
             if let Some(web) = closing.upgrade() {
@@ -2589,7 +2601,7 @@ impl Window {
                     None::<&gio::Cancellable>,
                     move |_| {},
                 );
-                fit_page_height(&web);
+                fit_page(&web);
             }
         });
         web
@@ -2689,12 +2701,26 @@ impl Place {
     }
 }
 
+/// Say in a bubble's head whom the message went to.
+fn head_recipients(head: &gtk::Box, message: &Value) {
+    let to = crate::addressed::recipients(message);
+    if !to.is_empty() {
+        let to = label(
+            &tf("chat.toRecipients", &[("recipients", &to)]),
+            &["caption", "dim-label"],
+        );
+        to.set_max_width_chars(40);
+        head.append(&to);
+    }
+}
+
 /// The bubble's card: who wrote it and when, then the message, as text or in
 /// `web` with its original formatting.
 fn bubble_card(
     message: &Value,
     body: &gtk::Box,
     formatted: bool,
+    details: &gtk::MenuButton,
     menu: &gtk::MenuButton,
 ) -> gtk::Box {
     let outgoing = message["outgoing"].as_bool().unwrap_or(false);
@@ -2709,23 +2735,15 @@ fn bubble_card(
 
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     if outgoing {
-        let to = str_of(message, "to");
-        let to = to
-            .split('<')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .trim_matches('"')
-            .to_string();
-        if !to.is_empty() {
-            head.append(&label(
-                &tf("chat.toRecipients", &[("recipients", &to)]),
-                &["caption", "dim-label"],
-            ));
-        }
+        head_recipients(&head, message);
     } else {
         head.append(&label(&name, &["sender"]));
+        // Others got it too: said, so a reply to all is thought of.
+        if message["reply"]["all_adds_recipients"] == true {
+            head_recipients(&head, message);
+        }
     }
+    head.append(details);
     if draft {
         head.append(&label(t("chat.draft"), &["caption-heading", "accent"]));
     }
@@ -3082,6 +3100,9 @@ fn round_button(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
+/// The least an HTML body of only text is wide, as in Meron.
+const LEAST_WIDTH: i32 = 232;
+
 /// How tall a mail's web view gets at most.
 const TALLEST: i32 = 20_000;
 
@@ -3119,6 +3140,27 @@ fn fit_page_height(web: &webkit::WebView) {
             }
         },
     );
+}
+
+/// Sizes a mail's web view to its page, and its bubble to be as wide as its
+/// text. Not as the page's width changes: what it is laid out by may change
+/// with that, and the two would go on answering each other.
+fn fit_page(web: &webkit::WebView) {
+    let sized = web.clone();
+    web.evaluate_javascript(
+        TEXT_WIDTH_SCRIPT,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |width| {
+            let width = width.map(|value| value.to_int32()).unwrap_or(0);
+            if let Some(fold) = sized.parent().and_downcast::<FoldBox>() {
+                let width = (f64::from(width) * sized.zoom_level()).ceil() as i32;
+                fold.set_wanted((width > 0).then(|| width.max(LEAST_WIDTH)));
+            }
+        },
+    );
+    fit_page_height(web);
 }
 
 fn run_in_page(content: &webkit::UserContentManager, script: &str) {
@@ -3179,12 +3221,57 @@ const FIT_WIDE_SCRIPT: &str = r#"(() => {
       const style = getComputedStyle(parent);
       const room = Math.min(parent.clientWidth, page - parent.getBoundingClientRect().left)
         - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
-      if (room > 0 && natural > 0) part.style.setProperty('zoom', String(Math.min(1, room / natural)));
+      if (!(room > 0 && natural > 0)) continue;
+      if (room < natural) part.style.setProperty('zoom', String(room / natural));
+      else part.style.removeProperty('zoom');
     }
   };
   fit();
   window.addEventListener('load', fit);
   window.addEventListener('resize', fit);
+})()"#;
+
+/// How wide a page of only text would be with each paragraph on one line, as
+/// in Meron; none for one with parts laid out by the width they are given, or
+/// shrunk to it (FIT_WIDE_SCRIPT).
+const TEXT_WIDTH_SCRIPT: &str = r#"(() => {
+  const body = document.body;
+  if (!body || document.querySelector(
+    'table, img, video, iframe, svg, pre, [width], [style*="width"]')) return 0;
+  // One in a closed quote has no say.
+  for (const part of document.querySelectorAll('[style*="zoom"]')) {
+    if (part.getClientRects().length > 0) return 0;
+  }
+  const page = document.documentElement;
+  const kept = [];
+  const set = (part, name, value) => {
+    kept.push([part, name, part.style.getPropertyValue(name), part.style.getPropertyPriority(name)]);
+    part.style.setProperty(name, value, 'important');
+  };
+  // What is around the text. The body is wider than its page both times, so
+  // what centers it adds nothing.
+  const around = () => {
+    const look = getComputedStyle(body);
+    return ['marginLeft', 'marginRight', 'paddingLeft', 'paddingRight']
+      .reduce((sum, name) => sum + (parseFloat(look[name]) || 0), 0);
+  };
+  set(body, 'max-width', 'none');
+  set(page, 'width', '1000px');
+  set(body, 'width', '4000px');
+  const wide = around();
+  set(page, 'width', '0');
+  set(body, 'width', 'max-content');
+  const fixed = around();
+  const look = getComputedStyle(body);
+  const text = body.getBoundingClientRect().width
+    + (parseFloat(look.marginLeft) || 0) + (parseFloat(look.marginRight) || 0);
+  for (const [part, name, value, priority] of kept.reverse()) {
+    if (value) part.style.setProperty(name, value, priority);
+    else part.style.removeProperty(name);
+  }
+  // Room given as a share of the page grows with it.
+  const share = Math.min(0.8, Math.max(0, (wide - fixed) / 1000));
+  return Math.ceil(text / (1 - share));
 })()"#;
 
 const PAGE_HEIGHT_SCRIPT: &str = r#"(() => {
@@ -3246,7 +3333,7 @@ fn fold_quote_in_page(content: &webkit::UserContentManager, web: &webkit::WebVie
             fold.fold().close_quote();
             fold.refresh();
         }
-        fit_page_height(&page);
+        fit_page(&page);
     });
     let (weak, page) = (fold.downgrade(), web.downgrade());
     content.connect_script_message_received(Some("meronFocus"), move |_, value| {
