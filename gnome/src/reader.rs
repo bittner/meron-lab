@@ -283,6 +283,14 @@ impl Window {
                     stack.arrived(&messages.borrow());
                 }
                 let mut day: Option<NaiveDate> = None;
+                // A feed's items all come from the feed.
+                let several = stack.is_none()
+                    && !w
+                        .account(&ids.account)
+                        .is_some_and(|account| super::is_feeds(&account))
+                    && several_wrote(&messages.borrow());
+                // Who wrote the bubble above, on the same day.
+                let mut above: Option<(String, String)> = None;
                 for message in messages.borrow().iter() {
                     let date = message["date"].as_i64().unwrap_or(0);
                     let this_day = Local
@@ -301,6 +309,7 @@ impl Window {
                             bubbles.append(&separator);
                         }
                         day = this_day;
+                        above = None;
                     }
                     let edit = (is_draft(message) && ids.account != "local").then(|| {
                         let (w, of, thread_id) = (w.clone(), ids.clone(), thread_id.clone());
@@ -326,6 +335,11 @@ impl Window {
                             });
                         }
                         None => {
+                            let writer = other_writer(message);
+                            if several && writer.is_some() {
+                                row.prepend(&w.writer_picture(message, writer != above));
+                            }
+                            above = writer;
                             bubbles.append(&Side::new(&row, message["outgoing"] == true));
                         }
                     }
@@ -2402,7 +2416,7 @@ impl Window {
             gtk::Align::Start
         });
         // Beside its writer's name in the traditional layout. A chat's bubble
-        // has none, as in Meron: its side and its name say who wrote it.
+        // gets one where several wrote (see `writer_picture`).
         if !outgoing && self.prefs.stacks() {
             let avatar = crate::avatar::new(32, Some(&sender_name(message)), true);
             self.picture(&avatar, &str_of(message, "from_addr"));
@@ -2411,6 +2425,19 @@ impl Window {
         }
         row.append(&card);
         row
+    }
+
+    /// The room beside a chat's bubble where several wrote, with its writer's
+    /// avatar on the `first` of theirs in a row, as in a group chat.
+    fn writer_picture(self: &Rc<Self>, message: &Value, first: bool) -> gtk::Box {
+        let place = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        place.set_size_request(28, -1);
+        if first {
+            let avatar = crate::avatar::new(28, Some(&sender_name(message)), true);
+            self.picture(&avatar, &str_of(message, "from_addr"));
+            place.append(&avatar);
+        }
+        place
     }
 
     /// The one-time code the core found in a sign-in mail: a click copies it.
@@ -3160,6 +3187,22 @@ fn taking_part(messages: &[Value]) -> String {
     format!("{count} · {}", people.join(", "))
 }
 
+/// Who wrote `message`, unless it is one's own. Some services send for many
+/// people from one address (GitHub notifications), so the name counts too.
+fn other_writer(message: &Value) -> Option<(String, String)> {
+    (message["outgoing"] != true).then(|| {
+        let address = str_of(message, "from_addr").trim().to_lowercase();
+        (address, str_of(message, "from_name").trim().to_string())
+    })
+}
+
+/// Whether more than one other person wrote in a conversation.
+fn several_wrote(messages: &[Value]) -> bool {
+    let mut writers = messages.iter().filter_map(other_writer);
+    let first = writers.next();
+    writers.any(|writer| Some(&writer) != first.as_ref())
+}
+
 pub fn sender_name(message: &Value) -> String {
     let name = str_of(message, "from_name");
     if name.is_empty() {
@@ -3483,6 +3526,25 @@ const QUOTE_FOLD_SCRIPT: &str = "
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_wrote_only_when_two_others_did() {
+        let from = |name: &str, address: &str, outgoing: bool| json!({ "from_name": name, "from_addr": address, "outgoing": outgoing });
+        let ann = from("Ann", "ann@example.org", false);
+        let me = from("Me", "me@example.org", true);
+        assert!(!several_wrote(&[]));
+        assert!(!several_wrote(&[
+            ann.clone(),
+            me.clone(),
+            from("Ann", "Ann@example.org", false)
+        ]));
+        assert!(several_wrote(&[
+            ann.clone(),
+            me,
+            from("Bo", "bo@example.org", false)
+        ]));
+        assert!(several_wrote(&[ann, from("Bo", "ann@example.org", false)]));
+    }
 
     #[test]
     fn a_conversation_opened_by_its_id_is_where_its_folder_is() {
