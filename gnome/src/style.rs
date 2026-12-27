@@ -297,6 +297,12 @@ button.agenda-row {
 .calendar-choice {
   padding: 4px 6px;
 }
+.calendar-list {
+  padding: 6px;
+}
+.calendar-account {
+  padding: 8px 6px 2px;
+}
 .task-list {
   background: none;
   padding: 0 6px;
@@ -395,9 +401,14 @@ button.agenda-row {
 .month-cell {
   border-right: 1px solid var(--border-color);
   border-bottom: 1px solid var(--border-color);
-  padding: 4px 6px;
 }
 .month-other {
+  background-color: color-mix(in srgb, currentColor 3%, transparent);
+}
+.month-head {
+  padding: 4px 6px 0;
+}
+.month-other-day {
   opacity: 0.45;
 }
 .month-day {
@@ -405,28 +416,47 @@ button.agenda-row {
   padding: 1px 7px;
   border-radius: 999px;
 }
+.month-day.picked {
+  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 15%, transparent);
+}
 .month-day.today {
   color: var(--accent-fg-color);
   background-color: var(--accent-bg-color);
 }
-.event-chip {
-  font-size: 0.85em;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+/* An event is drawn in its calendar's colour, which a class made for the
+   colour sets, or the accent for this computer's own. */
+.event-dot {
+  color: var(--calendar-color, var(--accent-bg-color));
 }
 button.event-chip {
+  font-size: 0.85em;
   font-weight: normal;
   min-height: 0;
+  padding: 1px 6px;
+  border-radius: 0;
 }
-button.event-chip:hover {
-  background-color: color-mix(in srgb, var(--accent-bg-color) 32%, transparent);
+/* Square and up to the edge where the event goes on in another week. */
+button.event-chip.starts {
+  margin-left: 4px;
+  border-top-left-radius: 6px;
+  border-bottom-left-radius: 6px;
 }
-button.event-chip.more-chip {
-  background: none;
+button.event-chip.ends {
+  margin-right: 5px;
+  border-top-right-radius: 6px;
+  border-bottom-right-radius: 6px;
 }
-.event-chip.task-chip {
-  background: none;
+button.event-chip.filled {
+  background-color: color-mix(in srgb, var(--calendar-color, var(--accent-bg-color)) 24%, transparent);
+}
+button.event-chip.filled:hover {
+  background-color: color-mix(in srgb, var(--calendar-color, var(--accent-bg-color)) 38%, transparent);
+}
+button.event-chip.filled.starts {
+  box-shadow: inset 3px 0 0 0 var(--calendar-color, var(--accent-bg-color));
+}
+button.event-chip.task-chip {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 40%, transparent);
 }
 

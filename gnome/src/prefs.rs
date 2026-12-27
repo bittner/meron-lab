@@ -355,9 +355,9 @@ impl Window {
         if (panel == "calendar" && !calendar) || (panel == "tasks" && !tasks) {
             self.set_panel("");
         }
-        self.panels
-            .mini
-            .set_show_week_numbers(self.prefs.week_numbers());
+        for mini in [&self.panels.mini, &self.panels.full_mini] {
+            mini.set_show_week_numbers(self.prefs.week_numbers());
+        }
     }
 
     /// Change a setting, and what is drawn by it. Whether it took. It reads as
@@ -394,7 +394,7 @@ impl Window {
                     settings.rebuild_sidebar();
                 }
             }
-            WEEK_NUMBERS if self.on_calendar() => self.clone().load_full_calendar(),
+            WEEK_NUMBERS if self.on_calendar() => self.load_full_calendar(),
             crate::views::VIEWS => self.views_changed(),
             crate::hotkeys::OVERRIDES => self.follow_hotkeys(),
             _ => {}

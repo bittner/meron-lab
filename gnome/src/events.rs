@@ -623,7 +623,7 @@ impl Window {
     /// them again.
     pub fn calendar_changed(self: &Rc<Self>) {
         if self.on_calendar() {
-            self.clone().load_full_calendar();
+            self.load_full_calendar();
         } else if self.panel() == "calendar" {
             self.clone().load_calendar_panel();
         }

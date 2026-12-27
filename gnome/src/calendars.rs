@@ -2,10 +2,9 @@
 //! elsewhere, in their own colours, and the button that shows and hides them
 //! and brings calendar files in and out, as in Meron.
 
-use super::events::calendar_label;
 use super::{Window, label, str_of};
 use adw::prelude::*;
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use gtk::{gdk, glib, pango};
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -60,6 +59,25 @@ pub fn dot(color: &str) -> Option<gtk::Label> {
     Some(dot)
 }
 
+/// The style class that makes a calendar's colour an event's; `color_rule`
+/// is what it says. None for a colour that isn't one.
+pub fn color_class(color: &str) -> Option<String> {
+    let color = gdk::RGBA::parse(color).ok()?;
+    let part = |part: f32| (part * 255.0).round() as u8;
+    Some(format!(
+        "calendar-{:02x}{:02x}{:02x}",
+        part(color.red()),
+        part(color.green()),
+        part(color.blue())
+    ))
+}
+
+fn color_rule(color: &str) -> Option<String> {
+    let class = color_class(color)?;
+    let hex = class.trim_start_matches("calendar-");
+    Some(format!(".{class} {{ --calendar-color: #{hex}; }}\n"))
+}
+
 impl Window {
     /// Read which synced calendars there are, and, the first time, which are
     /// hidden. On failure the calendar still shows, without their colours.
@@ -80,7 +98,15 @@ impl Window {
         match self.core.call("caldav.calendars", json!({})).await {
             Ok(answer) => {
                 let calendars = answer["calendars"].as_array().cloned();
-                self.panels.calendars.replace(calendars.unwrap_or_default());
+                let calendars = calendars.unwrap_or_default();
+                if *self.panels.calendars.borrow() != calendars {
+                    let rules: String = calendars
+                        .iter()
+                        .filter_map(|calendar| color_rule(&str_of(calendar, "color")))
+                        .collect();
+                    self.panels.colors.load_from_string(&rules);
+                    self.panels.calendars.replace(calendars);
+                }
             }
             Err(err) => eprintln!("meron-gnome: caldav.calendars: {err}"),
         }
@@ -113,18 +139,15 @@ impl Window {
         Some(str_of(calendar, "color")).filter(|color| !color.is_empty())
     }
 
-    /// The day a new event goes on: the one picked in the side panel, or in
-    /// the month in full, today if it is in it.
+    /// The day a new event goes on: the one picked in the side panel, or
+    /// beside the month in full.
     pub fn picked_day(&self) -> NaiveDate {
-        if !self.on_calendar() {
-            return super::panels::date_of(&self.panels.mini.date());
-        }
-        let (today, month) = (Local::now().date_naive(), self.panels.month.get());
-        if super::panels::first_of_month(today) == month {
-            today
+        let mini = if self.on_calendar() {
+            &self.panels.full_mini
         } else {
-            month
-        }
+            &self.panels.mini
+        };
+        super::panels::date_of(&mini.date())
     }
 
     /// The button with the calendars to show, and what goes in and out of
@@ -154,43 +177,20 @@ impl Window {
 
     fn calendars_menu(self: &Rc<Self>, popover: &gtk::Popover) -> gtk::Box {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let hidden = self.panels.hidden.borrow().clone().unwrap_or_default();
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let add = |id: String, name: &str, color: &str| {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            if let Some(dot) = dot(color) {
-                line.append(&dot);
-            }
-            line.append(&label(name, &[]));
-            let check = gtk::CheckButton::builder()
-                .child(&line)
-                .active(!hidden.iter().any(|key| key == key_of(&id)))
-                .css_classes(["calendar-choice"])
+        // Beside the full calendar they are listed already, where there is
+        // room.
+        if !(self.on_calendar() && self.panels.full_side.is_visible()) {
+            let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            self.fill_calendars(&list);
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(320)
+                .child(&list)
                 .build();
-            let w = Rc::downgrade(self);
-            check.connect_toggled(move |check| {
-                if let Some(w) = w.upgrade() {
-                    w.show_calendar(key_of(&id), check.is_active());
-                }
-            });
-            list.append(&check);
-        };
-        add(String::new(), self.kept_here(), "");
-        for calendar in self.panels.calendars.borrow().iter() {
-            add(
-                str_of(calendar, "id"),
-                &calendar_label(calendar),
-                &str_of(calendar, "color"),
-            );
+            menu.append(&scroll);
+            menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(320)
-            .child(&list)
-            .build();
-        menu.append(&scroll);
-        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let item = |text: &str, run: fn(&Rc<Window>)| {
             let button = gtk::Button::builder()
                 .child(&label(text, &[]))
@@ -220,8 +220,100 @@ impl Window {
         menu
     }
 
+    /// Whether the calendar the core knows by `id` is shown.
+    fn is_shown(&self, id: &str) -> bool {
+        let hidden = self.panels.hidden.borrow();
+        !hidden.iter().flatten().any(|key| key == key_of(id))
+    }
+
+    /// Fills `list` with the calendars to show or hide: this computer's own,
+    /// then each account's under its name. Returns their boxes to tick.
+    fn fill_calendars(self: &Rc<Self>, list: &gtk::Box) -> Vec<(String, gtk::CheckButton)> {
+        let mut checks = Vec::new();
+        let mut add = |id: String, name: &str, color: &str| {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let dot = gtk::Label::builder()
+                .label("●")
+                .css_classes(["event-dot"])
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .build();
+            if let Some(class) = color_class(color) {
+                dot.add_css_class(&class);
+            }
+            line.append(&dot);
+            line.append(&label(name, &[]));
+            let check = gtk::CheckButton::builder()
+                .child(&line)
+                .active(self.is_shown(&id))
+                .tooltip_text(name)
+                .css_classes(["calendar-choice"])
+                .build();
+            let (w, key) = (Rc::downgrade(self), key_of(&id).to_string());
+            check.connect_toggled(move |check| {
+                if let Some(w) = w.upgrade() {
+                    w.show_calendar(&key, check.is_active());
+                }
+            });
+            list.append(&check);
+            checks.push((id, check));
+        };
+        add(String::new(), self.kept_here(), "");
+        let calendars = self.panels.calendars.borrow();
+        let mut accounts: Vec<String> = Vec::new();
+        for calendar in calendars.iter() {
+            let account = str_of(calendar, "account_id");
+            if !accounts.contains(&account) {
+                accounts.push(account);
+            }
+        }
+        for account in accounts {
+            let of_account = calendars
+                .iter()
+                .filter(|calendar| str_of(calendar, "account_id") == account);
+            for (index, calendar) in of_account.enumerate() {
+                if index == 0 {
+                    list.append(&label(
+                        &str_of(calendar, "account_name"),
+                        &["caption-heading", "dim-label", "calendar-account"],
+                    ));
+                }
+                add(
+                    str_of(calendar, "id"),
+                    &str_of(calendar, "name"),
+                    &str_of(calendar, "color"),
+                );
+            }
+        }
+        checks
+    }
+
+    /// Brings the list beside the full calendar up to date. It is only made
+    /// anew for other calendars, so ticking one keeps the focus on it.
+    pub fn list_calendars(self: &Rc<Self>) {
+        let panels = &self.panels;
+        if panels.calendars_listed.borrow().as_ref() == Some(&*panels.calendars.borrow()) {
+            let checks = panels.calendar_checks.borrow().clone();
+            for (id, check) in checks {
+                check.set_active(self.is_shown(&id));
+            }
+            return;
+        }
+        let list = &panels.full_calendars;
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        let checks = self.fill_calendars(list);
+        panels.calendar_checks.replace(checks);
+        let listed = panels.calendars.borrow().clone();
+        panels.calendars_listed.replace(Some(listed));
+    }
+
     fn show_calendar(self: &Rc<Self>, key: &str, shown: bool) {
         let mut hidden = self.panels.hidden.borrow().clone().unwrap_or_default();
+        // Said already, by the other list of them.
+        if shown != hidden.iter().any(|hidden| hidden == key) {
+            return;
+        }
         hidden.retain(|hidden| hidden != key);
         if !shown {
             hidden.push(key.to_string());
@@ -254,6 +346,16 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_calendar_colour_is_a_style_class() {
+        assert_eq!(color_class("#0F0").as_deref(), Some("calendar-00ff00"));
+        assert_eq!(color_class("nonsense"), None);
+        assert_eq!(
+            color_rule("#1a73e8").as_deref(),
+            Some(".calendar-1a73e8 { --calendar-color: #1a73e8; }\n")
+        );
+    }
 
     #[test]
     fn a_new_event_goes_in_a_calendar_that_shows() {

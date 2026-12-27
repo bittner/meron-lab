@@ -62,6 +62,7 @@ mod mcp;
 mod mcp_uploads;
 mod meronpan;
 mod message_window;
+mod month;
 mod more;
 mod outbox;
 mod palette;
@@ -815,6 +816,7 @@ impl Window {
             adw::LengthUnit::Sp,
         ));
         medium.add_setter(&side, "collapsed", Some(&true.to_value()));
+        medium.add_setter(&panels.full_side, "visible", Some(&false.to_value()));
         window.add_breakpoint(medium);
         // Narrow windows fold the two panes into one navigation stack, as
         // GNOME's own mail and chat apps do; the icon strip stays.
@@ -826,6 +828,7 @@ impl Window {
         narrow.add_setter(&inner, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&chats.view.split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&side, "collapsed", Some(&true.to_value()));
+        narrow.add_setter(&panels.full_side, "visible", Some(&false.to_value()));
         window.add_breakpoint(narrow);
 
         let panel_action = gio::SimpleAction::new_stateful(

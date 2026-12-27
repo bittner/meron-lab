@@ -18,11 +18,11 @@ use std::rc::Rc;
 /// As wide as Meron's side panel.
 pub const PANEL_WIDTH: f64 = 340.0;
 
+/// As wide as the small month beside the full calendar needs.
+const FULL_SIDE_WIDTH: i32 = 240;
+
 /// How many days the calendar panel lists from the day picked, as in Meron.
 const AGENDA_DAYS: i64 = 7;
-
-/// Events a day cell of the full calendar shows before "+N more".
-const CELL_EVENTS: usize = 3;
 
 pub struct Panels {
     pub stack: gtk::Stack,
@@ -74,14 +74,27 @@ pub struct Panels {
     /// The full calendar: a month at a time.
     pub full: adw::ToolbarView,
     pub full_header: adw::HeaderBar,
-    full_title: adw::WindowTitle,
+    pub full_title: adw::WindowTitle,
     today: gtk::Button,
     previous: gtk::Button,
     next: gtk::Button,
-    grid: gtk::Grid,
+    /// The month's six weeks, one below the other.
+    pub weeks: gtk::Box,
     pub full_actions: gtk::Box,
-    /// The first day of the month the full calendar shows.
-    pub month: Cell<NaiveDate>,
+    /// Beside the month where there is room: a small month, whose day picked
+    /// tells which month is shown, and the calendars to show.
+    pub full_side: gtk::Box,
+    pub full_mini: gtk::Calendar,
+    /// Whether the day picked in each small month was today when picked, and
+    /// so moves on with it.
+    pub mini_today: Cell<bool>,
+    pub full_today: Cell<bool>,
+    pub full_calendars: gtk::Box,
+    /// The boxes to tick there by calendar, and the calendars they are for.
+    pub calendar_checks: RefCell<Vec<(String, gtk::CheckButton)>>,
+    pub calendars_listed: RefCell<Option<Vec<Value>>>,
+    /// The calendars' colours, as style classes.
+    pub colors: gtk::CssProvider,
 }
 
 impl Panels {
@@ -271,19 +284,44 @@ impl Panels {
             );
             weekdays.append(&name);
         }
-        let grid = gtk::Grid::builder()
-            .row_homogeneous(true)
-            .column_homogeneous(true)
+        let weeks = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .homogeneous(true)
             .vexpand(true)
+            .css_classes(["month-grid"])
             .build();
-        grid.add_css_class("month-grid");
         let month_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        month_box.add_css_class("month");
+        month_box.set_hexpand(true);
         month_box.append(&weekdays);
-        month_box.append(&grid);
+        month_box.append(&weeks);
+        let full_mini = gtk::Calendar::new();
+        full_mini.add_css_class("mini-calendar");
+        let full_calendars = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        full_calendars.add_css_class("calendar-list");
+        let side_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        side_box.append(&full_mini);
+        side_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        side_box.append(&full_calendars);
+        let side_scroll = scrolled(&side_box);
+        side_scroll.set_width_request(FULL_SIDE_WIDTH);
+        let full_side = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        full_side.append(&side_scroll);
+        full_side.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        let full_content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        full_content.add_css_class("month");
+        full_content.append(&full_side);
+        full_content.append(&month_box);
+        let colors = gtk::CssProvider::new();
+        if let Some(display) = gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &colors,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
         let full = adw::ToolbarView::new();
         full.add_top_bar(&full_header);
-        full.set_content(Some(&month_box));
+        full.set_content(Some(&full_content));
         // The window packs these after its own buttons, so they sit left of them.
         let full_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         full_actions.append(&add);
@@ -331,9 +369,28 @@ impl Panels {
             today,
             previous,
             next,
-            grid,
+            weeks,
             full_actions,
-            month: Cell::new(first_of_month(Local::now().date_naive())),
+            full_side,
+            full_mini,
+            mini_today: Cell::new(true),
+            full_today: Cell::new(true),
+            full_calendars,
+            calendar_checks: RefCell::default(),
+            calendars_listed: RefCell::default(),
+            colors,
+        }
+    }
+
+    /// Marks the days of `month` with something on in a small month.
+    pub fn mark_days(&self, mini: &gtk::Calendar, month: NaiveDate, items: &[Value]) {
+        mini.clear_marks();
+        let mut day = month;
+        while day.month() == month.month() {
+            if items.iter().any(|item| on_day(item, day)) {
+                mini.mark_day(day.day());
+            }
+            day += Duration::days(1);
         }
     }
 }
@@ -378,6 +435,8 @@ impl Window {
         ] {
             let w = self.clone();
             panels.mini.connect_local(signal, false, move |_| {
+                let panels = &w.panels;
+                panels.mini_today.set(super::month::is_today(&panels.mini));
                 w.clone().load_calendar_panel();
                 None
             });
@@ -450,21 +509,19 @@ impl Window {
 
         let w = self.clone();
         panels.today.connect_clicked(move |_| {
-            w.clone()
-                .show_month(first_of_month(Local::now().date_naive()))
+            w.show_month(first_of_month(Local::now().date_naive()));
         });
         let w = self.clone();
         panels.previous.connect_clicked(move |_| {
-            let month = w.panels.month.get();
-            w.clone()
-                .show_month(first_of_month(month - Duration::days(1)));
+            let month = w.full_month();
+            w.show_month(first_of_month(month - Duration::days(1)));
         });
         let w = self.clone();
         panels.next.connect_clicked(move |_| {
-            let month = w.panels.month.get();
-            w.clone()
-                .show_month(first_of_month(month + Duration::days(31)));
+            let month = w.full_month();
+            w.show_month(first_of_month(month + Duration::days(31)));
         });
+        self.wire_month();
     }
 
     /// Show `name` in the side panel ("contacts", "calendar" or "tasks"), or
@@ -483,7 +540,10 @@ impl Window {
         self.side.set_show_sidebar(true);
         match name {
             "contacts" => self.clone().load_contacts(),
-            "calendar" => self.clone().load_calendar_panel(),
+            "calendar" => {
+                self.follow_today();
+                self.clone().load_calendar_panel();
+            }
             _ => self.clone().load_tasks(),
         }
     }
@@ -569,12 +629,10 @@ impl Window {
             .visible_child_name()
             .map(|name| name.to_string())
             .unwrap_or("mail".into());
-        // It opens on the month the panel was showing.
-        self.panels
-            .month
-            .set(first_of_month(date_of(&self.panels.mini.date())));
         self.views.set_visible_child_name("calendar");
-        self.clone().load_full_calendar();
+        // It opens on the day picked in the panel.
+        self.follow_today();
+        self.show_month_of(date_of(&self.panels.mini.date()));
     }
 
     pub fn leave_full_calendar(self: &Rc<Self>) {
@@ -591,7 +649,7 @@ impl Window {
     }
 
     /// Everything on the calendar from `from` up to `to`, tasks due included.
-    async fn calendar_items(&self, from: NaiveDate, to: NaiveDate) -> Vec<Value> {
+    pub async fn calendar_items(&self, from: NaiveDate, to: NaiveDate) -> Vec<Value> {
         self.read_calendars().await;
         let params = json!({
             "from": midnight(from),
@@ -618,16 +676,7 @@ impl Window {
             if date_of(&self.panels.mini.date()) != picked {
                 return;
             }
-            // Days with something on get a mark in the small month.
-            let mini = &self.panels.mini;
-            mini.clear_marks();
-            let mut day = month;
-            while day.month() == month.month() {
-                if items.iter().any(|item| on_day(item, day)) {
-                    mini.mark_day(day.day());
-                }
-                day += Duration::days(1);
-            }
+            self.panels.mark_days(&self.panels.mini, month, &items);
 
             // The day picked always shows, if only to say it is free; later
             // days only when something is on.
@@ -674,107 +723,9 @@ impl Window {
         });
     }
 
-    fn show_month(self: Rc<Self>, month: NaiveDate) {
-        self.panels.month.set(month);
-        self.load_full_calendar();
-    }
-
-    pub fn load_full_calendar(self: Rc<Self>) {
-        let month = self.panels.month.get();
-        let title = month.format("%B %Y").to_string();
-        self.panels.full_title.set_title(&title);
-        let first = month - Duration::days(month.weekday().num_days_from_monday() as i64);
-        glib::spawn_future_local(async move {
-            let items = self.calendar_items(first, first + Duration::days(42)).await;
-            if self.panels.month.get() != month {
-                return;
-            }
-            let grid = &self.panels.grid;
-            while let Some(child) = grid.first_child() {
-                grid.remove(&child);
-            }
-            let today = Local::now().date_naive();
-            for index in 0..42 {
-                let day = first + Duration::days(index);
-                let cell = gtk::Box::new(gtk::Orientation::Vertical, 3);
-                cell.add_css_class("month-cell");
-                if day.month() != month.month() {
-                    cell.add_css_class("month-other");
-                }
-                let number = gtk::Label::new(Some(&day.day().to_string()));
-                number.add_css_class("month-day");
-                number.set_halign(gtk::Align::Start);
-                if day == today {
-                    number.add_css_class("today");
-                }
-                if index % 7 == 0 && self.prefs.week_numbers() {
-                    number.set_hexpand(true);
-                    let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                    line.append(&number);
-                    line.append(&label(
-                        &format!("W{}", day.iso_week().week()),
-                        &["caption", "dim-label"],
-                    ));
-                    cell.append(&line);
-                } else {
-                    cell.append(&number);
-                }
-                let on: Vec<&Value> = items.iter().filter(|item| on_day(item, day)).collect();
-                for item in on.iter().take(CELL_EVENTS) {
-                    let time = if item["all_day"].as_bool().unwrap_or(false) {
-                        String::new()
-                    } else {
-                        format!("{} ", clock(item["start"].as_i64().unwrap_or(0)))
-                    };
-                    let title = str_of(item, "title");
-                    let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-                    if let Some(dot) = self.color_of(item).and_then(|color| dot(&color)) {
-                        line.append(&dot);
-                    }
-                    line.append(&label(&format!("{time}{title}"), &[]));
-                    let chip = gtk::Button::builder()
-                        .child(&line)
-                        .css_classes(["flat", "event-chip"])
-                        .build();
-                    let (w, opened) = (self.clone(), (*item).clone());
-                    chip.connect_clicked(move |_| w.open_calendar_item(&opened));
-                    if item["source"].as_str() == Some("task") {
-                        chip.add_css_class("task-chip");
-                    }
-                    chip.set_tooltip_text(Some(&title));
-                    cell.append(&chip);
-                }
-                if on.len() > CELL_EVENTS {
-                    // The rest are in the day's list, in the side panel.
-                    let more = gtk::Button::builder()
-                        .child(&label(
-                            &format!("+{} more", on.len() - CELL_EVENTS),
-                            &["caption", "dim-label"],
-                        ))
-                        .css_classes(["flat", "event-chip", "more-chip"])
-                        .build();
-                    let w = self.clone();
-                    more.connect_clicked(move |_| w.show_day(day));
-                    cell.append(&more);
-                }
-                // A click on the day itself starts an event there. The
-                // events on it take their own clicks.
-                let click = gtk::GestureClick::new();
-                let w = self.clone();
-                click.connect_released(move |_, _, _, _| w.new_event(Some(day)));
-                cell.add_controller(click);
-                grid.attach(&cell, (index % 7) as i32, (index / 7) as i32, 1, 1);
-            }
-        });
-    }
-
     /// Lists a day's events in the side panel.
-    fn show_day(self: &Rc<Self>, day: NaiveDate) {
-        if let Ok(date) =
-            glib::DateTime::from_local(day.year(), day.month() as i32, day.day() as i32, 0, 0, 0.0)
-        {
-            self.panels.mini.select_day(&date);
-        }
+    pub fn show_day(self: &Rc<Self>, day: NaiveDate) {
+        super::month::pick_day(&self.panels.mini, &self.panels.mini_today, day);
         self.set_panel("calendar");
     }
 
@@ -1282,7 +1233,7 @@ pub fn address_line(contact: &Value) -> String {
 
 /// Whether a calendar item falls on `day`, in whole or in part.
 /// All-day items carry calendar dates, as midnight UTC, as in Meron.
-fn on_day(item: &Value, day: NaiveDate) -> bool {
+pub fn on_day(item: &Value, day: NaiveDate) -> bool {
     let start = item["start"].as_i64().unwrap_or(0);
     let end = item["end"].as_i64().unwrap_or(0);
     if item["all_day"].as_bool().unwrap_or(false) {
@@ -1298,11 +1249,15 @@ fn on_day(item: &Value, day: NaiveDate) -> bool {
 
 fn midnight(day: NaiveDate) -> i64 {
     let naive = day.and_hms_opt(0, 0, 0).expect("midnight exists");
-    Local
-        .from_local_datetime(&naive)
-        .earliest()
+    // Where the clocks go forward at midnight, the day starts after the gap.
+    (0..=48)
+        .find_map(|half_hours| {
+            Local
+                .from_local_datetime(&(naive + Duration::minutes(30 * half_hours)))
+                .earliest()
+        })
         .map(|when| when.timestamp())
-        .unwrap_or(0)
+        .unwrap_or_else(|| naive.and_utc().timestamp())
 }
 
 pub fn first_of_month(day: NaiveDate) -> NaiveDate {
@@ -1314,7 +1269,7 @@ pub fn date_of(date: &glib::DateTime) -> NaiveDate {
         .unwrap_or_else(|| Local::now().date_naive())
 }
 
-fn clock(unix: i64) -> String {
+pub fn clock(unix: i64) -> String {
     Local
         .timestamp_opt(unix, 0)
         .single()
@@ -1328,4 +1283,21 @@ fn short_day(unix: i64) -> String {
         .single()
         .map(|when| when.format("%-d %b").to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_day_starts_after_the_one_before() {
+        // Also where the clocks go forward at midnight, as with
+        // TZ=America/Santiago.
+        let first = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        for offset in 0..365 {
+            let day = first + Duration::days(offset);
+            let hours = (midnight(day + Duration::days(1)) - midnight(day)) / 3600;
+            assert!((23..=25).contains(&hours), "{day} has {hours} hours");
+        }
+    }
 }
