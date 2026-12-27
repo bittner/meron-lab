@@ -72,21 +72,40 @@ impl Window {
         avatar
     }
 
-    /// The color marking an account's rows in lists that mix accounts.
-    pub fn account_mark(&self, id: &str) -> Option<gtk::Label> {
+    /// A row of a list that mixes accounts, with a bar in its account's color
+    /// along its edge, as in Meron. An account without a color has none.
+    pub fn with_account_bar(&self, row: &gtk::Box, id: &str) -> gtk::Widget {
         let color = self
             .account(id)
-            .and_then(|account| account["color"].as_str().map(str::to_string))
-            .filter(|color| gdk::RGBA::parse(color.as_str()).is_ok())?;
-        let mark = gtk::Label::builder()
-            .use_markup(true)
-            .label(format!("<span foreground=\"{color}\">●</span>"))
-            .valign(gtk::Align::Center)
+            .and_then(|account| gdk::RGBA::parse(account["color"].as_str()?).ok());
+        let Some(color) = color else {
+            return row.clone().upcast();
+        };
+        let bar = gtk::DrawingArea::builder()
+            .content_width(3)
+            .halign(gtk::Align::Start)
+            .can_target(false)
+            // Said by the row already, which names who wrote.
+            .accessible_role(gtk::AccessibleRole::Presentation)
             .build();
-        mark.add_css_class("caption");
-        // Said by the row already, which names who wrote.
-        mark.set_accessible_role(gtk::AccessibleRole::Presentation);
-        Some(mark)
+        bar.add_css_class("account-bar");
+        bar.set_draw_func(move |_, cr, width, height| {
+            use std::f64::consts::PI;
+            let (radius, height) = (f64::from(width) / 2.0, f64::from(height));
+            cr.set_source_rgba(
+                color.red().into(),
+                color.green().into(),
+                color.blue().into(),
+                color.alpha().into(),
+            );
+            cr.arc(radius, radius, radius, PI, 2.0 * PI);
+            cr.arc(radius, height - radius, radius, 0.0, PI);
+            // A failed fill only leaves the bar out.
+            let _ = cr.fill();
+        });
+        let marked = gtk::Overlay::builder().child(row).build();
+        marked.add_overlay(&bar);
+        marked.upcast()
     }
 
     /// Whether the picture at `url` is already on disk locally (without
@@ -226,7 +245,7 @@ impl Window {
     pub fn color_row(self: &Rc<Self>, account: &Value) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
             .title("Color")
-            .subtitle("Marks its messages in lists of several accounts")
+            .subtitle("Marks its messages with a colored bar in lists that mix accounts")
             .build();
         let current = account["color"].as_str().unwrap_or_default().to_string();
         let button = gtk::ColorDialogButton::new(Some(

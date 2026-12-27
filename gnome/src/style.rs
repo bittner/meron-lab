@@ -88,6 +88,12 @@ const CSS: &str = r#"
   box-shadow: inset 0 0 0 2px var(--accent-bg-color);
 }
 
+/* An account's color along the edge of its rows in lists that mix accounts,
+   out in the row's padding, as in Meron. */
+.account-bar {
+  transform: translateX(-10px);
+}
+
 .reaction {
   padding: 1px 8px;
   border-radius: 999px;

@@ -2401,12 +2401,6 @@ impl Window {
         let name = label(&sender, bold);
         name.set_hexpand(true);
         let subject_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        // In a list of several accounts, whose it is.
-        if (self.on_board() || !matches!(&*self.mailbox.borrow(), Mailbox::Account { .. }))
-            && let Some(mark) = self.account_mark(&str_of(thread, "account_id"))
-        {
-            subject_line.append(&mark);
-        }
         if starred {
             let star = gtk::Image::from_icon_name("starred-symbolic");
             star.add_css_class("star");
@@ -2503,7 +2497,14 @@ impl Window {
             row_box.append(&avatar);
         }
         row_box.append(&text);
-        let row = gtk::ListBoxRow::builder().child(&row_box).build();
+        // In a list of several accounts, whose it is.
+        let mixed = self.on_board() || !matches!(&*self.mailbox.borrow(), Mailbox::Account { .. });
+        let content = if mixed {
+            self.with_account_bar(&row_box, &str_of(thread, "account_id"))
+        } else {
+            row_box.upcast()
+        };
+        let row = gtk::ListBoxRow::builder().child(&content).build();
         // A middle click opens the thread in a tab of its own, as in a browser.
         // (A double click keeps the following tab instead; see on_double_click.)
         let click = gtk::GestureClick::builder().button(2).build();
