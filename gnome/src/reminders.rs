@@ -3,6 +3,7 @@
 //! among Meron's apps.
 
 use super::i18n::{t, tf};
+use super::menus::Item;
 use super::outbox::{ask_time, presets};
 use super::when::on_day;
 use super::{ICON_NAME, Target, Window, long_date, notifies_by_freedesktop, str_of};
@@ -91,11 +92,43 @@ impl Window {
             else {
                 return;
             };
-            match w.set_reminder(&title, &account, &thread, at).await {
-                Ok(()) => w.say(&tf("tasks.reminderSet", &[("time", &long_date(at))])),
-                Err(err) => w.say(&err),
-            }
+            w.remind_at(&title, &account, &thread, at).await;
         });
+    }
+
+    /// The quick times to be reminded of a conversation, and any other.
+    pub fn reminder_items(self: &Rc<Self>, title: &str, account: &str, thread: &str) -> Vec<Item> {
+        let of = (title.to_string(), account.to_string(), thread.to_string());
+        let mut items: Vec<Item> = quick_times(Local::now().naive_local())
+            .into_iter()
+            .filter_map(|(name, time)| {
+                let (w, of) = (Rc::downgrade(self), of.clone());
+                let at = super::when::unix_of(time)?;
+                let text = format!("{name} · {}", long_date(at));
+                Some(Item::new("alarm-symbolic", &text, move || {
+                    let Some(w) = w.upgrade() else { return };
+                    let (title, account, thread) = of.clone();
+                    glib::spawn_future_local(async move {
+                        w.remind_at(&title, &account, &thread, at).await;
+                    });
+                }))
+            })
+            .collect();
+        let w = Rc::downgrade(self);
+        let other = t("scheduled.pickTime");
+        items.push(Item::new("x-office-calendar-symbolic", other, move || {
+            if let Some(w) = w.upgrade() {
+                w.ask_to_remind(&of.0, &of.1, &of.2);
+            }
+        }));
+        items
+    }
+
+    async fn remind_at(&self, title: &str, account: &str, thread: &str, at: i64) {
+        match self.set_reminder(title, account, thread, at).await {
+            Ok(()) => self.say(&tf("tasks.reminderSet", &[("time", &long_date(at))])),
+            Err(err) => self.say(&err),
+        }
     }
 
     async fn set_reminder(

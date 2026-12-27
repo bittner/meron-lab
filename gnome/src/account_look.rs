@@ -78,6 +78,43 @@ impl Window {
         avatar
     }
 
+    /// The accounts of a drop-down of their ids, each by its picture and name.
+    /// The rows of `choice`, where given, mark the one chosen in it.
+    pub fn account_lines(
+        self: &Rc<Self>,
+        choice: Option<&gtk::DropDown>,
+    ) -> gtk::SignalListItemFactory {
+        let factory = gtk::SignalListItemFactory::new();
+        let (w, choice) = (Rc::downgrade(self), choice.map(|choice| choice.downgrade()));
+        factory.connect_bind(move |_, item| {
+            let (Some(w), Some(item)) = (w.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
+                return;
+            };
+            let id = item.item().and_downcast::<gtk::StringObject>();
+            let account = id.and_then(|id| w.account(&id.string()));
+            let account = account.unwrap_or_default();
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            line.append(&w.account_avatar(&account, 20));
+            let name = match str_of(&account, "display_name") {
+                name if name.trim().is_empty() => str_of(&account, "email"),
+                name => name,
+            };
+            line.append(&crate::label(&name, &[]));
+            if let Some(choice) = choice.as_ref().and_then(|choice| choice.upgrade()) {
+                let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                let at = item.position();
+                choice
+                    .bind_property("selected", &mark, "opacity")
+                    .transform_to(move |_, chosen: u32| Some(if chosen == at { 1.0 } else { 0.0 }))
+                    .sync_create()
+                    .build();
+                line.append(&mark);
+            }
+            item.set_child(Some(&line));
+        });
+        factory
+    }
+
     /// A row of a list that mixes accounts, with a bar in its account's color
     /// along its edge, as in Meron. An account without a color has none.
     pub fn with_account_bar(&self, row: &gtk::Box, id: &str) -> gtk::Widget {

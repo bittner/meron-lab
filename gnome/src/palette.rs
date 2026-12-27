@@ -366,13 +366,7 @@ impl Window {
             for (at, (label, icon, words)) in filters.into_iter().enumerate() {
                 let shown = self.board.filters[at].is_active();
                 all.push(
-                    doing(
-                        &label,
-                        icon,
-                        words,
-                        Rc::new(move |w| w.board.filters[at].set_active(true)),
-                    )
-                    .active(shown),
+                    doing(&label, icon, words, Rc::new(move |w| w.filter_board(at))).active(shown),
                 );
             }
             all.push(action(

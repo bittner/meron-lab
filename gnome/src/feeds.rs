@@ -2,6 +2,7 @@
 //! often feeds are checked and how much of them is kept.
 
 use super::i18n::{because, t, tf};
+use super::menus::{self, Item};
 use super::{Load, Mailbox, Window, ask, is_feeds, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -261,30 +262,60 @@ impl Window {
     // feature: feeds.folders
     /// What can be done with one feed, beside its name.
     pub fn feed_menu(self: &Rc<Self>, thread: &Value) -> gtk::MenuButton {
-        let items = self.feed_choices(thread);
-        ask::menu("view-more-symbolic", t("common.more"), items)
+        gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text(t("common.more"))
+            .valign(gtk::Align::Center)
+            .popover(&menus::popover(&self.feed_items(thread)))
+            .css_classes(["flat", "circular"])
+            .build()
     }
 
-    pub fn feed_choices(self: &Rc<Self>, thread: &Value) -> Vec<ask::Choice<'static>> {
-        let run = |run: fn(Rc<Window>, Value)| -> Rc<dyn Fn()> {
+    /// The same for the menu of its row or card, in groups.
+    pub fn feed_items(self: &Rc<Self>, thread: &Value) -> menus::Groups {
+        let item = |icon, text: &str, run: fn(Rc<Window>, Value)| {
             let (w, thread) = (Rc::downgrade(self), thread.clone());
-            Rc::new(move || {
+            Item::new(icon, text, move || {
                 if let Some(w) = w.upgrade() {
                     run(w, thread.clone());
                 }
             })
         };
-        let mut items = vec![
-            (t("folders.rename.confirmButton"), run(Window::rename_feed)),
-            (t("feeds.folder"), run(Window::file_feed)),
+        let edit = vec![
+            item(
+                "document-edit-symbolic",
+                t("folders.rename.confirmButton"),
+                Window::rename_feed,
+            ),
+            item(
+                "emblem-system-symbolic",
+                t("settings.label"),
+                Window::feed_settings,
+            ),
+            item(
+                "edit-copy-symbolic",
+                t("common.copy"),
+                Window::copy_feed_address,
+            ),
         ];
+        let mut places = vec![item(
+            "folder-symbolic",
+            t("feeds.folder"),
+            Window::file_feed,
+        )];
         if !self.other_feed_accounts(thread).is_empty() {
-            items.push((t("threads.actions.moveTo"), run(Window::move_feed)));
+            places.push(item(
+                "go-jump-symbolic",
+                t("threads.actions.moveTo"),
+                Window::move_feed,
+            ));
         }
-        items.push((t("settings.label"), run(Window::feed_settings)));
-        items.push((t("common.copy"), run(Window::copy_feed_address)));
-        items.push((t("feeds.actions.deleteFeed"), run(Window::remove_feed)));
-        items
+        let gone = item(
+            "user-trash-symbolic",
+            t("feeds.actions.deleteFeed"),
+            Window::remove_feed,
+        );
+        vec![edit, places, vec![gone.danger()]]
     }
 
     /// The other feed accounts, by ID and name.

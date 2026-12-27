@@ -600,8 +600,11 @@ impl Window {
         // A reply belongs to its thread's account; from another address it
         // would land in that thread as a stranger. A draft lives in its
         // account's Drafts.
-        let bound = !draft.account.is_empty()
-            && (!draft.in_reply_to.is_empty() || opening.keeper.is_some());
+        let kept = opening
+            .keeper
+            .as_ref()
+            .is_some_and(|keeper| keeper.has_copy());
+        let bound = !draft.account.is_empty() && (!draft.in_reply_to.is_empty() || kept);
         if bound && !accounts.iter().any(|a| str_of(a, "id") == draft.account) {
             self.toasts.add_toast(adw::Toast::new(&tf(
                 "mobile.status.cantSignIn",

@@ -505,7 +505,7 @@ impl Window {
                 download.cancel();
                 return true;
             };
-            let (download, name) = (download.clone(), name.to_string());
+            let (download, name) = (download.clone(), crate::files::plain_name(name));
             glib::spawn_future_local(async move {
                 match ask::save_as(&w.window, t("chats.download"), &name).await {
                     Some(path) => {

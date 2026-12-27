@@ -7,7 +7,6 @@ use crate::compose::{address_name, bare_address, split_addresses};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
-use std::cell::RefCell;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -93,6 +92,8 @@ pub struct Actions {
     pub save: Save,
     /// Where the file under `key` is, once it is on this computer.
     pub file: FileAt,
+    /// Shows the picture with this key, among all of them.
+    pub look: Rc<dyn Fn(&str)>,
     /// Says something briefly.
     pub tell: Rc<dyn Fn(&str)>,
     /// Opens the contact with `address`.
@@ -338,6 +339,10 @@ pub fn thumbnail(path: &std::path::Path, size: i32) -> Option<gtk::gdk::Texture>
         return None;
     }
     let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, size, size, true).ok()?;
+    Some(texture_of(&pixbuf))
+}
+
+pub fn texture_of(pixbuf: &gtk::gdk_pixbuf::Pixbuf) -> gtk::gdk::Texture {
     let format = if pixbuf.has_alpha() {
         gtk::gdk::MemoryFormat::R8g8b8a8
     } else {
@@ -350,17 +355,15 @@ pub fn thumbnail(path: &std::path::Path, size: i32) -> Option<gtk::gdk::Texture>
         &pixbuf.read_pixel_bytes(),
         pixbuf.rowstride() as usize,
     );
-    Some(texture.upcast())
+    texture.upcast()
 }
 
-/// A picture's thumbnail: opens it in its app, with the way back to its
+/// A picture's thumbnail: shows it among the others, with the way back to its
 /// message beside it.
 fn picture(id: &str, file: &Value, actions: &Actions) -> gtk::Widget {
     let key = text(file, "key");
     let name = text(file, "filename");
     let path = (actions.file)(&key);
-    let launching: Rc<RefCell<Option<std::path::PathBuf>>> = Rc::default();
-    let found = launching.clone();
     let tile = gtk::Overlay::new();
     // A placeholder until the thumbnail is read, off the main thread, so a
     // conversation of large photos does not hold up the panel.
@@ -377,22 +380,12 @@ fn picture(id: &str, file: &Value, actions: &Actions) -> gtk::Widget {
         .build();
     open.add_css_class("flat");
     open.add_css_class("details-picture");
-    open.connect_clicked(move |button| {
-        let Some(path) = launching.borrow().clone() else {
-            return;
-        };
-        let window = button.root().and_downcast::<gtk::Window>();
-        gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
-            window.as_ref(),
-            gio::Cancellable::NONE,
-            |_| {},
-        );
-    });
+    let look = actions.look.clone();
+    open.connect_clicked(move |_| look(&key));
     let (stack, button) = (shown.downgrade(), open.downgrade());
     glib::spawn_future_local(async move {
         let loaded = match path.await {
             Some(path) => {
-                found.replace(Some(path.clone()));
                 // Twice the tile, for scaled displays.
                 let loaded = gio::spawn_blocking(move || thumbnail(&path, 160));
                 loaded.await.ok().flatten()

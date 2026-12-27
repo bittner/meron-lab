@@ -23,7 +23,7 @@ pub fn shown_list(lists: &Value, picked: &str) -> String {
 }
 
 /// A list's name in the switcher: one synced with an account says which.
-fn list_name(list: &Value) -> String {
+pub fn list_name(list: &Value) -> String {
     match str_of(list, "account") {
         account if account.is_empty() => str_of(list, "title"),
         account => format!("{} — {account}", str_of(list, "title")),

@@ -338,7 +338,11 @@ impl Pane {
             let link = card
                 .pick(x, y, gtk::PickFlags::DEFAULT)
                 .and_downcast::<gtk::Label>()
-                .and_then(|text| text.current_uri());
+                .and_then(|text| {
+                    let at = gtk::graphene::Point::new(x as f32, y as f32);
+                    let at = card.compute_point(&text, &at)?;
+                    crate::mail_actions::link_at(&text, (at.x(), at.y()))
+                });
             this.message_menu(&card, (x, y), &about, link.as_deref());
         });
         card.add_controller(click);

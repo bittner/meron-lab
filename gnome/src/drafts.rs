@@ -818,6 +818,20 @@ pub fn reopened(message: &Value) -> Draft {
     }
 }
 
+/// A message as a new one of its own, to change and send: not an answer to it,
+/// so it starts a conversation.
+pub fn as_new(message: &Value) -> Draft {
+    Draft {
+        from: String::new(),
+        bcc: String::new(),
+        in_reply_to: String::new(),
+        references: String::new(),
+        extra: json!({}),
+        secrecy: Secrecy::about(Some(message), Guard::Copied),
+        ..reopened(message)
+    }
+}
+
 /// Whether a draft's HTML says more than its text does.
 pub fn has_formatting(html: &str) -> bool {
     let html = html.to_lowercase();
@@ -867,6 +881,15 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_mail_edited_as_new_stays_locked() {
+        let new = as_new(&json!({ "body": "Hello", "crypto": { "encrypted": true } }));
+        assert_eq!(new.secrecy.guard, Guard::Copied);
+        assert!(new.secrecy.on);
+        assert_eq!(new.send_params()["encrypt"], true);
+        assert_eq!(as_new(&json!({})).secrecy, Secrecy::default());
+    }
+
+    #[test]
     fn ids_match_with_or_without_brackets() {
         assert!(same_id("<A@example.com>", "a@example.com"));
         assert!(!same_id("<a@example.com>", "<b@example.com>"));
@@ -880,5 +903,25 @@ mod tests {
         assert!(has_formatting(
             "<p><a href=\"https://example.com\">x</a></p>"
         ));
+    }
+
+    #[test]
+    fn a_message_edited_as_new_answers_nothing() {
+        let sent = json!({
+            "account_id": "a", "from_addr": "me@x.org", "to": "ann@x.org", "cc": "bo@x.org",
+            "bcc": "cy@x.org", "subject": "Hi", "body": "Hello", "in_reply_to": "<1@x>",
+            "references": "<0@x> <1@x>", "reply_to": "list@x.org",
+        });
+        let draft = as_new(&sent);
+        assert_eq!(
+            (draft.to.as_str(), draft.cc.as_str()),
+            ("ann@x.org", "bo@x.org")
+        );
+        assert_eq!(
+            (draft.subject.as_str(), draft.body.as_str()),
+            ("Hi", "Hello")
+        );
+        assert!(draft.in_reply_to.is_empty() && draft.references.is_empty());
+        assert!(draft.bcc.is_empty() && draft.extra == json!({}));
     }
 }

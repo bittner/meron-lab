@@ -35,6 +35,17 @@ fn nested(listed: &[Value], folder: &Value) -> usize {
         .count()
 }
 
+/// Whether one of the server's special folders sits under `folder`, which then
+/// can't be deleted with it.
+pub fn holds_special(listed: &[Value], folder: &Value) -> bool {
+    let delimiter = str_of(folder, "delimiter");
+    let under = format!("{}{delimiter}", str_of(folder, "name"));
+    !delimiter.is_empty()
+        && listed.iter().any(|other| {
+            str_of(other, "name").starts_with(&under) && str_of(other, "role") != "folder"
+        })
+}
+
 /// Where the folder shown went, given the `[old, new]` pairs of a rename.
 fn renamed_to(result: &Value, name: &str) -> Option<String> {
     result["renamed"]
@@ -95,6 +106,56 @@ impl Window {
         current: Option<&str>,
         run: impl Fn(Destination) + 'static,
     ) -> gtk::Popover {
+        let popover = gtk::Popover::new();
+        let closing = popover.downgrade();
+        let (content, filter, fill) = self.folder_choices(own, current, None, move |to| {
+            if let Some(popover) = closing.upgrade() {
+                popover.popdown();
+            }
+            run(to);
+        });
+        popover.set_child(Some(&content));
+        popover.connect_show(move |_| fill());
+        let clearing = filter.downgrade();
+        popover.connect_closed(move |_| {
+            if let Some(filter) = clearing.upgrade() {
+                filter.set_text("");
+            }
+        });
+        popover
+    }
+
+    /// The same as a page of a menu, to move there or to `copy`.
+    pub fn folder_page(
+        self: &Rc<Self>,
+        menu: &gtk::Popover,
+        ids: &MailThread,
+        copy: bool,
+        run: impl Fn(Destination) + 'static,
+    ) -> gtk::Widget {
+        let closing = menu.downgrade();
+        let at = Some(ids.folder.as_str());
+        let (content, _, fill) = self.folder_choices(&ids.account, at, Some(copy), move |to| {
+            if let Some(menu) = closing.upgrade() {
+                menu.popdown();
+            }
+            run(to);
+        });
+        // Room for names, before they are read.
+        content.set_size_request(240, -1);
+        fill();
+        content.upcast()
+    }
+
+    /// The folders, what narrows them, and what reads them. Whether the mail
+    /// stays where it is too is asked unless `copying` says.
+    fn folder_choices(
+        self: &Rc<Self>,
+        own: &str,
+        current: Option<&str>,
+        copying: Option<bool>,
+        run: impl Fn(Destination) + 'static,
+    ) -> (gtk::Box, gtk::SearchEntry, Rc<dyn Fn()>) {
         let (own, current) = (own.to_string(), current.map(str::to_string));
         let list = gtk::ListBox::new();
         list.add_css_class("navigation-sidebar");
@@ -111,26 +172,30 @@ impl Window {
             .max_content_height(420)
             .child(&list)
             .build();
+        scroll.add_css_class("folder-scroll");
         // The accounts to pick a folder of, its own first.
-        let mut accounts: Vec<(String, String)> = self
+        let mut accounts: Vec<String> = self
             .accounts
             .borrow()
             .iter()
             .filter(|account| !super::is_feeds(account))
-            .map(|account| (str_of(account, "id"), str_of(account, "display_name")))
+            .map(|account| str_of(account, "id"))
             .collect();
-        accounts.sort_by_key(|(id, _)| *id != own);
-        let names: Vec<&str> = accounts.iter().map(|(_, name)| name.as_str()).collect();
-        let account = gtk::DropDown::from_strings(&names);
+        accounts.sort_by_key(|id| *id != own);
+        let ids: Vec<&str> = accounts.iter().map(String::as_str).collect();
+        let account = gtk::DropDown::from_strings(&ids);
+        account.set_factory(Some(&self.account_lines(None)));
+        account.set_list_factory(Some(&self.account_lines(Some(&account))));
         account.set_visible(accounts.len() > 1);
         account.set_tooltip_text(Some(t("settings.account.account")));
         let copy = gtk::CheckButton::with_label(t("folders.keepHere"));
+        copy.set_active(copying == Some(true));
+        copy.set_visible(copying.is_none());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         content.append(&account);
         content.append(&filter);
         content.append(&scroll);
         content.append(&copy);
-        let popover = gtk::Popover::builder().child(&content).build();
 
         // Each row: how deep it is, its path, and the folder it stands for.
         type Row = (usize, String, Option<String>);
@@ -169,7 +234,7 @@ impl Window {
             let picked = choosing
                 .upgrade()
                 .and_then(|account| listed.get(account.selected() as usize).cloned())
-                .map_or(own.clone(), |(id, _)| id);
+                .unwrap_or_else(|| own.clone());
             let turn = asked.get().wrapping_add(1);
             asked.set(turn);
             // Another account's folders are no place to click meanwhile.
@@ -241,14 +306,6 @@ impl Window {
         });
         let filling = fill.clone();
         account.connect_selected_notify(move |_| filling());
-        popover.connect_show(move |_| fill());
-        let clearing = filter.downgrade();
-        popover.connect_closed(move |_| {
-            if let Some(filter) = clearing.upgrade() {
-                filter.set_text("");
-            }
-        });
-        let closing = popover.downgrade();
         list.connect_row_activated(move |_, row| {
             let picked = rows
                 .borrow()
@@ -257,9 +314,6 @@ impl Window {
             let Some((path, folder)) = picked else {
                 return;
             };
-            if let Some(popover) = closing.upgrade() {
-                popover.popdown();
-            }
             run(Destination {
                 account: rows_of.borrow().clone(),
                 folder,
@@ -267,7 +321,7 @@ impl Window {
                 copy: copy.is_active(),
             });
         });
-        popover
+        (content, filter, fill)
     }
 
     /// The account whose own folders the switcher shows.
@@ -283,18 +337,28 @@ impl Window {
         let Some(account) = self.folder_account() else {
             return;
         };
-        let w = self.clone();
+        let listed = self.account_folders.borrow().clone();
+        let listed = listed.map(|(_, listed)| listed).unwrap_or_default();
+        self.make_folder(&account, &listed, |_, _| {});
+    }
+
+    /// Make a folder in `account`, which has those `listed`, and go on with
+    /// its name on the server.
+    pub fn make_folder(
+        self: &Rc<Self>,
+        account: &str,
+        listed: &[Value],
+        then: impl FnOnce(&Rc<Window>, &str) + 'static,
+    ) {
+        let delimiter = listed
+            .iter()
+            .map(|folder| str_of(folder, "delimiter"))
+            .find(|delimiter| !delimiter.is_empty());
+        let hint = delimiter
+            .map(|d| tf("folders.subfolderHint", &[("delimiter", &d)]))
+            .unwrap_or_default();
+        let (w, account) = (self.clone(), account.to_string());
         glib::spawn_future_local(async move {
-            let delimiter = w
-                .account_folders
-                .borrow()
-                .iter()
-                .flat_map(|(_, listed)| listed)
-                .map(|folder| str_of(folder, "delimiter"))
-                .find(|delimiter| !delimiter.is_empty());
-            let hint = delimiter
-                .map(|d| tf("folders.subfolderHint", &[("delimiter", &d)]))
-                .unwrap_or_default();
             let Some(name) = w
                 .ask_name(
                     t("folders.newFolderOrLabel"),
@@ -308,11 +372,23 @@ impl Window {
             };
             let params = json!({ "account": account, "name": name });
             match w.core.call("folders.create", params).await {
-                Ok(_) => w.say(t("mobile.status.folderCreated")),
+                Ok(made) => {
+                    let folder = str_of(&made["folders"][0], "name");
+                    if !folder.is_empty() {
+                        then(&w, &folder);
+                    }
+                    w.say(t("mobile.status.folderCreated"));
+                }
                 Err(err) => w.say(&because(t("mobile.status.createFolderFailed"), &err)),
             }
-            w.reload_folders();
+            w.folders_changed();
         });
+    }
+
+    /// Read the folders again wherever they show.
+    fn folders_changed(self: &Rc<Self>) {
+        self.clone().reload_folders();
+        self.redraw_columns();
     }
 
     /// What can be done with one of the account's folders, beside it in the
@@ -376,20 +452,24 @@ impl Window {
         if role == "folder" {
             items.push((
                 t("folders.rename.confirmButton"),
-                run(Rc::new(|w, _, folder| w.rename_folder(folder))),
+                run(Rc::new(|w, account, folder| {
+                    w.rename_folder(account, folder)
+                })),
             ));
             items.push((
                 t("buttons.delete"),
-                run(Rc::new(|w, _, folder| w.delete_folder(folder))),
+                run(Rc::new(|w, account, folder| {
+                    let listed = w.account_folders.borrow().clone();
+                    let listed = listed.map(|(_, listed)| listed).unwrap_or_default();
+                    w.delete_folder(account, &listed, folder)
+                })),
             ));
         }
         crate::ask::menu("view-more-symbolic", t("common.more"), items)
     }
 
-    fn rename_folder(self: &Rc<Self>, folder: &Value) {
-        let Some(account) = self.folder_account() else {
-            return;
-        };
+    pub fn rename_folder(self: &Rc<Self>, account: &str, folder: &Value) {
+        let account = account.to_string();
         let (w, old, wire) = (self.clone(), shown_name(folder), str_of(folder, "name"));
         glib::spawn_future_local(async move {
             let title = tf("folders.rename.title", &[("folder", &old)]);
@@ -426,24 +506,15 @@ impl Window {
                     &err,
                 )),
             }
-            w.reload_folders();
+            w.folders_changed();
         });
     }
 
-    fn delete_folder(self: &Rc<Self>, folder: &Value) {
-        let Some(account) = self.folder_account() else {
-            return;
-        };
-        let under = self
-            .account_folders
-            .borrow()
-            .as_ref()
-            .map_or(0, |(_, listed)| nested(listed, folder));
+    /// Delete a folder of `account`, which has those `listed`.
+    pub fn delete_folder(self: &Rc<Self>, account: &str, listed: &[Value], folder: &Value) {
+        let (account, under) = (account.to_string(), nested(listed, folder));
         let (w, shown, wire) = (self.clone(), shown_name(folder), str_of(folder, "name"));
-        let feeds = matches!(
-            &*self.mailbox.borrow(),
-            Mailbox::Account { feeds: true, .. }
-        );
+        let feeds = crate::mcp::is_feeds(&account);
         glib::spawn_future_local(async move {
             let body = if feeds {
                 tf("folders.delete.feedsConfirmMessage", &[("folder", &shown)])
@@ -498,7 +569,7 @@ impl Window {
                     &err,
                 )),
             }
-            w.reload_folders();
+            w.folders_changed();
         });
     }
 
@@ -578,6 +649,20 @@ mod tests {
         assert_eq!(nested(&listed, &listed[3]), 0);
         // Without a delimiter, a "/" is part of the name.
         assert_eq!(nested(&listed, &json!({ "name": "Work" })), 0);
+    }
+
+    #[test]
+    fn a_folder_around_a_special_one_stays() {
+        let folder =
+            |name: &str, role: &str| json!({ "name": name, "delimiter": "/", "role": role });
+        let listed = [
+            folder("Work", "folder"),
+            folder("Work/Sent", "sent"),
+            folder("Home", "folder"),
+            folder("Home/A", "folder"),
+        ];
+        assert!(holds_special(&listed, &listed[0]));
+        assert!(!holds_special(&listed, &listed[2]));
     }
 
     #[test]

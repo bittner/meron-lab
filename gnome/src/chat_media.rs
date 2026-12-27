@@ -145,6 +145,27 @@ pub fn media_view(pane: &Rc<Pane>, message: i64, index: usize, media: &Value) ->
     place
 }
 
+/// Show the picture with `key` among those of the chat that are here, but for
+/// those still covered.
+fn show_pictures(pane: &Rc<Pane>, key: &str) {
+    let Some(w) = pane.window() else { return };
+    let mut all: Vec<Rc<MediaView>> = pane.media.borrow().values().cloned().collect();
+    all.sort_by_key(|view| (view.message, view.index));
+    let shots: Vec<crate::gallery::Shot> = all
+        .iter()
+        .filter(|view| is_picture(&view.media) && !view.covered.get())
+        .filter_map(|view| {
+            let key = view.file.borrow().clone();
+            let here = w.core.media_file(&key).is_some() && !w.core.is_elsewhere(&key);
+            let name = name_of(&view.media, view.message, &key);
+            here.then(|| w.file_shot(&key, &name, ""))
+        })
+        .collect();
+    if let Some(at) = shots.iter().position(|shot| shot.key == key) {
+        w.look_at(shots, at);
+    }
+}
+
 impl MediaView {
     pub fn is_in(&self, widget: &gtk::Box) -> bool {
         self.place.is_ancestor(widget)
@@ -278,10 +299,10 @@ impl MediaView {
             let key = self.file.borrow().clone();
             let named = name_of(&self.media, self.message, &key);
             w.drag_attachment(&button, &key, &named);
-            let w = Rc::downgrade(w);
+            let pane = Rc::downgrade(pane);
             button.connect_clicked(move |_| {
-                if let Some(w) = w.upgrade() {
-                    w.open_attachment(&key, &named);
+                if let Some(pane) = pane.upgrade() {
+                    show_pictures(&pane, &key);
                 }
             });
             return button;

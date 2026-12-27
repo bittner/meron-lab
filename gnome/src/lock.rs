@@ -28,8 +28,17 @@ pub enum Guard {
     Reply,
     /// The text of encrypted mail, passed on.
     Forward,
+    /// The text of encrypted mail, taken into a new message.
+    Copied,
     /// A draft that was saved encrypted.
     Draft,
+}
+
+impl Guard {
+    /// Whether the message holds decrypted text, so it only goes out encrypted.
+    fn stays(self) -> bool {
+        matches!(self, Guard::Forward | Guard::Copied)
+    }
 }
 
 /// How a message being written is protected.
@@ -60,7 +69,7 @@ impl Secrecy {
 
     /// What the core needs to hear.
     pub fn add_to(&self, params: &mut Value) {
-        if self.on || self.guard == Guard::Forward {
+        if self.on || self.guard.stays() {
             params["encrypt"] = json!(true);
             return;
         }
@@ -143,7 +152,7 @@ impl State {
             let given_up = if keys.enabled {
                 secrecy.guard == Guard::Nothing && !keys.own_unusable && !keys.missing.is_empty()
             } else {
-                secrecy.guard != Guard::Forward && secrecy.guard != Guard::Draft
+                !secrecy.guard.stays() && secrecy.guard != Guard::Draft
             };
             if given_up {
                 secrecy.on = false;
@@ -175,7 +184,7 @@ impl State {
             };
         }
         match secrecy.guard {
-            Guard::Forward => Press::Nothing,
+            Guard::Forward | Guard::Copied => Press::Nothing,
             Guard::Reply => Press::Ask(t("crypto.toggle.offMessage")),
             Guard::Draft => Press::Ask(t("crypto.toggle.offDraftMessage")),
             Guard::Nothing => Press::Off,
@@ -191,10 +200,10 @@ impl State {
             return Some(t("crypto.keysUnchecked").into());
         };
         if !keys.enabled {
-            return Some(if self.secrecy.guard == Guard::Forward {
-                t("crypto.toggle.forwardLocked").into()
-            } else {
-                t("crypto.draftNeedsKey").into()
+            return Some(match self.secrecy.guard {
+                Guard::Forward => t("crypto.toggle.forwardLocked").into(),
+                Guard::Copied => t("crypto.toggle.decryptedLocked").into(),
+                _ => t("crypto.draftNeedsKey").into(),
             });
         }
         if keys.own_unusable {
@@ -228,6 +237,7 @@ impl State {
             }
             return match secrecy.guard {
                 Guard::Forward => t("crypto.toggle.forwardLocked").into(),
+                Guard::Copied => t("crypto.toggle.decryptedLocked").into(),
                 _ => t("crypto.toggle.on").into(),
             };
         }
@@ -729,7 +739,7 @@ mod tests {
 
     #[test]
     fn decrypted_text_never_loses_its_lock_by_itself() {
-        for guard in [Guard::Reply, Guard::Forward, Guard::Draft] {
+        for guard in [Guard::Reply, Guard::Forward, Guard::Copied, Guard::Draft] {
             let mut held = state(guard, true, keys(&["bob@example.org"]));
             held.settle(true, true);
             assert!(held.secrecy.on, "{guard:?}");
@@ -755,7 +765,7 @@ mod tests {
         reply.secrecy.user_off = true;
         reply.settle(false, true);
         assert!(!reply.secrecy.on, "the user took it off");
-        for guard in [Guard::Forward, Guard::Draft] {
+        for guard in [Guard::Forward, Guard::Copied, Guard::Draft] {
             let mut held = state(guard, true, off());
             held.settle(true, true);
             assert!(held.secrecy.on && held.held_up().is_some(), "{guard:?}");
@@ -763,16 +773,17 @@ mod tests {
     }
 
     #[test]
-    fn a_forward_is_never_sent_open() {
-        let forward = state(Guard::Forward, true, keys(&[]));
-        assert_eq!(forward.press(), Press::Nothing);
-        let mut params = json!({});
-        Secrecy {
-            guard: Guard::Forward,
-            ..Secrecy::default()
+    fn decrypted_text_is_never_sent_open() {
+        for guard in [Guard::Forward, Guard::Copied] {
+            assert_eq!(state(guard, true, keys(&[])).press(), Press::Nothing);
+            let mut params = json!({});
+            Secrecy {
+                guard,
+                ..Secrecy::default()
+            }
+            .add_to(&mut params);
+            assert_eq!(params, json!({ "encrypt": true }), "{guard:?}");
         }
-        .add_to(&mut params);
-        assert_eq!(params, json!({ "encrypt": true }));
     }
 
     #[test]

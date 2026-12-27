@@ -538,6 +538,33 @@ impl Window {
         });
     }
 
+    /// One message in a window of its own, `about` under its subject. Not
+    /// shown yet.
+    fn message_window(self: &Rc<Self>, message: &Value, about: &str) -> adw::Window {
+        let subject = str_of(message, "subject");
+        let (window, view) = self.beside_window(titled(&subject), (820, 720), "");
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        let title = super::label(titled(&subject), &["title-3"]);
+        title.set_wrap(true);
+        column.append(&title);
+        let scroll = scrolled(&readable(&column, "conversation"));
+        let (bodies, shown) = Bodies::new(&scroll, false);
+        let search = ThreadSearch::new(&bodies);
+        let row = self.bubble(message, true, &bodies, &search, Default::default());
+        column.append(&row);
+        let header = adw::HeaderBar::new();
+        header.set_title_widget(Some(&adw::WindowTitle::new(titled(&subject), about)));
+        view.add_top_bar(&header);
+        view.set_content(Some(&shown));
+        window
+    }
+
+    /// Show one message of a conversation by itself.
+    pub fn open_message(self: &Rc<Self>, message: &Value) {
+        self.message_window(message, &super::reader::sender_name(message))
+            .present();
+    }
+
     // feature: mail.open-eml
     /// Show a message kept as a file, in a window of its own.
     pub fn open_eml(self: &Rc<Self>, path: PathBuf) {
@@ -566,25 +593,8 @@ impl Window {
                     return w.say(&because(t("mobile.status.openMessageFailed"), &err));
                 }
             };
-            let subject = str_of(&message, "subject");
-            let (window, view) = w.beside_window(titled(&subject), (820, 720), "");
-            let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
-            let title = super::label(titled(&subject), &["title-3"]);
-            title.set_wrap(true);
-            column.append(&title);
-            let scroll = scrolled(&readable(&column, "conversation"));
-            let (bodies, shown) = Bodies::new(&scroll, false);
-            let search = ThreadSearch::new(&bodies);
-            let row = w.bubble(&message, true, &bodies, &search, None::<fn()>);
-            column.append(&row);
-            let header = adw::HeaderBar::new();
             let file = path.file_name().map(|name| name.to_string_lossy());
-            header.set_title_widget(Some(&adw::WindowTitle::new(
-                titled(&subject),
-                &file.unwrap_or_default(),
-            )));
-            view.add_top_bar(&header);
-            view.set_content(Some(&shown));
+            let window = w.message_window(&message, &file.unwrap_or_default());
             // Its attachments last as long as it is open.
             window.connect_destroy(move |_| {
                 let _ = std::fs::remove_dir_all(&dir);

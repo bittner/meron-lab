@@ -256,6 +256,50 @@ const CSS: &str = r#"
   background: alpha(currentColor, 0.1);
 }
 /* A message's own menu keeps its time line as low as it was. */
+/* What a right click offers: closer together than buttons are, as a menu. */
+.menu-list > contents {
+  padding: 6px 0;
+}
+/* On the pages, which are cut off at their edges. */
+.menu-list > contents > stack > box {
+  padding: 0 6px;
+}
+.menu-list button.flat {
+  min-height: 22px;
+  padding: 5px 10px;
+  font-weight: normal;
+}
+.menu-list button.flat.danger {
+  color: var(--error-color);
+}
+.menu-list separator.horizontal {
+  margin: 5px 0;
+}
+/* Folders to pick from: out to the edges of what they are in, where the
+   scrollbar belongs. */
+popover > contents .folder-scroll {
+  /* More than the margins take off: none reports a width below nothing. */
+  min-width: 40px;
+  margin-left: -8px;
+  margin-right: -8px;
+}
+.menu-list > contents .folder-scroll {
+  margin-left: -6px;
+  margin-right: -6px;
+}
+/* Pictures, on dark whatever the style. */
+.gallery {
+  --headerbar-bg-color: transparent;
+  --headerbar-fg-color: #fff;
+  background: #1c1c1f;
+  color: #fff;
+}
+.gallery-turn {
+  margin: 12px;
+}
+.gallery-caption {
+  padding: 8px 18px 12px;
+}
 .message-menu,
 .message-menu > button {
   min-height: 20px;

@@ -290,7 +290,7 @@ impl Window {
     }
 
     /// Point the column at another folder, as the same column otherwise.
-    fn switch_column(self: &Rc<Self>, from: &ColumnSpec, to: ColumnSpec) {
+    pub(super) fn switch_column(self: &Rc<Self>, from: &ColumnSpec, to: ColumnSpec) {
         let board = self.columns_shown();
         if stands(&to, from, &board) != Stands::Free || !board.contains(from) {
             return;
@@ -304,6 +304,7 @@ impl Window {
                 columns[at] = to.clone();
             }
         });
+        self.move_own_filters(&[(from.clone(), to.clone())]);
         self.redraw_switched(from, &to);
     }
 }

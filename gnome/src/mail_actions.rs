@@ -5,13 +5,14 @@
 use super::compose::Draft;
 use super::i18n::{Msg, because, msg, t, tf};
 use super::mcp::is_feeds;
-use super::reader::MailThread;
+use super::menus::{self, Item};
+use super::reader::{Among, MailThread};
 use super::{Load, Mailbox, Shown, Window, ask, label, str_of};
 use adw::prelude::*;
 use base64::Engine as _;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use webkit::prelude::WebViewExt;
@@ -67,6 +68,63 @@ const QUOTE: Msg = msg("chat.actions.quoteInReply");
 /// box below.
 pub const CHOOSE: &str = "reply.choose";
 
+/// What a message's menu marks it as.
+#[derive(Clone, Copy)]
+enum Mark {
+    Read(bool),
+    Star(bool),
+}
+
+/// The core's name for one message of the conversation `ids`, wherever it is.
+fn one_of(ids: &MailThread, message: &Value) -> Value {
+    json!({
+        "thread_id": ids.thread_id(),
+        "folder": message["folder_id"],
+        "message_ids": [message["id"]],
+    })
+}
+
+/// What came encrypted isn't quoted, and what came from a file has no account
+/// to answer from.
+fn may_quote_from(message: &Value) -> bool {
+    message["crypto"]["encrypted"] != true
+        && !str_of(message, "account_id").is_empty()
+        && !crate::reader::is_draft(message)
+}
+
+/// The link in `label` at a place in it. A label to select in only tells of
+/// the one its cursor is in, so that goes there. What is selected stays.
+pub fn link_at(label: &gtk::Label, (x, y): (f32, f32)) -> Option<String> {
+    let (left, top) = label.layout_offsets();
+    let layout = label.layout();
+    let unit = gtk::pango::SCALE;
+    let (inside, index, _) = layout.xy_to_index((x as i32 - left) * unit, (y as i32 - top) * unit);
+    if !inside {
+        return None;
+    }
+    let text = layout.text();
+    let at = text.get(..index as usize)?.chars().count() as i32;
+    let picked = label.selection_bounds();
+    label.select_region(at, at);
+    let link = label.current_uri();
+    if let Some((start, end)) = picked {
+        label.select_region(start, end);
+    }
+    link.map(|link| link.to_string())
+}
+
+/// The text selected in `label`.
+fn picked_in(label: &gtk::Label) -> String {
+    let Some((start, end)) = label.selection_bounds() else {
+        return String::new();
+    };
+    let text = label.text();
+    text.chars()
+        .skip(start.max(0) as usize)
+        .take((end - start).max(0) as usize)
+        .collect()
+}
+
 /// Offer it in a plain text's own menu, for what is selected in it.
 fn quote_from_label(label: &gtk::Label, quote: impl Fn(&str) + 'static) {
     let menu = gio::Menu::new();
@@ -76,15 +134,7 @@ fn quote_from_label(label: &gtk::Label, quote: impl Fn(&str) + 'static) {
     let from = label.downgrade();
     action.connect_activate(move |_, _| {
         let Some(label) = from.upgrade() else { return };
-        let picked = label.selection_bounds().map(|(start, end)| {
-            let text = label.text();
-            let count = (end - start).max(0) as usize;
-            text.chars()
-                .skip(start.max(0) as usize)
-                .take(count)
-                .collect()
-        });
-        let picked: String = picked.unwrap_or_default();
+        let picked = picked_in(&label);
         quote(&picked);
     });
     let group = gio::SimpleActionGroup::new();
@@ -137,6 +187,23 @@ fn quote_from_page(page: &webkit::WebView, quote: impl Fn(&str) + 'static) {
     });
 }
 
+/// How many tags a menu lists, unless a conversation has more of its own.
+const MOST_TAGS: usize = 8;
+
+/// The tags to list for a conversation with `had`: those, then the ones of
+/// `known` used most.
+fn tags_to_offer(had: &[String], known: &[Value]) -> Vec<String> {
+    let mut others: Vec<(u64, String)> = known
+        .iter()
+        .map(|tag| (tag["count"].as_u64().unwrap_or(0), str_of(tag, "tag")))
+        .filter(|(_, tag)| !had.contains(tag))
+        .collect();
+    others.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let room = MOST_TAGS.saturating_sub(had.len());
+    let others = others.into_iter().take(room).map(|(_, tag)| tag);
+    had.iter().cloned().chain(others).collect()
+}
+
 /// A tag as a small pill.
 pub fn tag_pill(tag: &str) -> gtk::Label {
     let pill = label(tag, &["caption", "tag"]);
@@ -146,59 +213,410 @@ pub fn tag_pill(tag: &str) -> gtk::Label {
 
 impl Window {
     /// What can be done with one message, beside its time.
-    pub fn message_menu(self: &Rc<Self>, message: &Value) -> gtk::MenuButton {
-        let run = |run: fn(&Rc<Window>, &Value)| -> Rc<dyn Fn()> {
+    pub fn message_menu(self: &Rc<Self>, message: &Value, among: &Among) -> gtk::MenuButton {
+        let menu = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text(t("chat.moreMessageActions"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular", "message-menu"])
+            .build();
+        let (w, message, among) = (Rc::downgrade(self), message.clone(), among.clone());
+        menu.set_create_popup_func(move |button| {
+            if let Some(w) = w.upgrade() {
+                let menu = w.message_popover(&message, &among, button.upcast_ref());
+                button.set_popover(Some(&menu));
+            }
+        });
+        menu
+    }
+
+    /// The menu of a message, asked for from `at` in its card.
+    fn message_popover(
+        self: &Rc<Self>,
+        message: &Value,
+        among: &Among,
+        at: &gtk::Widget,
+    ) -> gtk::Popover {
+        // Read or starred since it was drawn, which draws nothing again.
+        let message = among.now(message);
+        let menu = menus::popover(&self.message_items(&message, among, at));
+        // The core says which can be reacted to.
+        if message["can_react"] == true {
+            menus::put_above(&menu, &self.reaction_picker(&message, &menu));
+        }
+        menu
+    }
+
+    /// What the menu of a message holds, in groups, as in Meron.
+    fn message_items(
+        self: &Rc<Self>,
+        message: &Value,
+        among: &Among,
+        at: &gtk::Widget,
+    ) -> menus::Groups {
+        let item = |icon, text: &str, run: fn(&Rc<Window>, &Value)| {
             let (w, message) = (Rc::downgrade(self), message.clone());
-            Rc::new(move || {
+            Item::new(icon, text, move || {
                 if let Some(w) = w.upgrade() {
                     run(&w, &message);
                 }
             })
         };
-        let mut items: Vec<ask::Choice> = Vec::new();
-        let at = Rc::new(glib::WeakRef::<gtk::MenuButton>::new());
+        let marked = |icon, text: &str, change: Mark| {
+            let (w, message, among) = (Rc::downgrade(self), message.clone(), among.clone());
+            Item::new(icon, text, move || {
+                if let Some(w) = w.upgrade() {
+                    w.mark_message(&message, &among, change);
+                }
+            })
+        };
+        let draft = crate::reader::is_draft(message);
         // One read from a file is in no account to answer from.
-        if !str_of(message, "account_id").is_empty() {
+        let kept = !str_of(message, "account_id").is_empty();
+        let whole = message["body_missing"] != true;
+        // On the server, or in local folders: not one still being sent.
+        let stored = crate::message_window::raw_of(message).is_some();
+
+        let mut open = Vec::new();
+        if let Some(edit) = among.edit.clone() {
+            let text = t("chat.actions.openDraft");
+            open.push(Item::new("document-edit-symbolic", text, move || edit()));
+        } else if among.ids.is_some() {
+            open.push(item(
+                "window-new-symbolic",
+                t("threads.actions.openInNewWindow"),
+                Window::open_message,
+            ));
+        }
+
+        let mut marks = Vec::new();
+        if stored && among.ids.is_some() {
+            marks.push(if message["unread"] == true {
+                let text = t("threads.actions.markAsRead");
+                marked("mail-read-symbolic", text, Mark::Read(true))
+            } else {
+                let text = t("threads.actions.markAsUnread");
+                marked("mail-unread-symbolic", text, Mark::Read(false))
+            });
+            marks.push(if message["starred"] == true {
+                marked("starred-symbolic", t("chat.unstar"), Mark::Star(false))
+            } else {
+                marked("non-starred-symbolic", t("chat.star"), Mark::Star(true))
+            });
+        }
+
+        let mut answers = Vec::new();
+        if kept && !draft {
             // From the box below its conversation, where it is in one.
-            let (w, at, answered) = (Rc::downgrade(self), at.clone(), message.clone());
-            items.push((
+            let (w, at, answered) = (Rc::downgrade(self), at.downgrade(), message.clone());
+            answers.push(Item::new(
+                "mail-reply-sender-symbolic",
                 t("chat.actions.reply"),
-                Rc::new(move || {
+                move || {
                     let known = !str_of(&answered, "message_id").is_empty();
-                    let chosen = at.upgrade().filter(|_| known).is_some_and(|menu| {
+                    let chosen = at.upgrade().filter(|_| known).is_some_and(|at| {
                         let id = str_of(&answered, "id").to_variant();
-                        menu.activate_action(CHOOSE, Some(&id)).is_ok()
+                        at.activate_action(CHOOSE, Some(&id)).is_ok()
                     });
                     if let Some(w) = w.upgrade().filter(|_| !chosen) {
                         w.answer_one(&answered, Draft::reply, "");
                     }
-                }),
+                },
             ));
             if !super::compose::reply_all_extras(std::slice::from_ref(message)).is_empty() {
-                items.push((t("chat.actions.replyAll"), run(Window::reply_all_to)));
+                answers.push(item(
+                    "mail-reply-all-symbolic",
+                    t("chat.actions.replyAll"),
+                    Window::reply_all_to,
+                ));
             }
-            items.push((t("chat.actions.forward"), run(Window::forward_one)));
+            answers.push(item(
+                "mail-forward-symbolic",
+                t("chat.actions.forward"),
+                Window::forward_one,
+            ));
+            if whole {
+                answers.push(item(
+                    "document-edit-symbolic",
+                    t("chat.actions.editAsNewMessage"),
+                    Window::edit_as_new,
+                ));
+            }
         }
+
+        let mut text = Vec::new();
         if let Some(translate) = self.translate_choice(message) {
-            items.push((t("chat.actions.translate"), translate));
+            text.push(Item::new(
+                "preferences-desktop-locale-symbolic",
+                t("chat.actions.translate"),
+                move || translate(),
+            ));
         }
-        if crate::message_window::raw_of(message).is_some() && self.core.offers("messages.saveRaw")
-        {
-            items.push((t("chat.actions.showOriginal"), run(Window::view_source)));
-            items.push((t("chat.actions.saveAsEml"), run(Window::save_message)));
+        if whole && !str_of(message, "body").trim().is_empty() {
+            text.push(item(
+                "edit-copy-symbolic",
+                t("chat.copyMessageText"),
+                |w, message| {
+                    let text = str_of(message, "body");
+                    gtk::prelude::WidgetExt::display(&w.window)
+                        .clipboard()
+                        .set_text(text.trim());
+                    w.say(t("common.copied"));
+                },
+            ));
         }
-        items.push((t("chat.actions.print"), run(Window::print_message)));
-        let menu = ask::menu("view-more-symbolic", t("chat.moreMessageActions"), items);
-        at.set(Some(&menu));
-        menu.add_css_class("message-menu");
-        // The core says which can be reacted to.
-        if message["can_react"] == true
-            && let Some(popover) = menu.popover()
-            && let Some(items) = popover.child().and_downcast::<gtk::Box>()
-        {
-            items.prepend(&self.reaction_picker(message, popover.upcast_ref()));
+        if stored && self.core.offers("messages.saveRaw") {
+            text.push(item(
+                "document-save-symbolic",
+                t("chat.actions.saveAsEml"),
+                Window::save_message,
+            ));
+            text.push(item(
+                "text-x-generic-symbolic",
+                t("chat.actions.showOriginal"),
+                Window::view_source,
+            ));
         }
-        menu
+        text.push(item(
+            "document-print-symbolic",
+            t("chat.actions.print"),
+            Window::print_message,
+        ));
+
+        let mut gone = Vec::new();
+        if stored && among.ids.is_some() {
+            let name = if draft {
+                t("chat.actions.discardDraft")
+            } else {
+                t("chat.actions.deleteMessage")
+            };
+            let (w, message, among) = (Rc::downgrade(self), message.clone(), among.clone());
+            let delete = Item::new("user-trash-symbolic", name, move || {
+                if let Some(w) = w.upgrade() {
+                    w.delete_message(&message, &among);
+                }
+            });
+            gone.push(delete.danger());
+        }
+        vec![open, marks, answers, text, gone]
+    }
+
+    /// Offer the menu of a message where its card is right-clicked, or held on
+    /// a touch screen. On a link or on text picked, it is of those instead.
+    /// `page` is its web view, whose own menu stays for what is in it.
+    pub fn offer_message_menu(
+        self: &Rc<Self>,
+        message: &Value,
+        among: &Among,
+        card: &gtk::Box,
+        page: Option<&webkit::WebView>,
+    ) {
+        // Ahead of the text, which has a menu of its own.
+        let click = gtk::GestureClick::builder()
+            .button(3)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        // Where it was pressed last, which WebKit doesn't say.
+        let pressed = Rc::new(Cell::new((0.0, 0.0)));
+        let (w, of, all, at) = (
+            Rc::downgrade(self),
+            message.clone(),
+            among.clone(),
+            pressed.clone(),
+        );
+        click.connect_pressed(move |click, _, x, y| {
+            let (Some(w), Some(card)) = (w.upgrade(), click.widget()) else {
+                return;
+            };
+            at.set((x, y));
+            let on = card.pick(x, y, gtk::PickFlags::DEFAULT);
+            if on.as_ref().is_some_and(|on| on.is::<webkit::WebView>()) {
+                return;
+            }
+            click.set_state(gtk::EventSequenceState::Claimed);
+            let menu = on
+                .and_downcast::<gtk::Label>()
+                .and_then(|text| {
+                    let at = gtk::graphene::Point::new(x as f32, y as f32);
+                    let at = card.compute_point(&text, &at)?;
+                    w.passage_menu(&of, &text, (at.x(), at.y()))
+                })
+                .unwrap_or_else(|| w.message_popover(&of, &all, &card));
+            menus::show_in(&menu, &card, (x, y));
+        });
+        card.add_controller(click);
+        let press = gtk::GestureLongPress::builder().touch_only(true).build();
+        let (w, of, all) = (Rc::downgrade(self), message.clone(), among.clone());
+        press.connect_pressed(move |press, x, y| {
+            if let (Some(w), Some(card)) = (w.upgrade(), press.widget()) {
+                press.set_state(gtk::EventSequenceState::Claimed);
+                menus::show_in(&w.message_popover(&of, &all, &card), &card, (x, y));
+            }
+        });
+        card.add_controller(press);
+        let Some(page) = page else { return };
+        let (w, of, all) = (Rc::downgrade(self), message.clone(), among.clone());
+        let card = card.downgrade();
+        page.connect_context_menu(move |_, menu, hit| {
+            if hit.context_is_selection() || hit.context_is_link() || hit.context_is_image() {
+                // Nothing left to offer: no empty menu.
+                return menu.n_items() == 0;
+            }
+            let (Some(w), Some(card)) = (w.upgrade(), card.upgrade()) else {
+                return true;
+            };
+            let menu = w.message_popover(&of, &all, card.upcast_ref());
+            menus::show_in(&menu, card.upcast_ref(), pressed.get());
+            true
+        });
+    }
+
+    /// The menu of the link under the pointer in `text`, or of what is picked
+    /// in it. None where there is neither.
+    fn passage_menu(
+        self: &Rc<Self>,
+        message: &Value,
+        text: &gtk::Label,
+        at: (f32, f32),
+    ) -> Option<gtk::Popover> {
+        let mut groups = Vec::new();
+        if let Some(link) = link_at(text, at) {
+            let (w, url) = (Rc::downgrade(self), link.clone());
+            let open = Item::new(
+                "window-new-symbolic",
+                t("chat.actions.openLink"),
+                move || {
+                    if let Some(w) = w.upgrade() {
+                        super::open_uri(&w.front_window(), &url);
+                    }
+                },
+            );
+            let clipboard = text.clipboard();
+            let copy = Item::new(
+                "edit-copy-symbolic",
+                t("chat.actions.copyLinkAddress"),
+                move || clipboard.set_text(&link),
+            );
+            groups.push(vec![open, copy]);
+        }
+        let picked = picked_in(text);
+        if !picked.trim().is_empty() {
+            let (clipboard, passage) = (text.clipboard(), picked.clone());
+            let mut group = vec![Item::new(
+                "edit-copy-symbolic",
+                t("common.copy"),
+                move || clipboard.set_text(&passage),
+            )];
+            if may_quote_from(message) {
+                let (w, of, from) = (Rc::downgrade(self), message.clone(), text.downgrade());
+                group.push(Item::new(
+                    "mail-reply-sender-symbolic",
+                    QUOTE.t(),
+                    move || {
+                        if let (Some(w), Some(from)) = (w.upgrade(), from.upgrade()) {
+                            w.quote_in_reply(&of, &picked, from.upcast_ref());
+                        }
+                    },
+                ));
+            }
+            groups.push(group);
+        }
+        (!groups.is_empty()).then(|| menus::popover(&groups))
+    }
+
+    /// Mark one message of a conversation, and leave the others.
+    fn mark_message(self: &Rc<Self>, message: &Value, among: &Among, mark: Mark) {
+        let Some(ids) = &among.ids else { return };
+        let mut params = one_of(ids, message);
+        let method = match mark {
+            Mark::Read(seen) => {
+                params["seen"] = json!(seen);
+                "mail.markRead"
+            }
+            Mark::Star(starred) => {
+                params["starred"] = json!(starred);
+                "mail.markStarred"
+            }
+        };
+        among.note(message, |message| match mark {
+            Mark::Read(seen) => {
+                message["unread"] = json!(!seen);
+                message["seen"] = json!(seen);
+            }
+            Mark::Star(starred) => message["starred"] = json!(starred),
+        });
+        let (w, account) = (self.clone(), ids.account.clone());
+        glib::spawn_future_local(async move {
+            if let Err(err) = w.core.call(method, params).await {
+                w.say(&because(t("mobile.status.messageUpdateFailed"), &err));
+            }
+            // As it is in the store, whichever way it went.
+            w.conversations_changed(&json!({ "account": account }));
+            w.reload_quiet();
+        });
+    }
+
+    /// Move one message of a conversation to Trash, or delete it for good
+    /// where it is there already. A draft is discarded.
+    fn delete_message(self: &Rc<Self>, message: &Value, among: &Among) {
+        let Some(ids) = among.ids.clone() else { return };
+        let (w, message, among) = (self.clone(), message.clone(), among.clone());
+        glib::spawn_future_local(async move {
+            // None once the conversation is no longer shown where this began.
+            let others = || {
+                among.messages.upgrade().map(|messages| {
+                    let messages = messages.borrow();
+                    messages.iter().any(|one| one["id"] != message["id"])
+                })
+            };
+            let had_others = others().unwrap_or(true);
+            let draft = crate::reader::is_draft(&message);
+            let forever = draft || ids.account == "local" || message["folder_role"] == "trash";
+            let (title, action) = if draft {
+                (
+                    t("mobile.compose.discardDraftTitle"),
+                    t("chat.actions.discardDraft"),
+                )
+            } else if forever {
+                (
+                    t("chat.actions.deleteMessage"),
+                    t("threads.actions.deleteForever"),
+                )
+            } else {
+                (
+                    t("chat.actions.deleteMessage"),
+                    t("threads.actions.moveToTrash"),
+                )
+            };
+            let body = if forever {
+                t("mobile.compose.discardDraftText")
+            } else {
+                ""
+            };
+            if !ask::confirm(&w.front(), title, body, action, true).await {
+                return;
+            }
+            let result = match w.core.call("mail.delete", one_of(&ids, &message)).await {
+                Ok(result) => result,
+                Err(err) => return w.say(&err),
+            };
+            let trashed = !str_of(&result, "trash").is_empty() && result["permanent"] != true;
+            w.say(if trashed {
+                t("mail.toast.messageMovedToTrash")
+            } else if draft {
+                t("mail.toast.draftDiscarded")
+            } else {
+                t("chat.messageDeleted")
+            });
+            // The last of its conversation takes that with it.
+            if others().unwrap_or(had_others) {
+                w.conversations_changed(&json!({ "account": ids.account }));
+            } else {
+                let id = ids.thread_id();
+                w.close_tabs(|open| open == id);
+            }
+            w.reload_quiet();
+        });
     }
 
     fn reply_all_to(self: &Rc<Self>, message: &Value) {
@@ -211,12 +629,7 @@ impl Window {
 
     /// Offer "Quote in Reply" for text picked in a message shown in `body`.
     pub fn offer_quoting(self: &Rc<Self>, message: &Value, body: &gtk::Widget) {
-        // What came encrypted isn't quoted, and what came from a file has no
-        // account to answer from.
-        if message["crypto"]["encrypted"] == true
-            || str_of(message, "account_id").is_empty()
-            || crate::reader::is_draft(message)
-        {
+        if !may_quote_from(message) {
             return;
         }
         let mut look = vec![body.clone()];
@@ -315,6 +728,92 @@ impl Window {
         };
         line.draw(self);
         line
+    }
+
+    /// A page of a conversation's menu: `tags`, those it has, and the ones
+    /// used most, each a click to put on or take off, and a way to more.
+    pub fn tag_page(
+        self: &Rc<Self>,
+        menu: &gtk::Popover,
+        ids: &MailThread,
+        tags: &Rc<RefCell<Vec<String>>>,
+    ) -> gtk::Box {
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let (w, ids, tags) = (Rc::downgrade(self), ids.clone(), tags.clone());
+        let fill = {
+            let (page, menu) = (page.downgrade(), menu.downgrade());
+            move |known: &[Value]| {
+                let (Some(page), Some(menu)) = (page.upgrade(), menu.upgrade()) else {
+                    return;
+                };
+                let had = tags.borrow().clone();
+                let rows = tags_to_offer(&had, known)
+                    .into_iter()
+                    .map(|tag| {
+                        let on = had.contains(&tag);
+                        let (w, ids, tags) = (w.clone(), ids.clone(), tags.clone());
+                        let name = tag.clone();
+                        Item::turn("meron-tag-symbolic", &name, on, move |on| {
+                            if let Some(w) = w.upgrade() {
+                                w.turn_tag(&ids, &tag, on, &tags);
+                            }
+                        })
+                    })
+                    .collect();
+                let (w, ids, tags) = (w.clone(), ids.clone(), tags.clone());
+                let other = Item::new("list-add-symbolic", t("tags.placeholder"), move || {
+                    if let Some(w) = w.upgrade() {
+                        w.edit_tags(&ids, &w.tag_line(&ids.account, tags.borrow().clone()));
+                    }
+                });
+                menus::fill(&page, &menu, &vec![rows, vec![other]]);
+            }
+        };
+        fill(&[]);
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            match w.core.call("mail.tagList", json!({})).await {
+                Ok(known) => fill(known["tags"].as_array().map_or(&[], Vec::as_slice)),
+                Err(err) => w.say(&err),
+            }
+        });
+        page
+    }
+
+    /// Put `tag` on a conversation that has `tags`, or take it off.
+    fn turn_tag(
+        self: &Rc<Self>,
+        ids: &MailThread,
+        tag: &str,
+        on: bool,
+        tags: &Rc<RefCell<Vec<String>>>,
+    ) {
+        let (add, remove) = if on {
+            (vec![tag], vec![])
+        } else {
+            (vec![], vec![tag])
+        };
+        let params = json!({
+            "thread_id": ids.thread_id(),
+            "folder": ids.folder,
+            "add": add,
+            "remove": remove,
+        });
+        let (w, tags) = (self.clone(), tags.clone());
+        let account = ids.account.clone();
+        glib::spawn_future_local(async move {
+            match w.core.call("mail.setTags", params).await {
+                Ok(result) => {
+                    let now = result["tags"].as_array().into_iter().flatten();
+                    let now = now.filter_map(|tag| tag.as_str().map(str::to_string));
+                    tags.replace(now.collect());
+                    // One open shows them too.
+                    w.conversations_changed(&json!({ "account": account }));
+                }
+                Err(err) => w.say(&err),
+            }
+            w.reload_quiet();
+        });
     }
 
     // feature: mail.tags
@@ -537,7 +1036,7 @@ impl Window {
                     &err,
                 )),
             }
-            w.clone().load_threads(Load::Quiet);
+            w.clone().reload_quiet();
             w.reload_folders();
         });
     }
@@ -703,6 +1202,18 @@ mod tests {
         assert_eq!(with_replaced(&tags, "a", Some("b")), ["b"]);
         assert_eq!(with_replaced(&tags, "a", None), ["b"]);
         assert_eq!(with_replaced(&tags, "x", Some("y")), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_menu_lists_its_own_tags_then_the_most_used() {
+        let known: Vec<Value> = (0..12)
+            .map(|n| json!({ "tag": format!("t{n:02}"), "count": n }))
+            .collect();
+        let had = ["t01".to_string()];
+        let offered = tags_to_offer(&had, &known);
+        assert_eq!(offered.len(), MOST_TAGS);
+        assert_eq!(offered[..3], ["t01", "t11", "t10"]);
+        assert_eq!(tags_to_offer(&had, &[]), had);
     }
 
     #[test]

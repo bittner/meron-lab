@@ -309,11 +309,17 @@ impl Window {
                         day = this_day;
                     }
                     let edit = (is_draft(message) && ids.account != "local").then(|| {
-                        let (w, ids, thread_id) = (w.clone(), ids.clone(), thread_id.clone());
+                        let (w, of, thread_id) = (w.clone(), ids.clone(), thread_id.clone());
                         let id = str_of(message, "message_id");
-                        move || w.clone().edit_shown_draft(&ids, &thread_id, &id)
+                        Rc::new(move || w.clone().edit_shown_draft(&of, &thread_id, &id))
+                            as Rc<dyn Fn()>
                     });
-                    let row = w.bubble(message, formatted, &bodies, &search, edit);
+                    let among = Among {
+                        ids: Some(ids.clone()),
+                        messages: Rc::downgrade(&messages),
+                        edit,
+                    };
+                    let row = w.bubble(message, formatted, &bodies, &search, among);
                     match &stack {
                         Some(stack) => {
                             bubbles.append(&stack.place(message, &row));
@@ -629,6 +635,13 @@ impl Window {
                     let (core, key) = (keeper.core.clone(), key.to_string());
                     Box::pin(async move { core.fetch_media(&key).await.ok() })
                 }),
+                look: {
+                    let (w, messages) = (self.clone(), messages.clone());
+                    Rc::new(move |key: &str| {
+                        let messages = messages.borrow().clone();
+                        w.show_attached(&messages, key);
+                    })
+                },
                 tell: Rc::new(move |text: &str| teller.say(text)),
                 contact: {
                     let w = self.clone();
@@ -931,7 +944,7 @@ impl Window {
             let (w, filing) = (w.clone(), filing.clone());
             let (title, account, thread) = (title_text.clone(), account.clone(), thread.clone());
             glib::spawn_future_local(async move {
-                w.add_to_tasks(&title, &account, &thread).await;
+                w.add_to_tasks(&title, &account, &thread, None).await;
                 filing.set(false);
             });
         });
@@ -2073,8 +2086,8 @@ pub fn in_empty_reply(widget: &gtk::Widget) -> bool {
 impl Window {
     /// File a task that links back to a conversation. One with a task still
     /// open is only pointed out, as in Meron; one whose task is done can be
-    /// added again, as a new follow-up.
-    pub async fn add_to_tasks(&self, title: &str, account: &str, thread: &str) {
+    /// added again, as a new follow-up. It goes to `list`, or the first one.
+    pub async fn add_to_tasks(&self, title: &str, account: &str, thread: &str, list: Option<&str>) {
         let open = self
             .core
             .call("tasks.forThread", json!({ "thread_id": thread }))
@@ -2086,7 +2099,10 @@ impl Window {
         if open {
             return self.say(t("tasks.alreadyInTasks"));
         }
-        let params = json!({ "title": title, "account": account, "thread_id": thread });
+        let mut params = json!({ "title": title, "account": account, "thread_id": thread });
+        if let Some(list) = list {
+            params["list_id"] = json!(list);
+        }
         match self.core.call("tasks.create", params).await {
             Ok(_) => self.say(t("tasks.addedFromMessage")),
             Err(err) => self.say(&err),
@@ -2134,38 +2150,13 @@ impl Window {
             self.say(t("composer.draftUnreadable"));
             return false;
         }
-        let mut wanted = Vec::new();
-        for file in draft["attachments"].as_array().into_iter().flatten() {
-            let key = str_of(file, "key");
-            let Ok(source) = self.core.fetch_media(&key).await else {
-                self.say(t("composer.draftUnreadable"));
-                return false;
-            };
-            let root = self.core.profile.draft_files(&key);
-            wanted.push((source, root, file.clone()));
-        }
-        // Copied: the core drops its own as each save replaces the draft.
-        let copied = gio::spawn_blocking(move || {
-            let mut copies = Vec::new();
-            for (source, root, file) in wanted {
-                match crate::files::copy_out(&source, &root, &str_of(&file, "filename")) {
-                    Ok(path) => copies.push((path, file)),
-                    Err(err) => return (copies, Some(err)),
-                }
-            }
-            (copies, None)
-        })
-        .await;
         let keeper = Keeper::of(&self.core, &ids.account, &id);
-        let (copies, failed) = copied.unwrap_or_else(|_| {
-            let err = std::io::Error::other(t("mcp.failed"));
-            (Vec::new(), Some(err))
-        });
-        keeper.owns_files(copies.iter().map(|(path, _)| path.clone()).collect());
+        let (attachments, missing) = self.copy_files(draft, &keeper).await;
         if !wanted_still() {
             return false;
         }
-        if let Some(err) = failed {
+        // Saved without one, the draft would lose it.
+        if let Some(err) = missing {
             self.say(&because(t("composer.draftUnreadable"), &err));
             return false;
         }
@@ -2173,24 +2164,7 @@ impl Window {
         if self.show_writing(&id) {
             return true;
         }
-        let attachments = copies
-            .iter()
-            .map(|(path, file)| Attached {
-                path: path.to_string_lossy().into_owned(),
-                name: str_of(file, "filename"),
-                mime: str_of(file, "mime"),
-                size: std::fs::metadata(path).map_or(0, |info| info.len()),
-            })
-            .collect();
-        let html = str_of(draft, "body_html");
-        let mut opened = crate::drafts::reopened(draft);
-        let mut formatted = crate::drafts::has_formatting(&html);
-        if formatted && let Some(lines) = crate::rich::from_html(&html) {
-            // All of it can be edited here.
-            formatted = false;
-            opened.body = crate::rich::plain(&lines);
-            opened.rich = Some(lines);
-        }
+        let (opened, formatted) = with_formatting(draft, crate::drafts::reopened(draft));
         self.compose_from(
             Draft {
                 account: ids.account.clone(),
@@ -2203,6 +2177,87 @@ impl Window {
                 formatted,
             },
         )
+    }
+
+    /// Copies of a message's files for the message `keeper` keeps, which drops
+    /// them with it, and why the first of any missing couldn't be had.
+    async fn copy_files(
+        &self,
+        message: &Value,
+        keeper: &Rc<Keeper>,
+    ) -> (Vec<Attached>, Option<String>) {
+        let (mut wanted, mut missing) = (Vec::new(), None);
+        for file in message["attachments"].as_array().into_iter().flatten() {
+            let key = str_of(file, "key");
+            match self.core.fetch_media(&key).await {
+                Ok(source) => {
+                    let root = self.core.profile.draft_files(&key);
+                    wanted.push((source, root, file.clone()));
+                }
+                Err(_) => {
+                    let why = t("mobile.status.attachmentNotCached").to_string();
+                    missing.get_or_insert(why);
+                }
+            }
+        }
+        // Copied: the core drops its own as each save replaces the draft.
+        let copied = gio::spawn_blocking(move || {
+            let (mut copies, mut failed) = (Vec::new(), None);
+            for (source, root, file) in wanted {
+                match crate::files::copy_out(&source, &root, &str_of(&file, "filename")) {
+                    Ok(path) => copies.push((path, file)),
+                    Err(err) => {
+                        failed.get_or_insert(err.to_string());
+                    }
+                }
+            }
+            (copies, failed)
+        })
+        .await;
+        let (copies, failed) =
+            copied.unwrap_or_else(|_| (Vec::new(), Some(t("mcp.failed").to_string())));
+        keeper.owns_files(copies.iter().map(|(path, _)| path.clone()).collect());
+        let files = copies
+            .iter()
+            .map(|(path, file)| Attached {
+                path: path.to_string_lossy().into_owned(),
+                name: str_of(file, "filename"),
+                mime: str_of(file, "mime"),
+                size: std::fs::metadata(path).map_or(0, |info| info.len()),
+            })
+            .collect();
+        (files, missing.or(failed))
+    }
+
+    /// Open a message in the editor as a new one, its files with it.
+    pub fn edit_as_new(self: &Rc<Self>, message: &Value) {
+        let (w, message) = (self.clone(), message.clone());
+        glib::spawn_future_local(async move {
+            let keeper = Keeper::new(&w.core);
+            let (attachments, missing) = w.copy_files(&message, &keeper).await;
+            let (draft, formatted) = with_formatting(&message, crate::drafts::as_new(&message));
+            let account = w.account(&draft.account);
+            let from = account.map(|account| {
+                crate::compose::answering_alias(&account, std::slice::from_ref(&message))
+            });
+            w.come_forward();
+            let opened = w.compose_from(
+                Draft {
+                    from: from.unwrap_or_default(),
+                    attachments,
+                    ..draft
+                },
+                Opening {
+                    keeper: Some(keeper),
+                    signed: true,
+                    formatted,
+                },
+            );
+            // The rest is there to send.
+            if let Some(why) = missing.filter(|_| opened) {
+                w.say(&because(t("chat.filesNotAttached"), &why));
+            }
+        });
     }
 
     /// Edit a draft shown in its conversation, read again first: it may have
@@ -2246,7 +2301,8 @@ impl Window {
         }
         let key = key.to_string();
         let dialog = gtk::FileDialog::builder()
-            .initial_name(filename)
+            // The mail's own words for it, and never a path.
+            .initial_name(crate::files::plain_name(filename))
             .modal(true)
             .build();
         let w = self.clone();
@@ -2291,7 +2347,7 @@ impl Window {
         formatted: bool,
         bodies: &Rc<Bodies>,
         search: &ThreadSearch,
-        edit: Option<impl Fn() + 'static>,
+        among: Among,
     ) -> gtk::Box {
         let html = str_of(message, "body_html");
         let formatted = formatted && !html.is_empty();
@@ -2306,6 +2362,7 @@ impl Window {
             fold.show_whole();
         }
         let mut remote = None;
+        let mut page = None;
         if formatted {
             let shown = if self.shows_remote(message) {
                 crate::remote::allowed(&html)
@@ -2314,6 +2371,7 @@ impl Window {
             };
             let web = self.mail_html_view(&shown, &fold);
             search.add_page(&web, &id, &fold);
+            page = Some(web.clone());
             if crate::remote::is_blocked(&shown) {
                 let page = web.downgrade();
                 let html = crate::remote::allowed(&html);
@@ -2331,8 +2389,9 @@ impl Window {
             &body,
             formatted,
             &self.addressed_button(message),
-            &self.message_menu(message),
+            &self.message_menu(message, &among),
         );
+        self.offer_message_menu(message, &among, &card, page.as_ref());
         self.offer_quoting(message, body.upcast_ref());
         self.place_translation(message, &card, &body);
         if let Some(strip) = self.seal_strip(message) {
@@ -2357,12 +2416,12 @@ impl Window {
         if message["invite"].is_object() {
             card.insert_child_after(&self.invite_card(message), card.first_child().as_ref());
         }
-        let files = self.attachment_list(message, &html);
+        let files = self.attachment_list(message, &html, &among);
         if let Some(files) = files {
             card.append(&files);
         }
         card.append(&self.reaction_line(message));
-        if let Some(edit) = edit {
+        if let Some(edit) = among.edit.clone() {
             let button = gtk::Button::builder()
                 .label(t("chat.actions.openDraft"))
                 .halign(gtk::Align::End)
@@ -2421,7 +2480,12 @@ impl Window {
 
     /// A message's files, each opened with a click, or saved. Images its formatting
     /// already shows inline aren't counted, as in Meron.
-    fn attachment_list(self: &Rc<Self>, message: &Value, html: &str) -> Option<gtk::FlowBox> {
+    fn attachment_list(
+        self: &Rc<Self>,
+        message: &Value,
+        html: &str,
+        among: &Among,
+    ) -> Option<gtk::FlowBox> {
         let files: Vec<&Value> = message["attachments"]
             .as_array()?
             .iter()
@@ -2471,7 +2535,16 @@ impl Window {
                 }));
             }
             let (w, opening, named) = (self.clone(), key.clone(), name.clone());
-            button.connect_clicked(move |_| w.open_attachment(&opening, &named));
+            if crate::gallery::is_picture(file) && opens {
+                // Among the others of its conversation, where it is in one.
+                let (own, all) = (message.clone(), among.messages.clone());
+                button.connect_clicked(move |_| {
+                    let all = all.upgrade().map(|all| all.borrow().clone());
+                    w.show_attached(&all.unwrap_or_else(|| vec![own.clone()]), &opening);
+                });
+            } else {
+                button.connect_clicked(move |_| w.open_attachment(&opening, &named));
+            }
             if !key.is_empty() {
                 self.drag_attachment(&button, &key, &name);
             }
@@ -2494,7 +2567,7 @@ impl Window {
 
     /// A message's original formatting, as the core cleaned it: no scripts,
     /// and remote images only where the account allows them.
-    fn mail_html_view(&self, html: &str, fold: &FoldBox) -> webkit::WebView {
+    fn mail_html_view(self: &Rc<Self>, html: &str, fold: &FoldBox) -> webkit::WebView {
         serve_media(&self.core);
         let web = webkit::WebView::new();
         if let Some(settings) = WebViewExt::settings(&web) {
@@ -2557,6 +2630,7 @@ impl Window {
             fold_quote_in_page(&content, &web, fold);
             thread_search::searchable(&content);
         }
+        self.enlarge_pictures(&web);
         // feature: mail.copy-image
         // WebKit's own menu copies and saves an image. What would open here,
         // where there is nowhere to open it, goes.
@@ -2578,8 +2652,8 @@ impl Window {
                     menu.remove(&item);
                 }
             }
-            // Nothing left to offer: no empty menu.
-            menu.n_items() == 0
+            // The message's own menu may take its place.
+            false
         });
         web.load_html(html, Some(MAIL_BASE));
         crate::open_links_outside(&web);
@@ -2606,6 +2680,12 @@ impl Window {
         });
         web
     }
+}
+
+/// The core's name for the file a page has at `address`.
+pub fn media_key(address: &str) -> Option<String> {
+    let key = address.strip_prefix("meron-media://mail/media/")?;
+    glib::Uri::unescape_string(key, None).map(|key| key.to_string())
 }
 
 /// Serve the attachment files to the web views showing mail, at
@@ -2711,6 +2791,54 @@ fn head_recipients(head: &gtk::Box, message: &Value) {
         );
         to.set_max_width_chars(40);
         head.append(&to);
+    }
+}
+
+/// `draft` with the formatting `message` has, where it can be edited here, and
+/// whether it has some that can't.
+fn with_formatting(message: &Value, mut draft: Draft) -> (Draft, bool) {
+    let html = str_of(message, "body_html");
+    let mut formatted = crate::drafts::has_formatting(&html);
+    if formatted && let Some(lines) = crate::rich::from_html(&html) {
+        // All of it can be edited here.
+        formatted = false;
+        draft.body = crate::rich::plain(&lines);
+        draft.rich = Some(lines);
+    }
+    (draft, formatted)
+}
+
+/// The conversation a bubble is drawn in, for what its menu says and does.
+#[derive(Clone, Default)]
+pub struct Among {
+    pub ids: Option<MailThread>,
+    /// Its messages, as they are now.
+    pub messages: std::rc::Weak<RefCell<Vec<Value>>>,
+    /// Opens it in the editor, for a draft.
+    pub edit: Option<Rc<dyn Fn()>>,
+}
+
+impl Among {
+    /// `message` as it is by now.
+    pub fn now(&self, message: &Value) -> Value {
+        let messages = self.messages.upgrade();
+        let now = messages.and_then(|messages| {
+            let messages = messages.borrow();
+            let mut all = messages.iter();
+            all.find(|one| one["id"] == message["id"]).cloned()
+        });
+        now.unwrap_or_else(|| message.clone())
+    }
+
+    /// Say of `message` what was just asked, before the core has told.
+    pub fn note(&self, message: &Value, change: impl Fn(&mut Value)) {
+        if let Some(messages) = self.messages.upgrade() {
+            let mut messages = messages.borrow_mut();
+            let mut all = messages.iter_mut();
+            if let Some(one) = all.find(|one| one["id"] == message["id"]) {
+                change(one);
+            }
+        }
     }
 }
 

@@ -4,6 +4,7 @@
 
 use super::chat_sources::is_chat;
 use super::i18n::{because, t, tf};
+use super::menus::{self, Item};
 use super::reader::{MailThread, Place};
 use super::{Target, Window, ask, folders, is_feed_thread, label, str_of, thread_name};
 use adw::prelude::*;
@@ -766,91 +767,65 @@ impl Window {
             return;
         };
         let spot = gdk::Rectangle::new(spot.x() as i32, spot.y() as i32, 1, 1);
-        let items = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let menu = popup_over(over, &spot, &items);
-        for group in self.offers(list, thread, &spot) {
-            if items.first_child().is_some() {
-                items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            }
-            for (text, run) in group {
-                let item = gtk::Button::builder()
-                    .child(&label(text, &[]))
-                    .css_classes(["flat"])
-                    .build();
-                let closing = menu.downgrade();
-                item.connect_clicked(move |_| {
-                    if let Some(menu) = closing.upgrade() {
-                        menu.popdown();
-                    }
-                    run();
-                });
-                items.append(&item);
-            }
-        }
-        menu.popup();
+        let menu = menus::popover(&self.offers(list, thread));
+        menus::show_at(&menu, over, &spot);
     }
 
-    /// What the menu of `thread` holds, in groups.
-    fn offers(
-        self: &Rc<Self>,
-        list: &gtk::ListBox,
-        thread: &Value,
-        spot: &gdk::Rectangle,
-    ) -> Vec<Vec<ask::Choice<'static>>> {
-        let run = |run: fn(&Rc<Window>, &Value)| -> Rc<dyn Fn()> {
+    /// What the menu of `thread` holds, in groups, as in Meron.
+    fn offers(self: &Rc<Self>, list: &gtk::ListBox, thread: &Value) -> menus::Groups {
+        let item = |icon, text: &str, run: fn(&Rc<Window>, &Value)| {
             let (w, thread) = (Rc::downgrade(self), thread.clone());
-            Rc::new(move || {
+            Item::new(icon, text, move || {
                 if let Some(w) = w.upgrade() {
                     run(&w, &thread);
                 }
             })
         };
         let read = if is_unread(thread) {
-            (
-                t("notification.actionMarkRead"),
-                run(|w, t| w.do_to(t, None, Deed::Read(true))),
+            item(
+                "mail-read-symbolic",
+                t("threads.actions.markAsRead"),
+                |w, t| w.do_to(t, None, Deed::Read(true)),
             )
         } else {
-            (
+            item(
+                "mail-unread-symbolic",
                 t("threads.actions.markAsUnread"),
-                run(|w, t| w.do_to(t, None, Deed::Read(false))),
+                |w, t| w.do_to(t, None, Deed::Read(false)),
             )
         };
         let star = if is_starred(thread) {
-            (
-                t("chat.unstar"),
-                run(|w, t| w.do_to(t, None, Deed::Star(false))),
-            )
+            item("starred-symbolic", t("chat.unstar"), |w, t| {
+                w.do_to(t, None, Deed::Star(false))
+            })
         } else {
-            (
-                t("chat.star"),
-                run(|w, t| w.do_to(t, None, Deed::Star(true))),
-            )
+            item("non-starred-symbolic", t("chat.star"), |w, t| {
+                w.do_to(t, None, Deed::Star(true))
+            })
         };
-        let tab = (
-            t("threads.actions.openInNewTab"),
-            run(|w, t| w.clone().open_thread(t.clone(), Target::NewTab)),
-        );
-        let select: ask::Choice = {
+        let mut open = Vec::new();
+        if self.prefs.tabs() {
+            open.push(item(
+                "tab-new-symbolic",
+                t("threads.actions.openInNewTab"),
+                |w, t| w.clone().open_thread(t.clone(), Target::NewTab),
+            ));
+        }
+        let select = {
             let (w, thread, list) = (Rc::downgrade(self), thread.clone(), list.downgrade());
-            (
-                t("buttons.select"),
-                Rc::new(move || {
-                    if let (Some(w), Some(list)) = (w.upgrade(), list.upgrade()) {
-                        w.toggle_pick(&list, &thread);
-                    }
-                }),
-            )
+            Item::new("selection-mode-symbolic", t("buttons.select"), move || {
+                if let (Some(w), Some(list)) = (w.upgrade(), list.upgrade()) {
+                    w.toggle_pick(&list, &thread);
+                }
+            })
         };
-        let all_feeds = thread["all_feeds"] == true;
         if is_feed_thread(thread) {
-            let mut groups = vec![vec![read], vec![select]];
-            if self.prefs.tabs() {
-                groups[1].insert(0, tab);
-            }
-            if !all_feeds {
-                groups[0].push(star);
-                groups.push(self.feed_choices(thread));
+            open.push(select);
+            let mut groups = vec![open, vec![read]];
+            // All feeds together have no star, nor settings.
+            if thread["all_feeds"] != true {
+                groups[1].push(star);
+                groups.extend(self.feed_items(thread));
             }
             return groups;
         }
@@ -858,103 +833,161 @@ impl Window {
             MailThread::parse(&str_of(thread, "thread_id")),
             Place::in_list(thread),
         ) else {
-            return vec![vec![tab]];
+            return vec![open];
         };
-        let local = ids.account == "local";
         let mut marks = vec![read, star];
         if self.prefs.tasks() {
-            marks.push((t("tasks.addFromMessage"), run(|w, t| w.file_task(t))));
-            marks.push((
-                t("tasks.remindMe"),
-                run(|w, t| {
-                    let (account, id) = (str_of(t, "account_id"), str_of(t, "thread_id"));
-                    w.ask_to_remind(&task_title(t), &account, &id);
-                }),
+            let (w, of) = (Rc::downgrade(self), thread.clone());
+            marks.push(Item::more(
+                "alarm-symbolic",
+                t("tasks.addOrRemind"),
+                move |menu| match w.upgrade() {
+                    Some(w) => w.task_page(menu, &of).upcast(),
+                    None => gtk::Box::default().upcast(),
+                },
             ));
         }
-        if !local {
-            marks.push((
+        if ids.account != "local" {
+            let (w, of, at) = (Rc::downgrade(self), thread.clone(), ids.clone());
+            // As they are now, for one who opens it twice.
+            let tags = super::mail_actions::tags_on(std::slice::from_ref(&of));
+            let tags = Rc::new(RefCell::new(tags));
+            marks.push(Item::more(
+                "meron-tag-symbolic",
                 t("tags.title"),
-                run(|w, t| {
-                    let tags = super::mail_actions::tags_on(std::slice::from_ref(t));
-                    if let Some(ids) = MailThread::parse(&str_of(t, "thread_id")) {
-                        w.edit_tags(&ids, &w.tag_line(&ids.account, tags));
-                    }
-                }),
+                move |menu| match w.upgrade() {
+                    Some(w) => w.tag_page(menu, &at, &tags).upcast(),
+                    None => gtk::Box::default().upcast(),
+                },
             ));
         }
         if Deed::Mute(true).suits(thread) && self.core.offers("mail.setMuted") {
             marks.push(if thread["muted"] == true {
-                (
+                item(
+                    "preferences-system-notifications-symbolic",
                     t("chats.unmute"),
-                    run(|w, t| w.do_to(t, None, Deed::Mute(false))),
+                    |w, t| w.do_to(t, None, Deed::Mute(false)),
                 )
             } else {
-                (
+                item(
+                    "notifications-disabled-symbolic",
                     t("chats.mute"),
-                    run(|w, t| w.do_to(t, None, Deed::Mute(true))),
+                    |w, t| w.do_to(t, None, Deed::Mute(true)),
                 )
             });
         }
-        let mut open = vec![
-            (
-                t("threads.actions.openInNewWindow"),
-                run(|w, t| {
-                    let ids = MailThread::parse(&str_of(t, "thread_id"));
-                    if let (Some(ids), Some(place)) = (ids, Place::in_list(t)) {
-                        w.open_in_window(&ids, &str_of(t, "subject"), is_starred(t), place);
-                    }
-                }),
-            ),
-            select,
-        ];
-        if self.prefs.tabs() {
-            open.insert(0, tab);
-        }
-        let role = str_of(thread, "folder_role");
+        open.push(item(
+            "window-new-symbolic",
+            t("threads.actions.openInNewWindow"),
+            |w, t| {
+                let ids = MailThread::parse(&str_of(t, "thread_id"));
+                if let (Some(ids), Some(place)) = (ids, Place::in_list(t)) {
+                    w.open_in_window(&ids, &str_of(t, "subject"), is_starred(t), place);
+                }
+            },
+        ));
+        open.push(select);
         let mut places = Vec::new();
         if self.core.offers("messages.saveRaw") {
-            places.push((
+            places.push(item(
+                "document-save-symbolic",
                 t("chat.actions.saveAsEml"),
-                run(|w, t| w.save_threads(vec![t.clone()])),
+                |w, t| w.save_threads(vec![t.clone()]),
             ));
         }
         if place.archivable {
-            places.push((
-                t("notification.actionArchive"),
-                run(|w, t| w.do_to(t, None, Deed::Archive)),
+            places.push(item(
+                "folder-symbolic",
+                t("threads.actions.archiveThread"),
+                |w, t| w.do_to(t, None, Deed::Archive),
             ));
         }
         if place.spammable {
-            places.push((
+            places.push(item(
+                "mail-mark-junk-symbolic",
                 t("threads.actions.markAsSpam"),
-                run(|w, t| w.mark_spam(t, None)),
+                |w, t| w.mark_spam(t, None),
             ));
         }
-        let (w, moved, spot) = (Rc::downgrade(self), thread.clone(), *spot);
-        places.push((
-            t("threads.moveConversation"),
-            Rc::new(move || {
-                let Some(w) = w.upgrade() else { return };
-                let (weak, thread) = (Rc::downgrade(&w), moved.clone());
-                let picker = w.folder_picker(&ids.account, Some(&ids.folder), move |to| {
-                    if let Some(w) = weak.upgrade() {
+        for (icon, text, copy) in [
+            ("go-jump-symbolic", t("threads.actions.moveTo"), false),
+            ("edit-copy-symbolic", t("threads.actions.copyTo"), true),
+        ] {
+            let (w, thread, ids) = (Rc::downgrade(self), thread.clone(), ids.clone());
+            places.push(Item::more(icon, text, move |menu| {
+                let Some(up) = w.upgrade() else {
+                    return gtk::Box::default().upcast();
+                };
+                let (w, thread) = (w.clone(), thread.clone());
+                up.folder_page(menu, &ids, copy, move |to| {
+                    if let Some(w) = w.upgrade() {
                         w.do_to(&thread, None, Deed::Place(to));
                     }
-                });
-                show_over(&w.under_views, &spot, &picker);
-                picker.popup();
-            }),
-        ));
-        let delete = if role == "drafts" {
+                })
+            }));
+        }
+        let delete = if str_of(thread, "folder_role") == "drafts" {
             t("chat.actions.discardDraft")
         } else if place.delete_is_final {
             t("threads.actions.deleteForever")
         } else {
             t("threads.actions.moveToTrash")
         };
-        let gone = vec![(delete, run(|w, t| w.do_to(t, None, Deed::Delete)))];
-        vec![marks, open, places, gone]
+        let gone = item("user-trash-symbolic", delete, |w, t| {
+            w.do_to(t, None, Deed::Delete)
+        });
+        vec![marks, open, places, vec![gone.danger()]]
+    }
+
+    /// The lists a conversation can be made a task of, and the times to be
+    /// reminded of it at.
+    fn task_page(self: &Rc<Self>, menu: &gtk::Popover, thread: &Value) -> gtk::Box {
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let lists = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let title = task_title(thread);
+        let (account, id) = (str_of(thread, "account_id"), str_of(thread, "thread_id"));
+        let heading = |text| {
+            let heading = label(text, &["caption-heading", "dim-label"]);
+            heading.set_margin_start(10);
+            heading.set_margin_top(4);
+            heading.set_margin_bottom(4);
+            heading
+        };
+        page.append(&heading(t("tasks.addFromMessage")));
+        page.append(&lists);
+        page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        page.append(&heading(t("tasks.remindMe")));
+        let reminders = self.reminder_items(&title, &account, &id);
+        page.append(&menus::list(menu, &vec![reminders]));
+        let (w, menu) = (self.clone(), menu.downgrade());
+        glib::spawn_future_local(async move {
+            let known = match w.core.call("tasks.lists", json!({})).await {
+                Ok(known) => known,
+                Err(err) => return w.say(&err),
+            };
+            let Some(menu) = menu.upgrade() else { return };
+            let items = known["lists"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|list| list["read_only"] != true)
+                .map(|list| {
+                    let (w, title) = (Rc::downgrade(&w), title.clone());
+                    let (account, id, list_id) = (account.clone(), id.clone(), str_of(list, "id"));
+                    let name = super::task_lists::list_name(list);
+                    Item::new("object-select-symbolic", &name, move || {
+                        let Some(w) = w.upgrade() else { return };
+                        let (title, account) = (title.clone(), account.clone());
+                        let (id, list_id) = (id.clone(), list_id.clone());
+                        glib::spawn_future_local(async move {
+                            w.add_to_tasks(&title, &account, &id, Some(&list_id)).await;
+                        });
+                    })
+                })
+                .collect();
+            menus::fill(&lists, &menu, &vec![items]);
+        });
+        page
     }
 
     /// Do one thing to one conversation, from its menu or from the button
@@ -1026,15 +1059,6 @@ impl Window {
                 ),
                 None => w.say(t("sync.status.folderNotFound")),
             }
-        });
-    }
-
-    fn file_task(self: &Rc<Self>, thread: &Value) {
-        let (w, thread) = (self.clone(), thread.clone());
-        glib::spawn_future_local(async move {
-            let title = task_title(&thread);
-            let (account, id) = (str_of(&thread, "account_id"), str_of(&thread, "thread_id"));
-            w.add_to_tasks(&title, &account, &id).await;
         });
     }
 
@@ -1203,6 +1227,22 @@ fn focus_on(list: &gtk::ListBox, threads: &[Value], id: &str) {
     }
 }
 
+/// Give a widget the keyboard back. Text would be selected whole by that: what
+/// was picked in it stays as it is.
+fn focus_again(widget: &gtk::Widget) {
+    if let Some(text) = widget.downcast_ref::<gtk::Text>() {
+        text.grab_focus_without_selecting();
+        return;
+    }
+    let label = widget.downcast_ref::<gtk::Label>();
+    let picked = label.and_then(|label| label.selection_bounds());
+    widget.grab_focus();
+    if let Some(label) = label {
+        let (start, end) = picked.unwrap_or_default();
+        label.select_region(start, end);
+    }
+}
+
 /// Put `popover` over `over`, pointing at `spot`, until it is closed. The
 /// keyboard goes back to where it was.
 pub fn show_over(over: &gtk::Box, spot: &gdk::Rectangle, popover: &gtk::Popover) {
@@ -1214,22 +1254,12 @@ pub fn show_over(over: &gtk::Box, spot: &gdk::Rectangle, popover: &gtk::Popover)
     popover.set_pointing_to(Some(spot));
     popover.connect_closed(move |popover| {
         if let Some(before) = before.as_ref().and_then(|before| before.upgrade()) {
-            before.grab_focus();
+            focus_again(&before);
         }
         let popover = popover.clone();
         // What was picked in it still has to run.
         glib::idle_add_local_once(move || popover.unparent());
     });
-}
-
-fn popup_over(over: &gtk::Box, spot: &gdk::Rectangle, items: &gtk::Box) -> gtk::Popover {
-    let menu = gtk::Popover::builder()
-        .child(items)
-        .has_arrow(false)
-        .halign(gtk::Align::Start)
-        .build();
-    show_over(over, spot, &menu);
-    menu
 }
 
 #[cfg(test)]

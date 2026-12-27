@@ -36,7 +36,7 @@ pub fn openable(name: &str) -> bool {
 
 /// A mailed file's name as one of a file here: no folders, nothing hidden,
 /// and short enough for any file system.
-fn plain_name(name: &str) -> String {
+pub fn plain_name(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| {
@@ -51,6 +51,11 @@ fn plain_name(name: &str) -> String {
     if name.is_empty() {
         return "attachment".to_string();
     }
+    // GTK's save dialog takes "~" and "~root" for home folders.
+    let name = &match name.strip_prefix('~') {
+        Some(rest) => format!("_{rest}"),
+        None => name.to_string(),
+    };
     if name.len() <= 200 {
         return name.to_string();
     }
@@ -193,6 +198,9 @@ mod tests {
     fn a_mailed_name_stays_in_its_folder() {
         assert_eq!(plain_name("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(plain_name(".."), "attachment");
+        assert_eq!(plain_name("~"), "_");
+        assert_eq!(plain_name(" .~root"), "_root");
+        assert_eq!(plain_name("plan~1.pdf"), "plan~1.pdf");
         assert_eq!(plain_name("plan.pdf"), "plan.pdf");
         let long = plain_name(&format!("{}.pdf", "é".repeat(300)));
         assert!(long.len() <= 200 && long.ends_with(".pdf"));

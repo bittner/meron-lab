@@ -23,7 +23,7 @@ const UNIFIED: &str = "unified";
 
 /// Which threads a column shows, as the setting keeps it: a folder of an
 /// account, or a role's folder in every account.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ColumnSpec {
     pub account: String,
     pub folder: String,
@@ -610,11 +610,18 @@ impl Window {
     /// Change the columns of every board, or drop those `now` has none for.
     fn change_every_board(self: &Rc<Self>, now: impl Fn(ColumnSpec) -> Option<ColumnSpec>) {
         let mut changed = false;
+        let mut moved: Vec<(ColumnSpec, ColumnSpec)> = Vec::new();
         for board in self.board.boards.borrow_mut().iter_mut() {
             let old = columns(board);
             let mut new: Vec<ColumnSpec> = Vec::new();
-            for column in old.iter().cloned().filter_map(&now) {
+            for was in &old {
+                let Some(column) = now(was.clone()) else {
+                    continue;
+                };
                 if !new.contains(&column) {
+                    if column != *was {
+                        moved.push((was.clone(), column.clone()));
+                    }
                     new.push(column);
                 }
             }
@@ -625,6 +632,7 @@ impl Window {
             }
         }
         if changed {
+            self.move_own_filters(&moved);
             self.save_boards();
             if self.on_board() {
                 self.open_board();

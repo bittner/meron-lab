@@ -5,6 +5,7 @@
 use super::boards::{Card, ColumnSpec, Dropped, columns, dropped, one_line};
 use super::chat_sources::Source;
 use super::i18n::{because, t};
+use super::menus::{self, Item};
 use super::more::Pager;
 use super::web_columns::Placed;
 use super::{
@@ -15,7 +16,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 pub struct Column {
@@ -32,6 +33,7 @@ pub struct Column {
     pager: Rc<Pager>,
     /// The search, filter and "Has Attachment" it was last read with.
     asked: RefCell<Option<(String, Filter, bool)>>,
+    menu: gtk::MenuButton,
     threads: RefCell<Vec<Value>>,
     minimized: Rc<Cell<bool>>,
     /// Loads started, and the latest one shown, so a slow load doesn't put
@@ -191,6 +193,42 @@ pub enum Filter {
     Starred,
 }
 
+impl Column {
+    /// Whether it was last read with something that leaves out unread mail.
+    fn is_narrowed(&self) -> bool {
+        self.asked
+            .borrow()
+            .as_ref()
+            .is_some_and(|(query, filter, attachments)| {
+                !query.is_empty() || *filter == Filter::Starred || *attachments
+            })
+    }
+}
+
+/// What a column's own menu has it show, over the board's filters.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct OwnFilter {
+    filter: Option<Filter>,
+    attachments: Option<bool>,
+}
+
+/// The filters after columns moved, each given as it was and as it is now. One
+/// it was before may be on another board still.
+fn moved_filters(
+    own: &HashMap<ColumnSpec, OwnFilter>,
+    moved: &[(ColumnSpec, ColumnSpec)],
+) -> HashMap<ColumnSpec, OwnFilter> {
+    let mut now = own.clone();
+    for (from, to) in moved {
+        match own.get(from) {
+            Some(filter) => now.insert(to.clone(), *filter),
+            // Left from when a column was here before.
+            None => now.remove(to),
+        };
+    }
+    now
+}
+
 pub struct Board {
     /// The board's title row, over all that is under it.
     pub root: gtk::Box,
@@ -247,6 +285,8 @@ pub struct Board {
     columns: RefCell<Vec<Rc<Column>>>,
     pub web: super::web_columns::WebColumns,
     filter: Cell<Filter>,
+    /// The columns' own, kept as they are drawn anew or on another board.
+    own_filters: RefCell<HashMap<ColumnSpec, OwnFilter>>,
     /// The board menu's settings: only threads with attachments, and the
     /// columns' width with the stepper that changes it.
     attachments_only: Cell<bool>,
@@ -556,6 +596,7 @@ impl Board {
             columns: RefCell::default(),
             web: Default::default(),
             filter: Cell::new(Filter::All),
+            own_filters: RefCell::default(),
             attachments_only: Cell::new(false),
             column_width: Cell::new(COLUMN_WIDTH),
             width_label,
@@ -569,19 +610,11 @@ impl Board {
 impl Window {
     /// Connect the board's controls; called once the window exists.
     pub(super) fn wire_board(self: &Rc<Self>) {
-        for (button, filter) in
-            self.board
-                .filters
-                .iter()
-                .zip([Filter::All, Filter::Unread, Filter::Starred])
-        {
+        for (at, button) in self.board.filters.iter().enumerate() {
             let w = self.clone();
-            button.connect_toggled(move |button| {
-                if button.is_active() {
-                    w.board.filter.set(filter);
-                    w.clone().load_board();
-                }
-            });
+            // Clicked, not toggled: the one that is on already still takes
+            // the columns' own filters off.
+            button.connect_clicked(move |_| w.filter_board(at));
         }
         let w = self.clone();
         self.board
@@ -681,7 +714,7 @@ impl Window {
                     .save_sensitive(column.as_ref().map(|column| &column.spec).is_some_and(
                         |spec| spec.query.is_none() && !spec.starred() && !spec.of_chats(),
                     ));
-                *w.board.search_column.borrow_mut() = column;
+                w.limit_search(column);
                 if changed && !w.board.search.text().is_empty() {
                     w.clone().load_board();
                 }
@@ -721,35 +754,105 @@ impl Window {
         // A saved search lives in one column's account and folder, as in Meron.
         let w = self.clone();
         field.options.save.connect_clicked(move |_| {
+            let column = w.board.search_column.borrow().clone();
+            let Some(column) = column else { return };
             let w = w.clone();
             glib::spawn_future_local(async move {
-                let Some(column) = w.board.search_column.borrow().clone() else {
-                    return;
-                };
-                let Some(query) = w
-                    .built_query(&w.board.search_field)
-                    .await
-                    .filter(|q| !q.trim().is_empty())
-                else {
-                    return;
-                };
-                if let Some(popover) = w.board.search_field.options.button.popover() {
-                    popover.popdown();
+                // What the form says, which may not be searched for yet.
+                if let Some(query) = w.built_query(&w.board.search_field).await {
+                    w.save_search(&column.spec, &query);
                 }
-                let mut spec = column.spec.clone();
-                spec.query = Some(one_line(&query));
-                *w.board.search_column.borrow_mut() = None;
-                w.board.search.set_text("");
-                // Beside the column it searches.
-                w.change_columns(|columns| {
-                    if !columns.contains(&spec) {
-                        let at = columns.iter().position(|other| *other == column.spec);
-                        columns.insert(at.map_or(columns.len(), |at| at + 1), spec);
-                    }
-                });
-                w.redraw_columns();
             });
         });
+    }
+
+    /// Filter the board by one of its buttons: every column, those with a
+    /// filter of their own too.
+    pub(super) fn filter_board(self: &Rc<Self>, at: usize) {
+        self.board.filters[at].set_active(true);
+        self.board
+            .filter
+            .set([Filter::All, Filter::Unread, Filter::Starred][at]);
+        self.clear_own_filters(|own| own.filter = None);
+        self.clone().load_board();
+    }
+
+    fn clear_own_filters(&self, clear: impl Fn(&mut OwnFilter)) {
+        self.board
+            .own_filters
+            .borrow_mut()
+            .values_mut()
+            .for_each(clear);
+        for column in self.board.columns.borrow().iter() {
+            self.show_column_filter(column);
+        }
+    }
+
+    fn own_filter(&self, spec: &ColumnSpec) -> OwnFilter {
+        let own = self.board.own_filters.borrow();
+        own.get(spec).copied().unwrap_or_default()
+    }
+
+    /// Columns that are of something else now keep their own filters.
+    pub(super) fn move_own_filters(&self, moved: &[(ColumnSpec, ColumnSpec)]) {
+        let now = moved_filters(&self.board.own_filters.borrow(), moved);
+        self.board.own_filters.replace(now);
+    }
+
+    /// Change what a column shows by its own menu.
+    fn filter_column(self: &Rc<Self>, column: Rc<Column>, change: impl FnOnce(&mut OwnFilter)) {
+        change(
+            self.board
+                .own_filters
+                .borrow_mut()
+                .entry(column.spec.clone())
+                .or_default(),
+        );
+        self.show_column_filter(&column);
+        self.clone().load_column(column, Load::Quiet);
+    }
+
+    /// Limit the board's search to one column, which the search then names,
+    /// or to none.
+    fn limit_search(&self, column: Option<Rc<Column>>) {
+        let hint = match &column {
+            Some(column) => format!(
+                "{}: {}",
+                t("kanban.actions.searchColumn"),
+                self.column_title(&column.spec)
+            ),
+            None => t("kanban.searchBoardAction").to_string(),
+        };
+        self.board.search.set_placeholder_text(Some(&hint));
+        self.board.search_column.replace(column);
+    }
+
+    /// Keep the search for `query` as a column of its own, beside the one of
+    /// `of`, which it searches.
+    fn save_search(self: &Rc<Self>, of: &ColumnSpec, query: &str) {
+        let query = one_line(query);
+        if query.is_empty() {
+            return;
+        }
+        if let Some(popover) = self.board.search_field.options.button.popover() {
+            popover.popdown();
+        }
+        let mut spec = of.clone();
+        spec.query = Some(query);
+        if self.columns_shown().contains(&spec) {
+            return;
+        }
+        // One of the whole board stays, as in Meron.
+        let limited = self.board.search_column.borrow().is_some();
+        if limited {
+            self.limit_search(None);
+            self.board.search.set_text("");
+        }
+        self.change_columns(|columns| {
+            let at = columns.iter().position(|other| other == of);
+            columns.insert(at.map_or(columns.len(), |at| at + 1), spec);
+        });
+        self.redraw_columns();
     }
 
     /// The board menu's actions, as in Meron's: filter by attachments, mark
@@ -767,6 +870,7 @@ impl Window {
                 .unwrap_or(false);
             action.set_state(&on.to_variant());
             w.board.attachments_only.set(on);
+            w.clear_own_filters(|own| own.attachments = None);
             // As in Meron, the menu button shows that a filter in it is on.
             if on {
                 w.board.menu_button.add_css_class("filter-on");
@@ -1012,7 +1116,7 @@ impl Window {
     }
 
     /// Draw the columns again as the board now has them.
-    fn redraw_columns(self: &Rc<Self>) {
+    pub(super) fn redraw_columns(self: &Rc<Self>) {
         if self.on_board() {
             self.open_board();
         }
@@ -1037,7 +1141,8 @@ impl Window {
         if searched.is_some_and(|column| column.spec == *from) {
             let columns = self.board.columns.borrow();
             let now = columns.iter().find(|column| column.spec == *to).cloned();
-            self.board.search_column.replace(now);
+            drop(columns);
+            self.limit_search(now);
         }
         self.open_board();
     }
@@ -1104,7 +1209,7 @@ impl Window {
         }
         let searched = self.board.search_column.borrow().clone();
         if searched.is_some_and(|at| !kept.iter().any(|column| Rc::ptr_eq(column, &at))) {
-            self.board.search_column.replace(None);
+            self.limit_search(None);
         }
         self.board.columns.replace(kept);
         self.place_web_columns();
@@ -1287,8 +1392,12 @@ impl Window {
         count.set_halign(gtk::Align::Center);
         count.set_visible(false);
         let minimize = super::column_fold::button();
-        let menu = self.column_menu(&spec);
-        menu.set_valign(gtk::Align::Center);
+        let menu = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text(t("kanban.actions.columnActions"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular"])
+            .build();
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.add_css_class("kanban-head");
         let tile = gtk::Overlay::builder()
@@ -1330,12 +1439,15 @@ impl Window {
             count,
             pager,
             asked: RefCell::default(),
+            menu: menu.clone(),
             threads: RefCell::default(),
             minimized: Rc::default(),
             loads_started: Cell::new(0),
             load_shown: Cell::new(0),
             fetched: Cell::new(false),
         });
+        self.wire_column_menu(&column, &head);
+        self.show_column_filter(&column);
         super::switch_folder::offer(&column, self.can_switch(&column.spec));
         self.make_draggable(&column.widget, &head);
         self.take_cards(&column);
@@ -1391,70 +1503,266 @@ impl Window {
         column
     }
 
-    /// What can be done with a column.
-    fn column_menu(self: &Rc<Self>, spec: &ColumnSpec) -> gtk::MenuButton {
-        type Act = Rc<dyn Fn()>;
-        let mut items: Vec<(&str, Act)> = Vec::new();
-        if self.marking_read(spec).is_some() || spec.of_chats() {
-            let (w, spec) = (Rc::downgrade(self), spec.clone());
-            items.push((
-                t("threads.actions.markAllAsRead"),
-                Rc::new(move || {
-                    let Some(w) = w.upgrade() else { return };
-                    w.mark_read(vec![spec.clone()]);
-                }),
-            ));
+    /// The column's menu, from its button and from a right click on its head,
+    /// which is all there is of it while minimized.
+    fn wire_column_menu(self: &Rc<Self>, column: &Rc<Column>, head: &gtk::Box) {
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
+        column.menu.set_create_popup_func(move |button| {
+            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                button.set_popover(Some(&menus::popover(&w.column_items(&c))));
+            }
+        });
+        let click = gtk::GestureClick::builder().button(3).build();
+        let (w, c, over) = (Rc::downgrade(self), Rc::downgrade(column), head.downgrade());
+        click.connect_pressed(move |click, _, x, y| {
+            let (Some(w), Some(c), Some(over)) = (w.upgrade(), c.upgrade(), over.upgrade()) else {
+                return;
+            };
+            click.set_state(gtk::EventSequenceState::Claimed);
+            let menu = menus::popover(&w.column_items(&c));
+            menu.set_halign(gtk::Align::Start);
+            w.popup_over(over.upcast_ref(), (x, y), &menu);
+        });
+        head.add_controller(click);
+    }
+
+    /// Whether a column is filtered by its own menu, on its button.
+    fn show_column_filter(&self, column: &Column) {
+        let own = self.own_filter(&column.spec);
+        let on = own.filter.is_some_and(|own| own != Filter::All) || own.attachments == Some(true);
+        if on {
+            column.menu.add_css_class("filter-on");
+        } else {
+            column.menu.remove_css_class("filter-on");
         }
-        if let Some(query) = spec.query.clone() {
-            let (w, spec) = (Rc::downgrade(self), spec.clone());
-            items.push((
-                t("kanban.actions.editSearch"),
-                Rc::new(move || {
-                    let Some(w) = w.upgrade() else { return };
-                    let (spec, query) = (spec.clone(), query.clone());
-                    glib::spawn_future_local(async move {
-                        let typed = ask::text(
-                            &w.window,
-                            t("kanban.actions.editSearch"),
-                            "",
-                            t("kanban.actions.search"),
-                            &query,
-                            t("buttons.save"),
-                        )
-                        .await;
-                        let Some(typed) = typed.map(|typed| one_line(&typed)) else {
-                            return;
-                        };
-                        let mut changed = spec.clone();
-                        changed.query = Some(typed);
-                        w.change_columns(|columns| {
-                            if columns.contains(&changed) {
-                                return;
-                            }
-                            if let Some(at) = columns.iter().position(|other| *other == spec) {
-                                columns[at] = changed;
-                            }
-                        });
-                        w.redraw_columns();
-                    });
-                }),
-            ));
-        }
-        let (w, spec) = (Rc::downgrade(self), spec.clone());
-        items.push((
-            t("kanban.actions.hideColumn"),
-            Rc::new(move || {
-                if let Some(w) = w.upgrade() {
-                    w.change_columns(|columns| columns.retain(|other| *other != spec));
-                    w.redraw_columns();
+    }
+
+    /// What can be done with a column, in groups, as in Meron.
+    fn column_items(self: &Rc<Self>, column: &Rc<Column>) -> menus::Groups {
+        let spec = &column.spec;
+        let item = |icon, text: &str, run: fn(&Rc<Window>, Rc<Column>)| {
+            let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
+            Item::new(icon, text, move || {
+                if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                    run(&w, c);
                 }
-            }),
-        ));
-        ask::menu(
-            "view-more-symbolic",
-            t("kanban.actions.columnActions"),
-            items,
+            })
+        };
+        let read = item(
+            "mail-read-symbolic",
+            t("threads.actions.markAllAsRead"),
+            |w, c| w.mark_read(vec![c.spec.clone()]),
         )
+        // Its badge shows whenever there is something to read, but may count
+        // only what is shown, where this marks the whole folder.
+        .enabled(column.count.get_visible() || column.is_narrowed());
+        let hide = item(
+            "view-conceal-symbolic",
+            t("kanban.actions.hideColumn"),
+            |w, c| {
+                w.change_columns(|columns| columns.retain(|other| *other != c.spec));
+                w.redraw_columns();
+            },
+        );
+        if spec.of_chats() {
+            return vec![vec![read], vec![hide]];
+        }
+
+        let mut filters = Vec::new();
+        if !column.minimized.get() {
+            let (now, only) = self.column_filter(column);
+            for (icon, text, filter) in [
+                ("meron-inbox-symbolic", t("filters.all"), Filter::All),
+                ("mail-unread-symbolic", t("filters.unread"), Filter::Unread),
+                ("starred-symbolic", t("filters.starred"), Filter::Starred),
+            ] {
+                let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
+                let filtered = Item::new(icon, text, move || {
+                    if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                        w.filter_column(c, |own| own.filter = Some(filter));
+                    }
+                });
+                filters.push(filtered.on(now == filter));
+            }
+            let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
+            let attached = Item::new(
+                "mail-attachment-symbolic",
+                t("filters.hasAttachment"),
+                move || {
+                    if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                        w.filter_column(c, |own| own.attachments = Some(!only));
+                    }
+                },
+            );
+            filters.push(attached.on(only));
+        }
+
+        let folder = self.column_folder(spec);
+        let role = folder.as_ref().map(|folder| str_of(folder, "role"));
+        let role = role.unwrap_or_default();
+        let feeds = self.column_of_feeds(spec);
+        let mut acts = Vec::new();
+        if self.marking_read(spec).is_some() {
+            acts.push(read);
+        }
+        let empties = match role.as_str() {
+            "trash" => Some(t("threads.actions.emptyTrash")),
+            "junk" => Some(t("threads.actions.emptyJunk")),
+            _ => None,
+        };
+        if let Some(text) = empties {
+            let empty = item("edit-clear-all-symbolic", text, |w, c| {
+                if let Some(folder) = w.column_folder(&c.spec) {
+                    w.empty_folder(&c.spec.account, &folder);
+                }
+            });
+            acts.push(empty.danger());
+        }
+        acts.push(item(
+            "edit-find-symbolic",
+            t("kanban.actions.search"),
+            |w, c| {
+                w.limit_search(Some(c.clone()));
+                w.board
+                    .save_sensitive(c.spec.query.is_none() && !c.spec.starred());
+                w.board.search.grab_focus();
+                if !w.board.search.text().is_empty() {
+                    w.clone().load_board();
+                }
+            },
+        ));
+        let searching = !self.board.search.text().trim().is_empty()
+            && match self.board.search_column.borrow().as_ref() {
+                Some(searched) => Rc::ptr_eq(searched, column),
+                None => true,
+            };
+        if searching && spec.query.is_none() && !spec.starred() {
+            acts.push(item(
+                "bookmark-new-symbolic",
+                t("kanban.actions.saveSearchAsColumn"),
+                |w, c| w.save_search(&c.spec, &w.board.search.text()),
+            ));
+        }
+        if spec.query.is_some() {
+            acts.push(item(
+                "document-edit-symbolic",
+                t("kanban.actions.editSearch"),
+                |w, c| w.edit_search(&c.spec),
+            ));
+        }
+
+        let mut whole = vec![item(
+            "view-refresh-symbolic",
+            if feeds {
+                t("feeds.actions.syncFeeds")
+            } else {
+                t("threads.actions.syncMailbox")
+            },
+            |w, c| w.clone().load_column(c, Load::Fetch),
+        )];
+        if folder.is_some() && !feeds && self.core.offers("messages.exportUids") {
+            whole.push(item(
+                "document-save-symbolic",
+                t("folders.exportEml"),
+                |w, c| {
+                    let title = w.column_title(&c.spec);
+                    w.export_folder(&c.spec.account, &c.spec.folder, &title);
+                },
+            ));
+        }
+        whole.push(hide);
+
+        let mut own = Vec::new();
+        if !spec.unified() {
+            own.push(item(
+                "folder-new-symbolic",
+                t("folders.newFolderOrLabel"),
+                |w, c| {
+                    let listed = w.folders_listed(&c.spec.account);
+                    let from = c.spec.clone();
+                    w.make_folder(&from.account.clone(), &listed, move |w, folder| {
+                        // The column goes on to it, as in Meron.
+                        let mut to = from.clone();
+                        to.folder = folder.to_string();
+                        w.switch_column(&from, to);
+                    });
+                },
+            ));
+        }
+        // The server's special folders stay, and so do those with one in
+        // them.
+        if let Some(folder) = folder.filter(|_| role == "folder") {
+            own.push(item(
+                "document-edit-symbolic",
+                t("folders.rename.action"),
+                |w, c| {
+                    if let Some(folder) = w.column_folder(&c.spec) {
+                        w.rename_folder(&c.spec.account, &folder);
+                    }
+                },
+            ));
+            let listed = self.folders_listed(&spec.account);
+            if !super::folder_actions::holds_special(&listed, &folder) {
+                let delete = item("user-trash-symbolic", t("folders.delete.action"), |w, c| {
+                    if let Some(folder) = w.column_folder(&c.spec) {
+                        let listed = w.folders_listed(&c.spec.account);
+                        w.delete_folder(&c.spec.account, &listed, &folder);
+                    }
+                });
+                own.push(delete.danger());
+            }
+        }
+        vec![filters, acts, whole, own]
+    }
+
+    fn folders_listed(&self, account: &str) -> Vec<Value> {
+        let listed = self.board.listed.borrow();
+        listed.get(account).cloned().unwrap_or_default()
+    }
+
+    /// The folder a column shows, where it is one of an account: not of all
+    /// of them, nor a search in it.
+    fn column_folder(&self, spec: &ColumnSpec) -> Option<Value> {
+        if spec.unified() || spec.of_chats() || spec.query.is_some() {
+            return None;
+        }
+        self.folders_listed(&spec.account)
+            .into_iter()
+            .find(|folder| {
+                super::folder_actions::same_folder(&str_of(folder, "name"), &spec.folder)
+            })
+    }
+
+    /// Change what a saved search looks for.
+    fn edit_search(self: &Rc<Self>, spec: &ColumnSpec) {
+        let (w, spec) = (self.clone(), spec.clone());
+        glib::spawn_future_local(async move {
+            let typed = ask::text(
+                &w.window,
+                t("kanban.actions.editSearch"),
+                "",
+                t("kanban.actions.search"),
+                spec.query.as_deref().unwrap_or_default(),
+                t("buttons.save"),
+            )
+            .await;
+            let Some(typed) = typed.map(|typed| one_line(&typed)) else {
+                return;
+            };
+            let mut changed = spec.clone();
+            changed.query = Some(typed);
+            let columns = w.columns_shown();
+            if columns.contains(&changed) || !columns.contains(&spec) {
+                return;
+            }
+            w.change_columns(|columns| {
+                if let Some(at) = columns.iter().position(|other| *other == spec) {
+                    columns[at] = changed.clone();
+                }
+            });
+            w.move_own_filters(&[(spec.clone(), changed.clone())]);
+            w.redraw_switched(&spec, &changed);
+        });
     }
 
     /// While a card or a column is held at the board's edge, the board
@@ -1943,12 +2251,21 @@ impl Window {
         }
     }
 
+    /// What a column shows: by its own menu, or the board's filters.
+    fn column_filter(&self, column: &Column) -> (Filter, bool) {
+        let own = self.own_filter(&column.spec);
+        (
+            own.filter.unwrap_or(self.board.filter.get()),
+            own.attachments.unwrap_or(self.board.attachments_only.get()),
+        )
+    }
+
     fn load_column(self: Rc<Self>, column: Rc<Column>, load: Load) {
         if column.spec.of_chats() {
             return self.load_chat_column(&column);
         }
         let typed = self.board.search.text().to_string();
-        let attachments = self.board.attachments_only.get();
+        let (filter, attachments) = self.column_filter(&column);
         // The search applies to every column, or only the one it is limited to.
         let searched = self
             .board
@@ -1960,7 +2277,6 @@ impl Window {
             column.spec.query.as_deref(),
             if searched { &typed } else { "" },
         );
-        let filter = self.board.filter.get();
         // Another search or filter makes it another list.
         let asked = Some((query.clone(), filter, attachments));
         if *column.asked.borrow() != asked {
@@ -1995,9 +2311,7 @@ impl Window {
                 }
             };
             let board = &self.board;
-            if board.search.text() != typed
-                || board.filter.get() != filter
-                || board.attachments_only.get() != attachments
+            if board.search.text() != typed || self.column_filter(&column) != (filter, attachments)
             {
                 // Nothing if it is another list by now.
                 if let Some(more) = &more {
@@ -2084,6 +2398,22 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_of_something_else_keeps_its_own_filter() {
+        let spec = |folder| ColumnSpec::new("ann@example.com", folder);
+        let unread = OwnFilter {
+            filter: Some(Filter::Unread),
+            attachments: None,
+        };
+        let own = HashMap::from([(spec("A"), unread)]);
+        let now = moved_filters(&own, &[(spec("A"), spec("B")), (spec("B"), spec("A"))]);
+        assert_eq!(now, HashMap::from([(spec("B"), unread)]));
+        let now = moved_filters(&own, &[(spec("A"), spec("C"))]);
+        assert_eq!(now.get(&spec("C")), Some(&unread));
+        // One that had none doesn't take on what was left there.
+        assert!(moved_filters(&own, &[(spec("C"), spec("A"))]).is_empty());
+    }
 
     #[test]
     fn a_search_narrows_the_saved_one() {

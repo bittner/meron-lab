@@ -339,10 +339,11 @@ pub fn file_name(name: &str, extension: &str) -> String {
         .collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = name.trim_matches('.').trim();
-    let name = if name.is_empty() {
-        t("common.untitled")
-    } else {
-        name
+    // The save dialog takes "~" and "~root" for home folders.
+    let name = &match name.strip_prefix('~') {
+        Some(rest) => format!("_{rest}"),
+        None if name.is_empty() => t("common.untitled").to_string(),
+        None => name.to_string(),
     };
     // File systems count bytes, up to 255 with what is put around the name.
     let end = (0..=name.len().min(180))
@@ -417,6 +418,8 @@ mod tests {
     fn a_file_is_named_after_what_it_holds() {
         assert_eq!(file_name("Re: a/b", "eml"), "Re a b.eml");
         assert_eq!(file_name(" ../ ", "ics"), "Untitled.ics");
+        assert_eq!(file_name("~root", "eml"), "_root.eml");
+        assert_eq!(file_name(" ./~ draft", "eml"), "_ draft.eml");
         assert!(file_name(&"é".repeat(300), "eml").len() < 200);
         assert!(file_name(&"🌱".repeat(300), "eml").len() < 200);
         assert!(file_name(&"庭".repeat(300), "eml").len() < 200);
