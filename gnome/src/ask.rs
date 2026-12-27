@@ -374,6 +374,7 @@ pub fn popover(items: Vec<Choice>) -> gtk::Popover {
     let popover = gtk::Popover::builder()
         .child(&choices)
         .has_arrow(false)
+        .css_classes(["menu-list"])
         .build();
     for (text, run) in items {
         let item = gtk::Button::builder()

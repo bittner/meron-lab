@@ -2,7 +2,9 @@
 //! message, shown as chips to take out again, and handed to the core's
 //! `send` by path, so the core reads them itself as it sends.
 
+use super::boards::one_line;
 use super::i18n::{t, tf};
+use super::str_of;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
@@ -380,9 +382,7 @@ impl Attachments {
             strip.remove(&chip);
         }
         for (at, file) in self.0.files.borrow().iter().enumerate() {
-            let icon = gio::content_type_from_mime_type(&file.mime)
-                .map(|kind| gio::content_type_get_symbolic_icon(&kind))
-                .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic-symbolic").upcast());
+            let icon = kind_icon(&file.mime);
             let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             chip.add_css_class("attachment-chip");
             chip.append(&gtk::Image::from_gicon(&icon));
@@ -443,6 +443,59 @@ fn keep_picture(picture: &gdk::Texture, root: &Path) -> std::io::Result<PathBuf>
     Ok(path)
 }
 
+/// The icon of a file's kind.
+fn kind_icon(mime: &str) -> gio::Icon {
+    gio::content_type_from_mime_type(mime)
+        .map(|kind| gio::content_type_get_symbolic_icon(&kind))
+        .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic-symbolic").upcast())
+}
+
+/// How many files a thread's row names before it counts the rest.
+const NAMED: usize = 2;
+
+/// The names and kinds of the first files of a thread, and how many more
+/// there are.
+fn named_files(thread: &Value) -> (Vec<(String, String)>, usize) {
+    let files = thread["files"].as_array().map_or(&[][..], Vec::as_slice);
+    let named = files.iter().take(NAMED).map(|file| {
+        let name = one_line(&str_of(file, "filename"));
+        (name, str_of(file, "mime"))
+    });
+    (named.collect(), files.len().saturating_sub(NAMED))
+}
+
+/// The files of a thread under its row, as in Meron: a click on one is on the
+/// row. None without any.
+pub fn row_chips(thread: &Value) -> Option<gtk::Box> {
+    let (named, more) = named_files(thread);
+    if named.is_empty() {
+        return None;
+    }
+    let chips = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    chips.add_css_class("row-files");
+    for (name, mime) in named {
+        let icon = gtk::Image::from_gicon(&kind_icon(&mime));
+        icon.set_pixel_size(12);
+        let says = gtk::Label::builder()
+            .label(&name)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .max_width_chars(18)
+            .build();
+        let chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        chip.add_css_class("row-file");
+        chip.set_tooltip_text(Some(&name));
+        chip.append(&icon);
+        chip.append(&says);
+        chips.append(&chip);
+    }
+    if more > 0 {
+        let rest = gtk::Label::new(Some(&format!("+{more}")));
+        rest.add_css_class("dim-label");
+        chips.append(&rest);
+    }
+    Some(chips)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,5 +527,22 @@ mod tests {
             file.param(),
             json!({ "filename": "plan.pdf", "mime": "application/pdf", "path": "/home/me/plan.pdf" })
         );
+    }
+
+    #[test]
+    fn a_row_names_two_files_and_counts_the_rest() {
+        let file = |name: &str| json!({ "filename": name, "mime": "text/plain" });
+        let named = |thread: &Value| {
+            let (named, more) = named_files(thread);
+            let names: Vec<_> = named.into_iter().map(|(name, _)| name).collect();
+            (names.join(","), more)
+        };
+        let none = json!({ "files": [] });
+        assert_eq!(named(&json!({})), (String::new(), 0));
+        assert_eq!(named(&none), (String::new(), 0));
+        let one = json!({ "files": [file("a")] });
+        assert_eq!(named(&one), ("a".into(), 0));
+        let four = json!({ "files": [file("a"), file("b"), file("c"), file("d")] });
+        assert_eq!(named(&four), ("a,b".into(), 2));
     }
 }

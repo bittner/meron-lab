@@ -121,6 +121,17 @@ pub fn seem_seen(web: &webkit::WebView) {
     }
 }
 
+/// What a page for phones is asked for as: Safari, whose engine this is too.
+const PHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) \
+    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
+
+/// Have sites send `web` their pages for phones.
+pub fn as_on_phone(web: &webkit::WebView) {
+    if let Some(settings) = WebViewExt::settings(web) {
+        settings.set_user_agent(Some(PHONE));
+    }
+}
+
 /// Keep the page to what a column is for. `home` is the column's address.
 pub fn guard(web: &webkit::WebView, home: &str) {
     web.add_css_class(PAGE);
@@ -199,6 +210,8 @@ fn is_file(decision: &webkit::PolicyDecision) -> bool {
 
 /// A window a page opened, such as to sign in with another site: with the
 /// cookies of the page, which it can answer to.
+/// Never as on a phone, even from a page that is: passing for another browser
+/// may have a sign-in refused.
 fn popup(web: &webkit::WebView, home: &str) -> Option<webkit::WebView> {
     let over = web.root().and_downcast::<gtk::Window>()?;
     let page = webkit::WebView::builder().related_view(web).build();

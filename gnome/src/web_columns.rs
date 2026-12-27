@@ -5,8 +5,9 @@
 use super::boards::ColumnSpec;
 use super::here::WEB_COLUMNS;
 use super::i18n::{because, t};
+use super::menus::{self, Item};
 use super::web_fullscreen::{fill_the_screen, take_away, uncover};
-use super::web_page::{clear, follow_proxy, guard, host, seem_seen, site};
+use super::web_page::{as_on_phone, clear, follow_proxy, guard, host, seem_seen, site};
 use super::web_profiles::{Look, Profile};
 use super::{Window, ask, column_fold, feeds, label, open_uri, str_of};
 use adw::prelude::*;
@@ -32,6 +33,8 @@ pub struct Spec {
     /// when empty.
     pub profile: String,
     zoom: f64,
+    /// Whether its site is asked for its pages for phones.
+    mobile: bool,
     minimized: bool,
     /// Whether its page is let go of until the user wants it back.
     paused: bool,
@@ -49,6 +52,7 @@ impl Spec {
             name: text("name"),
             profile: text("profile"),
             zoom: value["zoom"].as_f64().unwrap_or(1.0).clamp(ZOOM.0, ZOOM.1),
+            mobile: value["mobile"] == true,
             minimized: value["minimized"] == true,
             paused: value["paused"] == true,
             after: text("after"),
@@ -67,6 +71,7 @@ impl Spec {
             "name": self.name,
             "profile": self.profile,
             "zoom": self.zoom,
+            "mobile": self.mobile,
             "minimized": self.minimized,
             "paused": self.paused,
             "after": self.after,
@@ -616,14 +621,16 @@ impl Window {
         guard(&page, &spec.url);
         seem_seen(&page);
         fill_the_screen(&page, &column.slot);
-        let zoom = {
+        // As they are now: the column's own are from when it was drawn.
+        let (zoom, mobile) = {
             let specs = self.board.web.specs.borrow();
-            specs
-                .iter()
-                .find(|one| one.id == spec.id)
-                .map(|one| one.zoom)
+            let now = specs.iter().find(|one| one.id == spec.id).unwrap_or(spec);
+            (now.zoom, now.mobile)
         };
-        page.set_zoom_level(zoom.unwrap_or(1.0));
+        page.set_zoom_level(zoom);
+        if mobile {
+            as_on_phone(&page);
+        }
         let c = Rc::downgrade(column);
         page.connect_favicon_notify(move |page| {
             if let (Some(c), Some(icon)) = (c.upgrade(), page.favicon()) {
@@ -724,57 +731,91 @@ impl Window {
         menu.set_create_popup_func(move |menu| {
             let column = w.upgrade().and_then(|w| Some((w.web_column(&id)?, w)));
             if let Some((column, w)) = column {
-                menu.set_popover(Some(&w.web_column_choices(&column)));
+                menu.set_popover(Some(&menus::popover(&w.web_column_items(&column))));
             }
         });
         menu
     }
 
-    fn web_column_choices(self: &Rc<Self>, column: &WebColumn) -> gtk::Popover {
-        type Does = fn(&Rc<Window>, &str);
-        let pause = match column.paused.get() {
-            true => t("chats.resume"),
-            false => t("chats.pauseSound"),
+    /// What can be done with a web page's column, in groups.
+    fn web_column_items(self: &Rc<Self>, column: &WebColumn) -> menus::Groups {
+        let id = &column.spec.id;
+        let item = |icon, text: &str, run: fn(&Rc<Window>, &str)| {
+            let (w, id) = (Rc::downgrade(self), id.clone());
+            Item::new(icon, text, move || {
+                if let Some(w) = w.upgrade() {
+                    run(&w, &id);
+                }
+            })
         };
-        let items: [(&str, Does); 8] = [
-            (
+        let (pause, pauses) = match column.paused.get() {
+            true => ("media-playback-start-symbolic", t("chats.resume")),
+            false => ("media-playback-pause-symbolic", t("chats.pauseSound")),
+        };
+        let mobile = {
+            let specs = self.board.web.specs.borrow();
+            let spec = specs.iter().find(|spec| spec.id == *id);
+            spec.is_some_and(|spec| spec.mobile)
+        };
+        let desktop = {
+            let (w, id) = (Rc::downgrade(self), id.clone());
+            let text = t("gnome.web.desktopSite");
+            Item::turn("computer-symbolic", text, !mobile, move |on| {
+                if let Some(w) = w.upgrade() {
+                    w.show_web_site(&id, !on);
+                }
+            })
+        };
+        let page = vec![
+            item(
+                "web-browser-symbolic",
                 t("gnome.web.openInBrowser"),
                 Window::open_web_column_outside,
             ),
-            (pause, |w, id| {
+            item(pause, pauses, |w, id| {
                 if let Some(column) = w.web_column(id) {
                     w.pause_web_column(&column, !column.paused.get());
                 }
             }),
-            (t("avatar.zoomIn"), |w, id| w.zoom_web_column(id, ZOOM_STEP)),
-            (t("avatar.zoomOut"), |w, id| {
+        ];
+        let looks = vec![
+            item("zoom-in-symbolic", t("avatar.zoomIn"), |w, id| {
+                w.zoom_web_column(id, ZOOM_STEP)
+            }),
+            item("zoom-out-symbolic", t("avatar.zoomOut"), |w, id| {
                 w.zoom_web_column(id, -ZOOM_STEP)
             }),
-            (t("buttons.edit"), |w, id| {
+            desktop,
+        ];
+        let clear = item(
+            "edit-clear-all-symbolic",
+            t("gnome.web.clearData"),
+            Window::clear_web_data,
+        );
+        let kept = vec![
+            item(
+                "avatar-default-symbolic",
+                t("gnome.web.profiles"),
+                |w, _| w.preferences_on("web"),
+            ),
+            clear.danger(),
+        ];
+        let whole = vec![
+            item("document-edit-symbolic", t("buttons.edit"), |w, id| {
                 let spec = w.web_column(id).map(|column| column.spec.clone());
                 w.web_page_form(spec);
             }),
-            (t("gnome.web.profiles"), |w, _| w.preferences_on("web")),
-            (t("gnome.web.clearData"), Window::clear_web_data),
-            (t("kanban.actions.hideColumn"), |w, id| {
-                w.board.web.specs.borrow_mut().retain(|spec| spec.id != id);
-                w.save_web_columns();
-                w.place_web_columns();
-            }),
+            item(
+                "view-conceal-symbolic",
+                t("kanban.actions.hideColumn"),
+                |w, id| {
+                    w.board.web.specs.borrow_mut().retain(|spec| spec.id != id);
+                    w.save_web_columns();
+                    w.place_web_columns();
+                },
+            ),
         ];
-        let items = items
-            .into_iter()
-            .map(|(says, does)| {
-                let (w, id) = (Rc::downgrade(self), column.spec.id.clone());
-                let run: Rc<dyn Fn()> = Rc::new(move || {
-                    if let Some(w) = w.upgrade() {
-                        does(&w, &id);
-                    }
-                });
-                (says, run)
-            })
-            .collect();
-        ask::popover(items)
+        vec![page, looks, kept, whole]
     }
 
     pub(super) fn web_column(&self, id: &str) -> Option<Rc<WebColumn>> {
@@ -840,6 +881,16 @@ impl Window {
             && let Some(page) = column.page.borrow().as_ref()
         {
             page.set_zoom_level(zoom);
+        }
+    }
+
+    /// Show a column's site as phones have it, or as desktops do.
+    fn show_web_site(self: &Rc<Self>, id: &str, mobile: bool) {
+        self.change_web_column(id, |spec| spec.mobile = mobile);
+        if let Some(column) = self.web_column(id) {
+            // From its own address, as where it is may be for one of them only.
+            column.unload();
+            self.load_web_column(&column);
         }
     }
 
@@ -1024,6 +1075,7 @@ impl Window {
                     name,
                     profile,
                     zoom: 1.0,
+                    mobile: false,
                     minimized: false,
                     paused: false,
                     after: String::new(),
@@ -1091,7 +1143,9 @@ mod tests {
     fn a_page_is_kept_as_it_was() {
         let [inbox, ..] = mail();
         let mut spec = page("one", &inbox);
-        (spec.zoom, spec.minimized, spec.paused) = (1.3, true, true);
+        assert!(!spec.mobile);
+        (spec.zoom, spec.mobile) = (1.3, true);
+        (spec.minimized, spec.paused) = (true, true);
         assert_eq!(Spec::read(&spec.value()), Some(spec.clone()));
         assert_eq!(spec.folder(), "site-x.com");
         spec.profile = "ab-1".into();

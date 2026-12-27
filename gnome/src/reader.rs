@@ -986,6 +986,7 @@ impl Window {
                 &gtk::Popover::builder()
                     .child(&more_box)
                     .has_arrow(false)
+                    .css_classes(["menu-list"])
                     .build(),
             )
             .build();
@@ -1802,7 +1803,10 @@ impl Window {
         send.connect_clicked(move |_| on_click(None));
         // As in Meron, one menu for sending later and the full editor. The
         // times to send at take the place of its choices.
-        let popover = gtk::Popover::builder().has_arrow(false).build();
+        let popover = gtk::Popover::builder()
+            .has_arrow(false)
+            .css_classes(["menu-list"])
+            .build();
         let times = crate::outbox::send_times(self, &popover, move |at| on_time(Some(at)));
         let later = choice("alarm-symbolic", t("scheduled.sendLater"));
         later.set_visible(crate::outbox::can_send_later(self));

@@ -256,6 +256,7 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
     let menu = gtk::Popover::builder()
         .child(&menu_box)
         .has_arrow(false)
+        .css_classes(["menu-list"])
         .build();
     menu.set_parent(&row);
     let item = |icon: &str, text: &str| {

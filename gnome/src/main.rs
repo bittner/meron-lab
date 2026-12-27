@@ -2607,6 +2607,9 @@ impl Window {
         if tagged && on_board {
             lines.push(tags.upcast());
         }
+        if let Some(chips) = attachments::row_chips(thread) {
+            lines.push(chips.upcast());
+        }
         let card = Card {
             avatar,
             who,

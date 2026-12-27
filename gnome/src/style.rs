@@ -236,6 +236,18 @@ const CSS: &str = r#"
 .star {
   color: #e5a50a;
 }
+.row-files {
+  font-size: 0.75em;
+  margin-top: 2px;
+}
+.row-file {
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.row-file image {
+  color: var(--accent-color);
+}
 .count-badge {
   font-size: 0.8em;
   font-weight: bold;
@@ -256,18 +268,26 @@ const CSS: &str = r#"
   background: alpha(currentColor, 0.1);
 }
 /* A message's own menu keeps its time line as low as it was. */
-/* What a right click offers: closer together than buttons are, as a menu. */
+/* What a menu offers: closer together than buttons are. */
 .menu-list > contents {
   padding: 6px 0;
 }
 /* On the pages, which are cut off at their edges. */
-.menu-list > contents > stack > box {
+.menu-list > contents > stack > box,
+.menu-list > contents > box {
   padding: 0 6px;
 }
 .menu-list button.flat {
   min-height: 22px;
   padding: 5px 10px;
   font-weight: normal;
+}
+/* This has a weight of its own. */
+.menu-list button.flat buttoncontent label {
+  font-weight: normal;
+}
+.menu-list button.flat.chat-emoji {
+  padding: 2px 4px;
 }
 .menu-list button.flat.danger {
   color: var(--error-color);
