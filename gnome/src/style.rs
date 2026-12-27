@@ -3,66 +3,140 @@
 //! contrast all carry through.
 
 const CSS: &str = r#"
-/* The icon strip on the left, as in Meron: Compose on top, then a round
-   icon per mailbox with its unread count as a badge. */
-.rail {
+/* The window's frame, as in Meron: the title bar and the strip of icons in
+   one color, and what is open as a surface with round corners lying on it. */
+.window-frame {
   background-color: var(--sidebar-bg-color);
+  color: var(--sidebar-fg-color);
 }
-.rail headerbar {
+.window-frame:backdrop {
+  background-color: var(--sidebar-backdrop-color);
+}
+/* Low, about Meron's 40 px. */
+.title-bar {
+  min-height: 42px;
   background: none;
   box-shadow: none;
 }
-/* Kept narrow, about Meron's width: 40 px buttons with 8 px either side. */
-.rail headerbar {
-  padding-left: 0;
-  padding-right: 0;
+.title-bar > windowhandle > box {
+  padding: 0 6px 0 0;
 }
-.compose,
-.rail-button {
-  min-width: 40px;
-  min-height: 40px;
+.title-bar button.flat:not(.search-options-button) {
+  min-width: 32px;
+  min-height: 32px;
   padding: 0;
-  border-radius: 12px;
-  margin: 2px 8px 8px;
 }
-.rail-button {
-  margin: 8px 8px 10px;
+.title-bar entry {
+  min-height: 32px;
+}
+/* Centered over the strip's tiles. */
+.title-logo {
+  margin: 0 8px 0 15px;
+}
+.surface {
+  margin: 0 4px 4px 0;
+  border-radius: 12px;
+  background-color: var(--window-bg-color);
+  color: var(--window-fg-color);
+  box-shadow: 0 0 20px alpha(black, 0.11);
+}
+
+/* The strip: Compose on top, then a round tile per mailbox with its unread
+   count as a badge. */
+.rail {
+  min-width: 60px;
+  padding: 5px 0 10px;
+}
+.compose {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+}
+.rail-divider {
+  min-width: 32px;
+  margin: 6px 0;
 }
 .rail-list {
   background: none;
-  padding: 6px 6px;
 }
-.rail-list > row {
+.rail-list > row,
+.rail-button {
+  min-height: 0;
+  padding: 6px 0;
   border-radius: 12px;
-  padding: 2px;
-  margin: 0 0 4px;
+}
+.rail-list > row,
+.rail-list > row:hover,
+.rail-list > row:selected,
+.rail-button,
+.rail-button:hover,
+.rail-button:checked {
+  background: none;
+  box-shadow: none;
+  color: inherit;
+}
+.rail-tile {
+  border-radius: 20px;
+  color: color-mix(in srgb, currentColor 65%, transparent);
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  transition: border-radius 200ms ease-out, background-color 200ms ease-out;
+}
+.rail-tile avatar,
+.rail-tile avatar > image {
+  border-radius: 0;
+}
+.rail-list > row:hover .rail-tile,
+.rail-button:hover .rail-tile {
+  border-radius: 16px;
+  color: inherit;
+  background-color: color-mix(in srgb, currentColor 20%, transparent);
 }
 /* The open view (mail, an account, the board or the calendar) is the one
-   highlighted button in the strip. */
-.rail-list > row:selected,
-.rail-button:checked {
+   highlighted tile, with a bar at the window's edge. */
+.rail-list > row:selected .rail-tile,
+.rail-button:checked .rail-tile {
+  border-radius: 16px;
   color: var(--accent-fg-color);
   background-color: var(--accent-bg-color);
 }
-/* Its unread badge turns around so it still stands out. */
-.rail-list > row:selected .rail-badge {
-  color: var(--accent-bg-color);
-  background-color: var(--accent-fg-color);
+.rail-bar {
+  min-width: 4px;
+  min-height: 0;
+  border-radius: 0 4px 4px 0;
+  background-color: var(--accent-bg-color);
+  transition: min-height 200ms ease-out;
 }
+.rail-list > row:hover .rail-bar,
+.rail-button:hover .rail-bar {
+  min-height: 20px;
+}
+.rail-list > row:selected .rail-bar,
+.rail-button:checked .rail-bar {
+  min-height: 32px;
+}
+/* On the tile's corner, set apart from it by a ring of the frame's color. */
 .rail-badge {
   font-size: 0.7em;
   font-weight: bold;
   color: var(--accent-fg-color);
   background-color: var(--accent-bg-color);
   border-radius: 999px;
-  padding: 0 5px;
-  min-width: 10px;
+  padding: 1px 5px;
+  min-width: 8px;
+  box-shadow: 0 0 0 2px var(--sidebar-bg-color);
+  transform: translate(4px, -4px);
 }
 
-.mailbox-title {
-  margin: 8px 8px 0;
+/* The row at the top of a pane: what is shown there, and what can be done
+   with it. One height in every view, so their lines meet. */
+.pane-head {
+  min-height: 48px;
+  border-bottom: 1px solid var(--border-color);
+  background-color: var(--view-bg-color);
 }
-/* Lined up with the text of the folder button it stands in for. */
+.mailbox-title {
+  margin: 0 8px;
+}
 
 /* Threads sit on the bright view surface, with roomy rounded rows. */
 .thread-pane {
@@ -177,40 +251,79 @@ tabbar tabbox.single-tab tab:selected:hover {
   margin: 6px 4px;
 }
 
-/* The kanban board: light columns on the bright view surface, threads as
-   white cards inside them, as in Meron. */
+/* The kanban board: light, outlined columns on the bright view surface,
+   threads as white cards inside them, as in Meron. */
 .board {
   background-color: var(--view-bg-color);
 }
-.board-title {
-  padding: 10px 16px 4px;
+.board-title,
+.calendar-head {
+  padding: 0 12px 0 16px;
 }
 .board-tile {
-  -gtk-icon-size: 20px;
-  padding: 8px;
-  border-radius: 10px;
-  background-color: var(--window-bg-color);
+  -gtk-icon-size: 16px;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent-bg-color) 20%, transparent);
+  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 10%, transparent);
+}
+.board-tile-picture avatar,
+.board-tile-picture avatar > image {
+  border-radius: 8px;
+}
+/* The filters, one choice in a shared trough. */
+.board-filters {
+  padding: 2px;
+  border-radius: 9px;
+  background-color: color-mix(in srgb, currentColor 9%, transparent);
+}
+.board-filters > button {
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  color: color-mix(in srgb, currentColor 65%, transparent);
+}
+.board-filters > button:checked {
+  color: var(--accent-color);
+  background-color: var(--card-bg-color);
+  box-shadow: 0 1px 2px alpha(black, 0.2);
 }
 .board-columns {
-  padding: 10px 16px 16px;
+  padding: 8px;
 }
 .kanban-column {
   background-color: var(--window-bg-color);
-  border-radius: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 9px;
 }
 .kanban-head {
-  padding: 10px 10px 6px 14px;
+  min-height: 46px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+.kanban-column.minimized .kanban-head {
+  padding: 10px 0;
+  border-bottom: none;
+}
+.kanban-column.minimized:hover {
+  background-color: color-mix(in srgb, currentColor 5%, var(--window-bg-color));
+}
+.kanban-column.minimized:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 50%, transparent);
+  outline-offset: -2px;
 }
 .kanban-list {
   background: none;
-  padding: 4px 8px 8px;
+  padding: 6px;
 }
 .kanban-list > row {
   background-color: var(--card-bg-color);
   box-shadow: 0 0 0 1px var(--card-shade-color), 0 1px 3px var(--card-shade-color);
-  border-radius: 12px;
+  border-radius: 9px;
   padding: 10px 12px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 .kanban-list > row:selected {
   background-color: color-mix(in srgb, var(--accent-bg-color) 16%, var(--card-bg-color));
@@ -258,9 +371,9 @@ entry.with-options {
   box-shadow: inset -3px 0 0 var(--accent-bg-color);
 }
 .kanban-add {
-  min-width: 56px;
-  border-radius: 16px;
-  border: 2px dashed color-mix(in srgb, currentColor 15%, transparent);
+  min-width: 44px;
+  border-radius: 9px;
+  border: 1px dashed color-mix(in srgb, currentColor 15%, transparent);
 }
 
 .sender {
@@ -269,6 +382,16 @@ entry.with-options {
 }
 
 /* The side panel: Contacts, the calendar or Tasks, as in Meron. */
+.side-panel {
+  background-color: var(--view-bg-color);
+  border-left: 1px solid var(--border-color);
+}
+.side-panel headerbar {
+  min-height: 48px;
+  background: none;
+  border-bottom: 1px solid var(--border-color);
+  box-shadow: none;
+}
 .panel-title {
   margin-left: 6px;
 }
@@ -472,9 +595,6 @@ button.event-chip.task-chip {
 }
 
 /* The week: its days' names, the whole-day events, and the hours. */
-.calendar-low-title {
-  padding-bottom: 6px;
-}
 .week-name {
   padding: 4px 0;
 }
@@ -510,7 +630,7 @@ button.event-chip.event-block.filled:hover {
   box-shadow: inset 0 0 0 2px var(--accent-bg-color);
 }
 
-/* Tells of a new release, below the header bar. */
+/* Tells of a new release, below the title bar. */
 .update-banner {
   padding: 3px 6px;
   background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
@@ -692,10 +812,7 @@ button.event-chip.event-block.filled:hover {
 
 /* Chats on other services. */
 .chat-heading {
-  padding: 6px 8px 2px 12px;
-}
-.chat-heading .mailbox-title {
-  padding: 4px 6px;
+  padding: 0 8px;
 }
 .chat-spaces {
   padding: 4px 14px 6px;

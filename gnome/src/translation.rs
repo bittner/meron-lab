@@ -300,7 +300,7 @@ impl Window {
                 State::PortInUse => {
                     let body = format!(
                         "Another app is listening on port {}. Change the port in Meronpan’s \
-                         settings, or set a matching one in Preferences.",
+                         settings, or set a matching one in Settings.",
                         self.meronpan_port().await
                     );
                     if !offer(parent, "Meronpan’s Port Is in Use", &body, "_Try Again").await {

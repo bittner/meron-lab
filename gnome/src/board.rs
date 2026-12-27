@@ -137,11 +137,8 @@ pub enum Filter {
 }
 
 pub struct Board {
-    pub root: adw::ToolbarView,
-    /// Its end holds the window buttons, unless the conversation or the side
-    /// panel beside it does (see Window::sync_window_buttons).
-    pub header: adw::HeaderBar,
-    split: gtk::Paned,
+    /// The columns, and the conversation open beside them.
+    pub split: gtk::Paned,
     /// Whether the divider has had its first place; after that it stays
     /// where the user drags it.
     placed: Cell<bool>,
@@ -149,7 +146,7 @@ pub struct Board {
     pub search: gtk::SearchEntry,
     /// The search with its options, and the one column it is limited to, if
     /// any ("Search in" among the options).
-    search_field: super::search::SearchField,
+    pub search_field: super::search::SearchField,
     search_column: RefCell<Option<Rc<Column>>>,
     scope_choice: gtk::DropDown,
     columns_box: gtk::Box,
@@ -295,29 +292,21 @@ impl Board {
     }
 
     pub fn new() -> Board {
-        // Centered, as wide as the mail view's, so switching between the two
-        // leaves it in place.
         let search_field = super::search::search_field("Search board");
         let search = search_field.entry.clone();
         search_field.options.save.set_visible(true);
-        let search_width = adw::Clamp::builder()
-            .maximum_size(super::SEARCH_WIDTH)
-            .tightening_threshold(400)
-            .child(&search_field.root)
-            .build();
-        let header = adw::HeaderBar::builder()
-            .show_start_title_buttons(false)
-            .title_widget(&search_width)
-            .build();
 
         // Title row: the board's tile and name, then the filters.
-        let plain = gtk::Image::from_icon_name("view-dual-symbolic");
+        let plain = gtk::Image::from_icon_name("meron-board-symbolic");
         plain.add_css_class("board-tile");
-        let picture = adw::Avatar::new(36, None, false);
-        let tile = gtk::Stack::new();
+        let picture = adw::Avatar::new(32, None, false);
+        let tile = gtk::Stack::builder()
+            .valign(gtk::Align::Center)
+            .css_classes(["board-tile-picture"])
+            .build();
         tile.add_named(&plain, Some("plain"));
         tile.add_named(&picture, Some("picture"));
-        let name = label("", &["title-3"]);
+        let name = label("", &["heading"]);
         name.set_hexpand(true);
         let filter_button = |icon: &str, text: &str| {
             gtk::ToggleButton::builder()
@@ -327,23 +316,25 @@ impl Board {
                         .label(text)
                         .build(),
                 )
+                .css_classes(["flat"])
                 .build()
         };
-        let all = filter_button("mail-inbox-symbolic", "All");
+        let all = filter_button("meron-inbox-symbolic", "All");
         let unread = filter_button("mail-unread-symbolic", "Unread");
         let starred = filter_button("starred-symbolic", "Starred");
         unread.set_group(Some(&all));
         starred.set_group(Some(&all));
         all.set_active(true);
         let filters_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        filters_box.add_css_class("linked");
+        filters_box.add_css_class("board-filters");
+        filters_box.set_valign(gtk::Align::Center);
         filters_box.append(&all);
         filters_box.append(&unread);
         filters_box.append(&starred);
         // Next to the filters, as in Meron: what only the board offers.
         let (board_menu, width_label, narrower, wider) = board_menu();
         let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        title_row.add_css_class("board-title");
+        title_row.set_css_classes(&["pane-head", "board-title"]);
         title_row.append(&tile);
         title_row.append(&name);
         title_row.append(&filters_box);
@@ -379,7 +370,7 @@ impl Board {
         add_slot.add_css_class("kanban-add");
         add_slot.append(&add_button);
         add_button.set_vexpand(true);
-        let columns_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let columns_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         columns_box.add_css_class("board-columns");
         columns_box.append(&add_slot);
         let columns_scroll = gtk::ScrolledWindow::builder()
@@ -414,14 +405,7 @@ impl Board {
             .shrink_end_child(false)
             .build();
 
-        let root = adw::ToolbarView::new();
-        root.add_top_bar(&header);
-        root.set_content(Some(&split));
-        root.set_top_bar_style(adw::ToolbarStyle::Flat);
-
         Board {
-            root,
-            header,
             split,
             placed: Cell::new(false),
             reader_slot,
@@ -670,8 +654,8 @@ impl Window {
         let w = self.clone();
         let read = gio::SimpleAction::new("mark-all-read", None);
         read.connect_activate(move |_, _| {
-            let columns = w.board.columns.borrow().clone();
-            w.clone().mark_read(columns);
+            let columns = w.board.columns.borrow();
+            w.mark_read(columns.iter().map(|column| column.spec.clone()).collect());
         });
         actions.add_action(&read);
 
@@ -740,30 +724,32 @@ impl Window {
     /// Mark everything in some columns read, the way Meron does per column: a
     /// feed account's items, a folder of an account, or of all of them. Not a
     /// saved search's: more is in its folder than it shows.
-    fn mark_read(self: Rc<Self>, columns: Vec<Rc<Column>>) {
+    pub(super) fn mark_read(self: &Rc<Self>, mut columns: Vec<ColumnSpec>) {
+        columns.retain(|column| self.is_here(column));
         let calls: Vec<(&'static str, Value)> = columns
             .iter()
-            .filter_map(|column| self.marking_read(&column.spec))
+            .filter_map(|column| self.marking_read(column))
             .collect();
         let chats: Vec<Source> = columns
             .iter()
-            .filter(|column| column.spec.of_chats())
-            .map(|column| column.spec.source())
+            .filter(|column| column.of_chats())
+            .map(|column| column.source())
             .collect();
+        let this = self.clone();
         glib::spawn_future_local(async move {
             for (method, params) in calls {
-                if let Err(err) = self.core.call(method, params).await {
-                    self.say(&format!("Couldn't mark it all as read: {err}"));
+                if let Err(err) = this.core.call(method, params).await {
+                    this.say(&format!("Couldn't mark it all as read: {err}"));
                     // Some of it may be.
-                    return self.mail_changed();
+                    return this.mail_changed();
                 }
             }
-            if !chats.is_empty() && !self.mark_chats_read(&chats).await {
-                self.say("Couldn't mark every chat as read");
+            if !chats.is_empty() && !this.mark_chats_read(&chats).await {
+                this.say("Couldn't mark every chat as read");
             } else {
-                self.say("All marked as read");
+                this.say("All marked as read");
             }
-            self.mail_changed();
+            this.mail_changed();
         });
     }
 
@@ -917,16 +903,18 @@ impl Window {
         board.behind.set_child(behind.as_ref());
     }
 
+    /// Whether a column is of an account that is here: a board may come from
+    /// another device. A column of chats says so itself, as those are read
+    /// later.
+    fn is_here(&self, spec: &ColumnSpec) -> bool {
+        spec.unified() || spec.of_chats() || self.account(&spec.account).is_some()
+    }
+
     /// Fit the columns shown to those wanted, keeping what is the same.
     fn draw_columns(self: &Rc<Self>, wanted: &[ColumnSpec]) {
         let old = self.board.columns.take();
-        // Of accounts that are here: a board may come from another device. A
-        // column of chats says so itself, as those are read later.
-        let here = |spec: &ColumnSpec| {
-            spec.unified() || spec.of_chats() || self.account(&spec.account).is_some()
-        };
         let mut kept: Vec<Rc<Column>> = Vec::new();
-        for spec in wanted.iter().filter(|spec| here(spec)) {
+        for spec in wanted.iter().filter(|spec| self.is_here(spec)) {
             let same = old.iter().find(|column| {
                 column.spec == *spec && column.minimized.get() == self.is_minimized(spec)
             });
@@ -1123,19 +1111,28 @@ impl Window {
         let title = label(&self.column_title(&spec), &["heading"]);
         title.set_tooltip_text(Some(&self.column_place(&spec)));
         title.set_hexpand(true);
+        // A long name is cut short: it would make the column wider than others.
+        title.set_max_width_chars(1);
+        // Its name in the narrow strip a minimized column is.
+        let sideways = super::sideways::Sideways::of(&title);
+        sideways.set_halign(gtk::Align::Center);
         let count = gtk::Label::new(None);
         count.add_css_class("count-badge");
         count.set_valign(gtk::Align::Center);
+        count.set_halign(gtk::Align::Center);
         count.set_visible(false);
         let minimize = gtk::Button::from_icon_name("list-remove-symbolic");
         minimize.set_tooltip_text(Some("Minimize Column"));
         minimize.add_css_class("flat");
         minimize.add_css_class("circular");
+        minimize.set_valign(gtk::Align::Center);
         let menu = self.column_menu(&spec);
+        menu.set_valign(gtk::Align::Center);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.add_css_class("kanban-head");
         head.append(&avatar);
         head.append(&title);
+        head.append(&sideways);
         head.append(&count);
         head.append(&minimize);
         head.append(&menu);
@@ -1204,8 +1201,8 @@ impl Window {
             }
         });
 
-        // Minimized, a column shrinks to a narrow strip with its avatar and
-        // count, as in Meron.
+        // Minimized, a column shrinks to a narrow strip with its avatar, name
+        // and count, as in Meron.
         let parts: Vec<glib::WeakRef<gtk::Widget>> = [
             title.upcast_ref::<gtk::Widget>(),
             menu.upcast_ref(),
@@ -1215,6 +1212,7 @@ impl Window {
         .into();
         let (c, w) = (Rc::downgrade(&column), Rc::downgrade(self));
         let (shrunk, head) = (minimize.downgrade(), head.downgrade());
+        let sideways = sideways.downgrade();
         let show = move |minimized: bool| {
             let (Some(c), Some(w)) = (c.upgrade(), w.upgrade()) else {
                 return;
@@ -1237,27 +1235,73 @@ impl Window {
             } else {
                 gtk::Orientation::Horizontal
             });
-            shrunk.set_icon_name(if minimized {
-                "list-add-symbolic"
+            // All of the strip is its head then, to click or to drag by.
+            head.set_vexpand(minimized);
+            shrunk.set_visible(!minimized);
+            if let Some(sideways) = sideways.upgrade() {
+                sideways.set_visible(minimized);
+            }
+            c.widget.set_focusable(minimized);
+            if minimized {
+                c.widget.add_css_class("minimized");
+                c.widget.set_cursor_from_name(Some("pointer"));
             } else {
-                "list-remove-symbolic"
-            });
-            shrunk.set_tooltip_text(Some(if minimized {
-                "Expand Column"
-            } else {
-                "Minimize Column"
-            }));
+                c.widget.remove_css_class("minimized");
+                c.widget.set_cursor(None);
+            }
         };
         show(self.is_minimized(&column.spec));
         let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
-        minimize.connect_clicked(move |_| {
+        let button = minimize.downgrade();
+        let turn: Rc<dyn Fn(bool)> = Rc::new(move |minimized| {
             let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) else {
                 return;
             };
-            let minimized = !c.minimized.get();
             show(minimized);
             w.save_minimized(&c.spec, minimized);
+            // What had the focus is hidden now.
+            if minimized {
+                c.widget.grab_focus();
+            } else if let Some(button) = button.upgrade() {
+                button.grab_focus();
+            }
         });
+        let turned = turn.clone();
+        minimize.connect_clicked(move |_| turned(true));
+        // A click anywhere on the strip expands it, as in Meron, and so do
+        // the keys that press a button. One that turns into a drag doesn't.
+        let click = gtk::GestureClick::new();
+        let (c, turned) = (Rc::downgrade(&column), turn.clone());
+        click.connect_released(move |_, _, _, _| {
+            if c.upgrade().is_some_and(|c| c.minimized.get()) {
+                turned(false);
+            }
+        });
+        column.widget.add_controller(click);
+        let keys = gtk::EventControllerKey::new();
+        let c = Rc::downgrade(&column);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            use gtk::gdk::Key;
+            let presses = [Key::Return, Key::KP_Enter, Key::ISO_Enter, Key::space].contains(&key);
+            if presses && c.upgrade().is_some_and(|c| c.minimized.get()) {
+                turn(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        column.widget.add_controller(keys);
+        // Which column it is, as its name may be cut short.
+        column.widget.set_has_tooltip(true);
+        let c = Rc::downgrade(&column);
+        column
+            .widget
+            .connect_query_tooltip(move |_, _, _, _, tooltip| {
+                let Some(c) = c.upgrade().filter(|c| c.minimized.get()) else {
+                    return false;
+                };
+                tooltip.set_text(Some(&format!("Expand {}", c.title.label())));
+                true
+            });
         column
     }
 
@@ -1271,9 +1315,7 @@ impl Window {
                 "Mark All as Read",
                 Rc::new(move || {
                     let Some(w) = w.upgrade() else { return };
-                    let columns = w.board.columns.borrow().clone();
-                    let one = columns.into_iter().filter(|c| c.spec == spec).collect();
-                    w.mark_read(one);
+                    w.mark_read(vec![spec.clone()]);
                 }),
             ));
         }

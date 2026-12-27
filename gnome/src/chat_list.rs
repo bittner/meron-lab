@@ -43,11 +43,10 @@ impl Item {
 type Beside = (bool, chrono::NaiveDate);
 
 pub struct ListView {
-    pub root: adw::ToolbarView,
-    pub header: adw::HeaderBar,
+    pub root: gtk::Overlay,
     pub split: adw::NavigationSplitView,
     pub back: gtk::Button,
-    search: gtk::SearchEntry,
+    pub search: gtk::SearchEntry,
     title: gtk::Label,
     up: gtk::Button,
     join: gtk::Button,
@@ -93,13 +92,13 @@ impl ListView {
                 .valign(gtk::Align::Center)
                 .build()
         };
-        let title = label("Chats", &["title-4", "mailbox-title"]);
+        let title = label("Chats", &["heading", "mailbox-title"]);
         title.set_hexpand(true);
         let up = button("go-previous-symbolic", "Back");
         let join = button("list-add-symbolic", "New Chat");
         let archive = button("folder-symbolic", "Archived");
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        heading.add_css_class("chat-heading");
+        heading.set_css_classes(&["pane-head", "chat-heading"]);
         heading.append(&up);
         heading.append(&title);
         heading.append(&join);
@@ -158,23 +157,10 @@ impl ListView {
             .placeholder_text("Search chats and messages")
             .hexpand(true)
             .build();
-        let width = adw::Clamp::builder()
-            .maximum_size(super::SEARCH_WIDTH)
-            .tightening_threshold(400)
-            .child(&search)
-            .build();
         let back = button("go-previous-symbolic", "Back");
-        let header = adw::HeaderBar::builder()
-            .show_start_title_buttons(false)
-            .title_widget(&width)
-            .build();
-        header.pack_start(&back);
-        let root = adw::ToolbarView::new();
-        root.add_top_bar(&header);
-        root.set_content(Some(&super::resizable(&split, &list_page)));
+        let root = super::resizable(&split, &list_page);
         ListView {
             root,
-            header,
             split,
             back,
             search,

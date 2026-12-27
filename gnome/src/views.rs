@@ -183,7 +183,7 @@ impl Window {
     pub fn view_tile(&self, view: &Value) -> gtk::Widget {
         match self.kept_picture(&str_of(view, "avatarUrl")) {
             Some(picture) => {
-                let avatar = adw::Avatar::new(36, None, false);
+                let avatar = adw::Avatar::new(crate::frame::TILE, None, false);
                 avatar.set_custom_image(Some(&picture));
                 avatar.upcast()
             }
@@ -579,7 +579,7 @@ impl Window {
             }
         };
         let title = if is_new {
-            "New Smart Folder"
+            "Add Smart Folder"
         } else {
             "Edit Smart Folder"
         };

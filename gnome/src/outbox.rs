@@ -3,7 +3,7 @@
 
 use super::compose::Draft;
 use super::when::{When, local_of, next_slot, on_day, unix_of};
-use super::{Window, ask, label, long_date, scrolled, str_of};
+use super::{Window, ask, frame, label, long_date, scrolled, str_of};
 use adw::prelude::*;
 use chrono::{Datelike, Local, NaiveDateTime};
 use gtk::glib;
@@ -15,8 +15,7 @@ const TIMING: &str = "Meron sends at the scheduled time if it’s running and on
 
 /// The strip's button for scheduled mail, there while any is.
 pub struct Outbox {
-    pub button: gtk::Overlay,
-    open: gtk::Button,
+    pub button: gtk::Button,
     count: gtk::Label,
     /// The list, while it is open.
     list: RefCell<Option<(glib::WeakRef<adw::Dialog>, adw::PreferencesPage)>>,
@@ -25,27 +24,18 @@ pub struct Outbox {
 
 impl Default for Outbox {
     fn default() -> Outbox {
-        let open = gtk::Button::builder()
-            .icon_name("alarm-symbolic")
-            .halign(gtk::Align::Center)
-            .css_classes(["rail-button", "flat"])
-            .build();
-        let count = gtk::Label::builder()
-            .css_classes(["rail-badge"])
-            .margin_end(4)
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .can_target(false)
-            .build();
-        let button = gtk::Overlay::builder()
-            .child(&open)
-            .halign(gtk::Align::Center)
+        let icon = gtk::Image::from_icon_name("alarm-symbolic");
+        icon.set_pixel_size(20);
+        let tile = frame::tile(&icon);
+        let count = frame::badge();
+        tile.add_overlay(&count);
+        let button = gtk::Button::builder()
+            .child(&frame::rail_item(&tile))
+            .css_classes(["rail-button"])
             .visible(false)
             .build();
-        button.add_overlay(&count);
         Outbox {
             button,
-            open,
             count,
             list: RefCell::default(),
             shown: RefCell::default(),
@@ -271,7 +261,7 @@ pub fn send_later_button(w: &Rc<Window>, then: impl Fn(i64) + 'static) -> gtk::M
 impl Window {
     pub fn wire_outbox(self: &Rc<Self>) {
         let w = Rc::downgrade(self);
-        self.outbox.open.connect_clicked(move |_| {
+        self.outbox.button.connect_clicked(move |_| {
             if let Some(w) = w.upgrade() {
                 w.show_outbox();
             }
@@ -325,7 +315,7 @@ impl Window {
             let stuck = items.iter().any(needs_attention);
             let outbox = &w.outbox;
             outbox.button.set_visible(!items.is_empty());
-            outbox.open.set_tooltip_text(Some(if stuck {
+            outbox.button.set_tooltip_text(Some(if stuck {
                 "Scheduled Messages Need Attention"
             } else {
                 "Scheduled"

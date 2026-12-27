@@ -73,8 +73,8 @@ pub struct Panels {
 
     /// The full calendar: a month at a time.
     pub full: adw::ToolbarView,
-    pub full_header: adw::HeaderBar,
-    pub full_title: adw::WindowTitle,
+    full_header: gtk::Box,
+    pub full_title: gtk::Label,
     today: gtk::Button,
     pub previous: gtk::Button,
     pub next: gtk::Button,
@@ -91,7 +91,9 @@ pub struct Panels {
     restore: gtk::Button,
     /// Below the calendar in a narrow window: what moves through it.
     foot: gtk::CenterBox,
-    low_title: gtk::Label,
+    /// To the month before or after, and what names the button for an event.
+    turning: gtk::Box,
+    add_label: adw::ButtonContent,
     /// Beside the month where there is room: a small month, whose day picked
     /// tells which month is shown, and the calendars to show.
     pub full_side: gtk::Box,
@@ -278,22 +280,41 @@ impl Panels {
         stack.add_named(&tasks, Some("tasks"));
 
         // The full calendar. Its header has the month and the way back to the
-        // panel; the app's own buttons are added at its end by the window.
+        // panel.
         let today = gtk::Button::with_label("Today");
         let previous = icon_button("go-previous-symbolic", "Previous Month");
         let next = icon_button("go-next-symbolic", "Next Month");
         let restore = icon_button("view-restore-symbolic", "Show in Side Panel");
         restore.set_action_name(Some("win.calendar-panel"));
-        let add = icon_button("list-add-symbolic", "New Event");
-        add.set_action_name(Some("win.new-event"));
-        let full_title = adw::WindowTitle::new("", "");
-        let full_header = adw::HeaderBar::builder()
-            .show_start_title_buttons(false)
-            .title_widget(&full_title)
+        let add_label = adw::ButtonContent::builder()
+            .icon_name("list-add-symbolic")
+            .label("New Event")
             .build();
-        full_header.pack_start(&today);
-        full_header.pack_start(&previous);
-        full_header.pack_start(&next);
+        let add = gtk::Button::builder()
+            .child(&add_label)
+            .tooltip_text("New Event")
+            .action_name("win.new-event")
+            .css_classes(["suggested-action"])
+            .build();
+        let full_title = label("", &["heading"]);
+        let icon = gtk::Image::from_icon_name("x-office-calendar-symbolic");
+        icon.add_css_class("accent");
+        let naming = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        naming.append(&icon);
+        naming.append(&full_title);
+        let full_header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        full_header.set_css_classes(&["pane-head", "calendar-head"]);
+        for button in [&previous, &next, &restore] {
+            button.add_css_class("flat");
+        }
+        for button in [&today, &previous, &next, &restore] {
+            button.set_valign(gtk::Align::Center);
+        }
+        full_header.append(&naming);
+        full_header.append(&today);
+        let turning = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        turning.append(&previous);
+        turning.append(&next);
         let view = adw::ToggleGroup::builder()
             .valign(gtk::Align::Center)
             .build();
@@ -351,27 +372,21 @@ impl Panels {
         }
         let full = adw::ToolbarView::new();
         full.add_top_bar(&full_header);
-        // The title has a line of its own in a narrow window.
-        let low_title = gtk::Label::builder()
-            .css_classes(["heading", "calendar-low-title"])
-            .visible(false)
-            .build();
-        full_title
-            .bind_property("title", &low_title, "label")
-            .sync_create()
-            .build();
-        full.add_top_bar(&low_title);
         full.set_content(Some(&full_content));
         let foot = gtk::CenterBox::builder()
             .css_classes(["toolbar"])
             .visible(false)
             .build();
         full.add_bottom_bar(&foot);
-        // The window packs these after its own buttons, so they sit left of them.
         let full_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        full_actions.set_hexpand(true);
+        full_actions.set_halign(gtk::Align::End);
+        full_actions.set_valign(gtk::Align::Center);
+        full_actions.append(&turning);
         full_actions.append(&view);
         full_actions.append(&add);
         full_actions.append(&restore);
+        full_header.append(&full_actions);
 
         Panels {
             stack,
@@ -424,7 +439,8 @@ impl Panels {
             full_actions,
             restore,
             foot,
-            low_title,
+            turning,
+            add_label,
             full_side,
             full_mini,
             mini_today: Cell::new(true),
@@ -444,37 +460,37 @@ impl Panels {
     /// Moves the buttons that go through the full calendar below it while the
     /// window is one of `narrow`.
     pub fn follow_width(&self, narrow: [&adw::Breakpoint; 2]) {
-        let turning = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        self.foot.set_start_widget(Some(&turning));
+        let start = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        self.foot.set_start_widget(Some(&start));
         for narrow in narrow {
             narrow.add_setter(&self.foot, "visible", Some(&true.to_value()));
-            narrow.add_setter(&self.low_title, "visible", Some(&true.to_value()));
-            narrow.add_setter(&self.full_title, "visible", Some(&false.to_value()));
+            narrow.add_setter(&self.add_label, "label", Some(&"".to_value()));
             // The buttons of the side panel are beside it, and do the same.
             narrow.add_setter(&self.restore, "visible", Some(&false.to_value()));
-            let movers = [&self.today, &self.previous, &self.next].map(Clone::clone);
-            let (header, view) = (self.full_header.clone(), self.view.clone());
-            let (foot, actions) = (self.foot.clone(), self.full_actions.clone());
+            let (header, actions) = (self.full_header.clone(), self.full_actions.clone());
+            let (today, turning) = (self.today.clone(), self.turning.clone());
+            let (view, foot) = (self.view.clone(), self.foot.clone());
             narrow.connect_apply({
-                let (header, view, movers) = (header.clone(), view.clone(), movers.clone());
-                let (foot, actions, turning) = (foot.clone(), actions.clone(), turning.clone());
+                let (header, actions) = (header.clone(), actions.clone());
+                let (today, turning) = (today.clone(), turning.clone());
+                let (view, foot, start) = (view.clone(), foot.clone(), start.clone());
                 move |_| {
-                    for button in &movers {
-                        header.remove(button);
-                        turning.append(button);
-                    }
+                    header.remove(&today);
+                    actions.remove(&turning);
                     actions.remove(&view);
+                    start.append(&today);
+                    start.append(&turning);
                     foot.set_end_widget(Some(&view));
                 }
             });
-            let turning = turning.clone();
+            let start = start.clone();
             narrow.connect_unapply(move |_| {
-                for button in &movers {
-                    turning.remove(button);
-                    header.pack_start(button);
-                }
+                start.remove(&today);
+                start.remove(&turning);
                 foot.set_end_widget(None::<&gtk::Widget>);
+                header.insert_child_after(&today, header.first_child().as_ref());
                 actions.prepend(&view);
+                actions.prepend(&turning);
             });
         }
     }
@@ -1236,8 +1252,7 @@ impl Window {
 }
 
 /// One of the side panel's pages: its icon and name, buttons at the end of
-/// its header, and what it shows. Its header carries the window buttons while
-/// it is open beside the rest.
+/// its header, and what it shows.
 fn panel_page(
     icon: &str,
     title: &impl IsA<gtk::Widget>,
@@ -1252,6 +1267,7 @@ fn panel_page(
     start.append(title);
     let header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
         .show_title(false)
         .build();
     header.pack_start(&start);

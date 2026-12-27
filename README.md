@@ -57,7 +57,7 @@ tar -xzf meron-gnome-linux-amd64.tar.gz -C ~/.local --strip-components=1
 ```
 
 Either tells you of a new version, and installs it once you ask it to. "Check
-for Updates" in the main menu looks for one at once, and Preferences has a
+for Updates" in the main menu looks for one at once, and Settings has a
 switch for looking in the background. Tools that update AppImages work too.
 
 ## Using it with Meron
@@ -83,7 +83,7 @@ MERON_PROFILE=meron-gnome ./meron-gnome-linux-amd64.AppImage
 - Sync of settings between devices
 - Optional access for AI assistants over MCP, allowed per account
 - Mail kept on a [Meron server](https://github.com/nonbili/meron/tree/main/server)
-  instead of this computer: sign in under "Meron Servers" in the main menu
+  instead of this computer: sign in under Advanced › Meron Servers in Settings
 
 It has nearly everything Meron's desktop app has; see the
 [full comparison](docs/features.md). Not there yet: languages other than
@@ -105,7 +105,7 @@ which Ubuntu comes with.
 
 Tell us what breaks or is missing in
 [an issue](https://github.com/nonbili/meron-lab/issues). The log, under
-Preferences, helps; look it over before sharing it.
+Settings, helps; look it over before sharing it.
 
 ## Development
 

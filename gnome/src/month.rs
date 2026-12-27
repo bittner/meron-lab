@@ -277,7 +277,7 @@ impl Window {
             let title = month.format("%B %Y").to_string();
             (title, "Previous Month", "Next Month")
         };
-        self.panels.full_title.set_title(&title);
+        self.panels.full_title.set_label(&title);
         self.panels.previous.set_tooltip_text(Some(previous));
         self.panels.next.set_tooltip_text(Some(next));
         // The week the day picked is in is always among these.

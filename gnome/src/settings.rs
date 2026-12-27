@@ -1076,7 +1076,7 @@ impl Window {
                         }
                     }) as Rc<dyn Fn(&gtk::Button)>
                 };
-                sidebar_box.append(&group_header("Boards", Some("New Board"), Some(add_board)));
+                sidebar_box.append(&group_header("Boards", Some("Add Board"), Some(add_board)));
                 if boards.is_empty() {
                     sidebar_box.append(&empty_hint("No boards"));
                 } else {
@@ -1084,7 +1084,7 @@ impl Window {
                         let id = str_of(board, "id");
                         let name = str_of(board, "name");
                         let avatar = adw::Avatar::new(22, None, false);
-                        avatar.set_icon_name(Some("view-dual-symbolic"));
+                        avatar.set_icon_name(Some("meron-board-symbolic"));
                         avatar.set_custom_image(w.board_picture(board).as_ref());
                         add_nav(
                             &sidebar_box,

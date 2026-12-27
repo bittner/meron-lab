@@ -200,7 +200,7 @@ impl State {
             });
         }
         if keys.own_unusable {
-            return Some("Your encryption key can't be used: replace it in Preferences".into());
+            return Some("Your encryption key can't be used: replace it in Settings".into());
         }
         (!keys.missing.is_empty()).then(|| no_key(&keys.missing))
     }
@@ -231,7 +231,7 @@ impl State {
             };
         }
         if keys.own_unusable {
-            return "Your encryption key can't be used: replace it in Preferences".into();
+            return "Your encryption key can't be used: replace it in Settings".into();
         }
         if !keys.missing.is_empty() {
             return format!("{}. Click to look up keys.", no_key(&keys.missing));

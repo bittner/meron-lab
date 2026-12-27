@@ -777,6 +777,17 @@ impl Window {
         group
     }
 
+    /// Leave an account out of the strip, or put it back. Whether it took.
+    pub fn hide_from_strip(
+        self: &Rc<Self>,
+        id: &str,
+        hidden: bool,
+    ) -> impl Future<Output = bool> + use<> {
+        let next = with_item(self.prefs.list(HIDDEN_ACCOUNTS), id, hidden);
+        let w = self.clone();
+        async move { w.change_pref(HIDDEN_ACCOUNTS, json!(next)).await }
+    }
+
     /// Have a switch say whether an account is in the strip. It goes back when
     /// the change doesn't take.
     pub fn shows_in_strip(self: &Rc<Self>, row: &adw::SwitchRow, id: &str) {
@@ -789,10 +800,10 @@ impl Window {
             let shown = row.is_active();
             // Has each change at once, so one made while another is being kept
             // adds to it.
-            let next = with_item(w.prefs.list(HIDDEN_ACCOUNTS), &id, !shown);
+            let hiding = w.hide_from_strip(&id, !shown);
             let (row, putting_back) = (row.clone(), putting_back.clone());
             glib::spawn_future_local(async move {
-                if !w.change_pref(HIDDEN_ACCOUNTS, json!(next)).await {
+                if !hiding.await {
                     putting_back.set(true);
                     row.set_active(!shown);
                     putting_back.set(false);

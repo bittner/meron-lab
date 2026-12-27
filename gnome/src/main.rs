@@ -48,6 +48,7 @@ mod fold;
 mod folder_actions;
 mod folders;
 mod forms;
+mod frame;
 mod here;
 mod hotkeys;
 mod invites;
@@ -69,6 +70,7 @@ mod palette;
 mod panels;
 mod pictures;
 mod prefs;
+mod rail_menus;
 mod rail_order;
 mod reactions;
 mod readable;
@@ -92,6 +94,7 @@ mod server_profiles;
 mod server_settings;
 mod settings;
 mod shortcuts;
+mod sideways;
 mod sign_in;
 mod signature;
 mod stack;
@@ -363,8 +366,6 @@ struct Window {
     /// folder rather than the one shown.
     mail_search: search::SearchField,
     search_all: Cell<bool>,
-    /// The mail view's header bar, over the list and the reading pane.
-    mail_header: adw::HeaderBar,
     board: board::Board,
     chats: chats::Chats,
     /// The side panel on the right, and what it shows ("" when closed).
@@ -513,55 +514,56 @@ impl Window {
         compose.set_tooltip_text(Some("New Message (Ctrl+N)"));
         compose.set_action_name(Some("win.compose"));
         compose.set_halign(gtk::Align::Center);
-        // Plain: the strip highlights the open view, not an action.
-        compose.add_css_class("flat");
-        compose.add_css_class("compose");
+        compose.set_css_classes(&["circular", "suggested-action", "compose"]);
         let mailboxes = gtk::ListBox::new();
-        mailboxes.add_css_class("navigation-sidebar");
         mailboxes.add_css_class("rail-list");
+        frame::divide_groups(&mailboxes);
+        // More of them than fit are scrolled to, with no scrollbar in the way.
+        let mailbox_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .vexpand(true)
+            .child(&mailboxes)
+            .build();
         // Mail, the board and the full calendar are one choice: the strip's
         // calendar button stays pressed while the calendar is open.
+        let calendar_icon = gtk::Image::from_icon_name("x-office-calendar-symbolic");
+        calendar_icon.set_pixel_size(20);
         let calendar = gtk::ToggleButton::builder()
-            .icon_name("x-office-calendar-symbolic")
+            .child(&frame::rail_item(&frame::tile(&calendar_icon)))
+            .tooltip_text("Calendar")
+            .css_classes(["rail-button"])
             .build();
-        calendar.set_tooltip_text(Some("Calendar"));
-        calendar.set_halign(gtk::Align::Center);
-        calendar.add_css_class("rail-button");
-        calendar.add_css_class("flat");
-        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        spacer.set_vexpand(true);
-        let rail_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        rail_content.append(&compose);
-        rail_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        rail_content.append(&mailboxes);
-        rail_content.append(&spacer);
-        rail_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let outbox = outbox::Outbox::default();
-        rail_content.append(&outbox.button);
-        rail_content.append(&calendar);
-        // The strip's header bar carries Meron's icon, keeps the strip's top in
-        // line with the panes' header bars, and holds the window buttons when
-        // they sit on the left.
-        let logo = gtk::Image::from_icon_name(ICON_NAME);
-        // 20 px, as Meron draws it in its title bar on Linux.
-        logo.set_pixel_size(20);
-        logo.set_tooltip_text(Some("Meron"));
-        let rail_header = adw::HeaderBar::builder()
-            .show_end_title_buttons(false)
-            .title_widget(&logo)
-            .build();
-        let rail = adw::ToolbarView::new();
+        // The line over the buttons at the bottom goes with the last of them.
+        let pinned = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        pinned.append(&frame::rail_divider());
+        pinned.append(&outbox.button);
+        pinned.append(&calendar);
+        let any_pinned = {
+            let (pinned, outbox, calendar) =
+                (pinned.clone(), outbox.button.clone(), calendar.clone());
+            move || pinned.set_visible(outbox.get_visible() || calendar.get_visible())
+        };
+        let shown = any_pinned.clone();
+        outbox.button.connect_visible_notify(move |_| shown());
+        calendar.connect_visible_notify(move |_| any_pinned());
+        let rail = gtk::Box::new(gtk::Orientation::Vertical, 0);
         rail.add_css_class("rail");
-        rail.add_top_bar(&rail_header);
-        rail.set_content(Some(&rail_content));
+        // Not as wide as its tiles, which center their icons, would have it.
+        rail.set_hexpand(false);
+        rail.append(&compose);
+        rail.append(&frame::rail_divider());
+        rail.append(&mailbox_scroll);
+        rail.append(&pinned);
 
-        // Middle: the search bar on top of the mailbox name and its threads.
+        // Middle: the mailbox name on top of its threads.
         let mail_search = search::search_field("Search messages");
         let search = mail_search.entry.clone();
         let thread_list = gtk::ListBox::new();
         thread_list.add_css_class("thread-list");
         let thread_empty = adw::StatusPage::builder()
-            .icon_name("mail-inbox-symbolic")
+            .icon_name("meron-inbox-symbolic")
             .title("No Messages")
             .build();
         thread_empty.add_css_class("compact");
@@ -577,7 +579,7 @@ impl Window {
         thread_stack.add_named(&thread_empty, Some("empty"));
         // The heading doubles as the folder switcher, as in Meron: "Unified
         // inbox ▾" opens the folders, unified or of the selected account.
-        let mailbox_title = label("Unified inbox", &["title-4"]);
+        let mailbox_title = label("Unified inbox", &["heading"]);
         let folder_list = gtk::ListBox::new();
         folder_list.add_css_class("navigation-sidebar");
         folder_list.add_css_class("folder-list");
@@ -656,6 +658,7 @@ impl Window {
             .visible(false)
             .build();
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        heading.add_css_class("pane-head");
         heading.append(&folder_button);
         heading.append(&add_feed);
         let filter_button = list_filter_button();
@@ -664,11 +667,9 @@ impl Window {
         thread_column.add_css_class("thread-pane");
         thread_column.append(&heading);
         thread_column.append(&thread_stack);
-        let thread_view = adw::ToolbarView::new();
-        thread_view.set_content(Some(&thread_column));
         let thread_page = adw::NavigationPage::builder()
             .title("Inbox")
-            .child(&thread_view)
+            .child(&thread_column)
             .build();
 
         // Right: tabs, as in Meron. "Current" shows the conversation picked in
@@ -681,8 +682,7 @@ impl Window {
         reader_stack.add_named(&tabs, Some("tabs"));
         reader_stack.add_named(&placeholder(), Some("empty"));
         reader_stack.set_visible_child_name("empty");
-        // As in other GNOME apps, the tabs fill their own row below the
-        // header bar. Every open tab shows, even a single one, so tabs never
+        // As in other GNOME apps, the tabs fill their own row. Every open tab shows, even a single one, so tabs never
         // appear out of nowhere; with none open, the row goes.
         let tab_bar = adw::TabBar::builder()
             .view(&tabs)
@@ -691,23 +691,6 @@ impl Window {
             .build();
         let back = gtk::Button::from_icon_name("go-previous-symbolic");
         back.set_tooltip_text(Some("Back"));
-        // At the top right, as in Meron: Contacts, the calendar and Tasks in
-        // the side panel, and the main menu.
-        let menu = main_menu();
-        let reader_tools = tools(&menu, true);
-        // One header bar over the list and the reading pane, as the board
-        // has, with the search centered in it as in Meron.
-        let search_width = adw::Clamp::builder()
-            .maximum_size(SEARCH_WIDTH)
-            .tightening_threshold(400)
-            .child(&mail_search.root)
-            .build();
-        let mail_header = adw::HeaderBar::builder()
-            .show_start_title_buttons(false)
-            .title_widget(&search_width)
-            .build();
-        mail_header.pack_start(&back);
-        mail_header.pack_end(&reader_tools);
         let reader_view = adw::ToolbarView::new();
         reader_view.add_top_bar(&tab_bar);
         reader_view.set_content(Some(&reader_stack));
@@ -739,30 +722,35 @@ impl Window {
         back.connect_clicked(move |_| folding.set_show_content(false));
 
         // The mail view, the kanban board and the full calendar share the
-        // space beside the strip; each has the buttons at its top right.
+        // space beside the strip, under the one title bar.
         let board = board::Board::new();
-        board.header.pack_end(&tools(&menu, false));
         let chats = chats::Chats::new();
-        chats.view.header.pack_end(&tools(&menu, false));
         let panels = panels::Panels::new(core.offers("carddav.createContact"));
-        panels.full_header.pack_end(&tools(&menu, false));
-        panels.full_header.pack_end(&panels.full_actions);
+        // At the top right, as in Meron: Contacts, the calendar and Tasks in
+        // the side panel, and the main menu.
+        let menu = main_menu();
+        let title_bar = frame::TitleBar::new(
+            &[
+                ("mail", mail_search.root.upcast_ref(), Some(&back)),
+                ("board", board.search_field.root.upcast_ref(), None),
+                (
+                    "chats",
+                    chats.view.search.upcast_ref(),
+                    Some(&chats.view.back),
+                ),
+            ],
+            &tools(&menu),
+        );
         // Sized by the view on screen only, so a hidden board doesn't keep a
         // narrow window from fitting.
         let views = gtk::Stack::builder()
             .hexpand(true)
             .hhomogeneous(false)
             .build();
-        let mail_view = adw::ToolbarView::new();
-        mail_view.add_top_bar(&mail_header);
-        mail_view.set_content(Some(&resizable(&inner, &thread_page)));
-        views.add_named(&mail_view, Some("mail"));
-        views.add_named(&board.root, Some("board"));
+        views.add_named(&resizable(&inner, &thread_page), Some("mail"));
+        views.add_named(&board.split, Some("board"));
         views.add_named(&chats.view.root, Some("chats"));
         views.add_named(&panels.full, Some("calendar"));
-
-        let updates =
-            updates::Updates::new(&[&mail_view, &board.root, &chats.view.root, &panels.full]);
 
         // The bar for conversations picked together goes below the views.
         let picks = triage::Picks::default();
@@ -784,12 +772,25 @@ impl Window {
             .max_sidebar_width(panels::PANEL_WIDTH)
             .build();
 
+        // All of it lies on the frame as one surface with round corners.
+        let surface = adw::Bin::builder()
+            .child(&side)
+            .hexpand(true)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["surface"])
+            .build();
         let panes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         panes.append(&rail);
-        panes.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        panes.append(&side);
+        panes.append(&surface);
+        frame::offer_menu(&title_bar.root, &panes, &menu);
+        frame::offer_menu(&rail, &panes, &menu);
+        let framed = adw::ToolbarView::new();
+        framed.add_css_class("window-frame");
+        framed.add_top_bar(&title_bar.root);
+        framed.set_content(Some(&panes));
+        let updates = updates::Updates::new(&framed);
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&panes));
+        toasts.set_child(Some(&framed));
 
         let startup = startup::Startup::new(&toasts, core.clone());
 
@@ -920,7 +921,6 @@ impl Window {
             views,
             reader_view,
             reader_page,
-            mail_header,
             mail_search,
             search_all: Cell::new(false),
             board,
@@ -1134,27 +1134,7 @@ impl Window {
             };
             w.show_mailbox(mailbox);
         });
-        // What a smart folder offers, from its icon.
-        let w = this.clone();
-        let click = gtk::GestureClick::builder().button(3).build();
-        click.connect_pressed(move |click, _, x, y| {
-            let row = w.mailboxes.row_at_y(y as i32);
-            let at = row.map(|row| row.index() as usize);
-            let Some(views::Rail::View(view)) = at.and_then(|at| w.rail().into_iter().nth(at))
-            else {
-                return;
-            };
-            click.set_state(gtk::EventSequenceState::Claimed);
-            let menu = ask::popover(w.view_choices(&str_of(&view, "id")));
-            // The menu is of the box beside the strip, which can hold one.
-            let at = gtk::graphene::Point::new(x as f32, y as f32);
-            let at = w.mailboxes.compute_point(&w.under_views, &at);
-            let at = at.unwrap_or_else(|| gtk::graphene::Point::new(0.0, y as f32));
-            let spot = gtk::gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1);
-            triage::show_over(&w.under_views, &spot, &menu);
-            menu.popup();
-        });
-        this.mailboxes.add_controller(click);
+        this.wire_rail_menus();
 
         let w = this.clone();
         folder_list.connect_row_activated(move |_, row| {
@@ -1257,8 +1237,13 @@ impl Window {
         });
 
         let w = this.clone();
-        this.search
-            .connect_search_changed(move |_| w.clone().load_threads(Load::Show));
+        this.search.connect_search_changed(move |entry| {
+            // Searched for from the full calendar, which gives way to it.
+            if w.on_calendar() && !entry.text().is_empty() {
+                w.show_board(false);
+            }
+            w.clone().load_threads(Load::Show);
+        });
 
         // Pressing the calendar again while it is open keeps it open, like
         // picking the mailbox already shown.
@@ -1274,6 +1259,7 @@ impl Window {
         this.views.connect_visible_child_name_notify(move |_| {
             w.clear_picks();
             w.sync_rail();
+            title_bar.follow(&w.views.visible_child_name().unwrap_or_default());
         });
 
         // Esc closes the conversation on the board, as in Meron: a kept one
@@ -1540,14 +1526,14 @@ impl Window {
         inbox_icon.set_pixel_size(20);
         // What Preferences leaves out of the strip keeps its place, unseen, so
         // a row's index says what it opens either way.
-        let unified = mailbox_row(&inbox_icon, "Unified inbox", unread_in(None));
+        let unified = mailbox_row(&inbox_icon, "Unified inbox", unread_in(None), "mail");
         unified.set_visible(self.prefs.unified());
         self.mailboxes.append(&unified);
         let chat_accounts = self.chats.accounts.borrow();
         let badge = |unread: u64| if self.prefs.badges() { unread } else { 0 };
         let chats_icon = gtk::Image::from_icon_name("chat-message-new-symbolic");
         chats_icon.set_pixel_size(20);
-        let chats = mailbox_row(&chats_icon, "Chats", badge(self.chats.unread()));
+        let chats = mailbox_row(&chats_icon, "Chats", badge(self.chats.unread()), "mail");
         // With several accounts, or where one has no icon of its own.
         chats.set_visible(
             chat_accounts.len() > 1
@@ -1561,18 +1547,23 @@ impl Window {
             let id = str_of(&view, "id");
             let chats = Window::news_among(&self.chats_of(&self.view_chats(&id)));
             let unread = counted.get(&id).copied().unwrap_or(0) + chats;
-            let row = mailbox_row(&self.view_tile(&view), &str_of(&view, "name"), unread);
+            let row = mailbox_row(
+                &self.view_tile(&view),
+                &str_of(&view, "name"),
+                unread,
+                "views",
+            );
             self.mailboxes.append(&row);
         }
         for board in self.board.boards.borrow().iter() {
             let icon: gtk::Widget = match self.board_picture(board) {
                 Some(picture) => {
-                    let avatar = adw::Avatar::new(36, None, false);
+                    let avatar = adw::Avatar::new(frame::TILE, None, false);
                     avatar.set_custom_image(Some(&picture));
                     avatar.upcast()
                 }
                 None => {
-                    let icon = gtk::Image::from_icon_name("view-dual-symbolic");
+                    let icon = gtk::Image::from_icon_name("meron-board-symbolic");
                     icon.set_pixel_size(20);
                     icon.upcast()
                 }
@@ -1580,14 +1571,18 @@ impl Window {
             let counted = self.board.unreads.borrow();
             let unread = counted.get(&str_of(board, "id")).copied().unwrap_or(0)
                 + self.board_chat_news(board);
-            self.mailboxes
-                .append(&mailbox_row(&icon, &str_of(board, "name"), unread));
+            self.mailboxes.append(&mailbox_row(
+                &icon,
+                &str_of(board, "name"),
+                unread,
+                "boards",
+            ));
         }
         drop(chat_accounts);
         for item in self.rail_accounts() {
             let (avatar, name, unread, account) = match &item {
                 views::Rail::Account(account) => (
-                    self.account_avatar(account, 36),
+                    self.account_avatar(account, frame::TILE),
                     str_of(account, "display_name"),
                     unread_in(Some(&str_of(account, "id"))),
                     account,
@@ -1596,7 +1591,7 @@ impl Window {
                     let name = str_of(account, "name");
                     let service = str_of(account, "service");
                     (
-                        self.chat_avatar(&name, &str_of(account, "avatar"), 36),
+                        self.chat_avatar(&name, &str_of(account, "avatar"), frame::TILE),
                         format!("{name} · {}", chats::service_name(&service)),
                         account["unread"].as_u64().unwrap_or_default(),
                         account,
@@ -1604,7 +1599,7 @@ impl Window {
                 }
                 _ => continue,
             };
-            let row = mailbox_row(&avatar, &name, badge(unread));
+            let row = mailbox_row(&avatar, &name, badge(unread), "accounts");
             row.set_visible(!self.prefs.hides(&str_of(account, "id")));
             self.mailboxes.append(&row);
         }
@@ -2061,7 +2056,7 @@ impl Window {
                 self.thread_empty
                     .set_description(Some("Add a mail account to get started"));
                 let add = gtk::Button::builder()
-                    .label("Add Account…")
+                    .label("Add Account")
                     .action_name("win.add-account")
                     .halign(gtk::Align::Center)
                     .css_classes(["pill", "suggested-action"])
@@ -2414,7 +2409,7 @@ impl Window {
         }
         avatar.set_valign(gtk::Align::Start);
 
-        let name = label(&sender, bold);
+        let name = label(&boards::one_line(&sender), bold);
         name.set_hexpand(true);
         let subject_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         if starred {
@@ -2435,7 +2430,8 @@ impl Window {
         } else {
             "subject"
         };
-        let subject = label(&str_of(thread, line), bold);
+        // On one line whatever breaks it has: a post's text keeps its own.
+        let subject = label(&boards::one_line(&str_of(thread, line)), bold);
         subject.set_hexpand(true);
         subject_line.append(&subject);
         for tag in mail_actions::tags_on(std::slice::from_ref(thread))
@@ -2503,7 +2499,7 @@ impl Window {
         text.set_valign(gtk::Align::Center);
         text.append(&top);
         text.append(&subject_line);
-        let preview = str_of(thread, "preview");
+        let preview = boards::one_line(&str_of(thread, "preview"));
         if self.prefs.preview_line() && line != "preview" && !preview.is_empty() {
             text.append(&label(&preview, &["caption", "dim-label"]));
         }
@@ -2915,22 +2911,13 @@ impl Window {
         self.window.add_action(&about);
 
         // A panel closed by other means (a click beside it while it slides
-        // over the rest) leaves its button unpressed too. Whether it stands
-        // beside the rest decides which header carries the window buttons.
+        // over the rest) leaves its button unpressed too.
         let w = self.clone();
         self.side.connect_show_sidebar_notify(move |side| {
             if !side.shows_sidebar() && !w.panel().is_empty() {
                 w.panel_action.set_state(&"".to_variant());
             }
-            w.sync_window_buttons();
         });
-        let w = self.clone();
-        self.side
-            .connect_collapsed_notify(move |_| w.sync_window_buttons());
-        let w = self.clone();
-        self.views
-            .connect_visible_child_name_notify(move |_| w.sync_window_buttons());
-        self.sync_window_buttons();
     }
 
     /// The strip shows which of mail, the board and the calendar is open:
@@ -2943,18 +2930,6 @@ impl Window {
         } else {
             self.select_shown_mailbox();
         }
-    }
-
-    /// The close button belongs at the window's top right corner: on the
-    /// side panel when it is open beside the rest, else on the view.
-    fn sync_window_buttons(&self) {
-        let beside = self.side.shows_sidebar() && !self.side.is_collapsed();
-        // On the board they stay in its top bar, even with a conversation
-        // open beside the columns, so they don't read as closing the pane.
-        self.mail_header.set_show_end_title_buttons(!beside);
-        self.board.header.set_show_end_title_buttons(!beside);
-        self.chats.view.header.set_show_end_title_buttons(!beside);
-        self.panels.full_header.set_show_end_title_buttons(!beside);
     }
 
     /// Redraw what is on screen after a change, without a spinner.
@@ -3430,9 +3405,8 @@ pub fn offer_tool(panel: &str, offered: bool) {
 }
 
 /// The buttons at the top right, as in Meron: Contacts, the calendar and
-/// Tasks each show or hide the side panel, then the main menu. Each view has
-/// its own set; the panel's state keeps them in step.
-fn tools(menu: &gio::Menu, primary: bool) -> gtk::Box {
+/// Tasks each show or hide the side panel, then the main menu.
+fn tools(menu: &gio::Menu) -> gtk::Box {
     let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     tools.set_valign(gtk::Align::Center);
     for (icon, tooltip, panel) in [
@@ -3454,7 +3428,7 @@ fn tools(menu: &gio::Menu, primary: bool) -> gtk::Box {
         .icon_name("open-menu-symbolic")
         .tooltip_text("Main Menu")
         .menu_model(menu)
-        .primary(primary)
+        .primary(true)
         .build();
     menu_button.add_css_class("flat");
     tools.append(&menu_button);
@@ -3593,53 +3567,49 @@ fn about_dialog() -> adw::AboutDialog {
     about
 }
 
+/// The app's own menu, named and ordered as Meron's.
 fn main_menu() -> gio::Menu {
-    let add = gio::Menu::new();
-    add.append(Some("Add Account…"), Some("win.add-account"));
-    add.append(Some("New Smart Folder…"), Some("win.new-view"));
-    add.append(Some("New Board…"), Some("win.new-board"));
-    add.append(Some("Open Message File…"), Some("win.open-eml"));
-    add.append(Some("Sync Mailboxes"), Some("win.sync"));
+    let main = gio::Menu::new();
+    main.append(Some("Command Palette"), Some("win.palette"));
+    main.append(Some("Open EML File…"), Some("win.open-eml"));
+    main.append(Some("Add Account"), Some("win.add-account"));
+    main.append(Some("Add Smart Folder"), Some("win.new-view"));
+    main.append(Some("Add Kanban Board"), Some("win.new-board"));
+    main.append(Some("Sync Mailbox"), Some("win.sync"));
+    main.append(Some("Settings"), Some("win.preferences"));
+    main.append(Some("About Meron"), Some("win.about"));
+    // Not in Meron's menu.
     let app = gio::Menu::new();
-    app.append(Some("Command Palette"), Some("win.palette"));
-    app.append(Some("Preferences"), Some("win.preferences"));
-    app.append(Some("Meron Servers"), Some("win.servers"));
     app.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
-    app.append(Some("What's New"), Some("win.whats-new"));
     // Left out where the app has no say in its updates (see wire_updates).
     let updates = gio::MenuItem::new(Some("Check for Updates"), Some("win.updates"));
     updates.set_attribute_value("hidden-when", Some(&"action-missing".to_variant()));
     app.append_item(&updates);
-    app.append(Some("About Meron"), Some("win.about"));
     app.append(Some("Quit"), Some("win.quit"));
     let menu = gio::Menu::new();
-    menu.append_section(None, &add);
+    menu.append_section(None, &main);
     menu.append_section(None, &app);
     menu
 }
 
 /// A mailbox in the icon strip: just its icon, the name as tooltip, and the
-/// unread count as a badge on the corner.
-fn mailbox_row(icon: &impl IsA<gtk::Widget>, title: &str, unread: u64) -> gtk::ListBoxRow {
-    let overlay = gtk::Overlay::new();
-    icon.set_halign(gtk::Align::Center);
-    icon.set_valign(gtk::Align::Center);
-    let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    slot.set_size_request(40, 40);
-    slot.set_halign(gtk::Align::Center);
-    slot.append(icon);
-    icon.set_hexpand(true);
-    overlay.set_child(Some(&slot));
+/// unread count as a badge on the corner. A line parts it from those of
+/// another `group`.
+fn mailbox_row(
+    icon: &impl IsA<gtk::Widget>,
+    title: &str,
+    unread: u64,
+    group: &str,
+) -> gtk::ListBoxRow {
+    let tile = frame::tile(icon);
     if unread > 0 {
-        let badge = gtk::Label::new(Some(&if unread > 99 {
+        let badge = frame::badge();
+        badge.set_label(&if unread > 99 {
             "99+".to_string()
         } else {
             unread.to_string()
-        }));
-        badge.add_css_class("rail-badge");
-        badge.set_halign(gtk::Align::End);
-        badge.set_valign(gtk::Align::Start);
-        overlay.add_overlay(&badge);
+        });
+        tile.add_overlay(&badge);
     }
     let tooltip = if unread > 0 {
         format!("{title} ({unread} unread)")
@@ -3647,7 +3617,8 @@ fn mailbox_row(icon: &impl IsA<gtk::Widget>, title: &str, unread: u64) -> gtk::L
         title.to_string()
     };
     gtk::ListBoxRow::builder()
-        .child(&overlay)
+        .name(group)
+        .child(&frame::rail_item(&tile))
         .tooltip_text(tooltip)
         .build()
 }

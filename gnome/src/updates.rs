@@ -60,8 +60,8 @@ pub struct Updates {
     ending: RefCell<Option<(ServerProfile, bool)>>,
     /// Counts the times automatic checks were turned on or off.
     schedule: Cell<u64>,
-    /// One below the header bar of each view.
-    banners: Vec<Banner>,
+    /// Below the title bar.
+    banner: Banner,
     page: RefCell<Option<Page>>,
 }
 
@@ -118,17 +118,14 @@ impl Banner {
 }
 
 impl Updates {
-    /// With a banner in each of `views`.
-    pub fn new(views: &[&adw::ToolbarView]) -> Updates {
+    /// With its banner below the title bar of `framed`.
+    pub fn new(framed: &adw::ToolbarView) -> Updates {
         let http = soup::Session::new();
         http.set_user_agent(&format!("MeronGNOME/{VERSION}"));
         // Without an answer, or with one that stalls.
         http.set_timeout(60);
-        let banners = views.iter().map(|view| {
-            let banner = Banner::new();
-            view.add_top_bar(&banner.root);
-            banner
-        });
+        let banner = Banner::new();
+        framed.add_top_bar(&banner.root);
         let off = std::env::var("MERON_DISABLE_SELF_UPDATE").unwrap_or_default();
         let off = off.trim().to_lowercase();
         Updates {
@@ -146,7 +143,7 @@ impl Updates {
             server: RefCell::default(),
             ending: RefCell::default(),
             schedule: Cell::default(),
-            banners: banners.collect(),
+            banner,
             page: RefCell::default(),
         }
     }
@@ -592,22 +589,20 @@ impl Window {
         dialog.present(Some(&self.window));
     }
 
-    /// Bring the banners and the dialog up to date with the state.
+    /// Bring the banner and the dialog up to date with the state.
     fn show_update_state(&self) {
         let u = &self.updates;
         let (state, version, error) = (u.state.get(), u.version.borrow(), u.error.borrow());
         let title = title(state, &version, !error.is_empty());
         let dismissed = self.here.get(DISMISSED_UPDATE);
         let announced = announced(state, &version, dismissed.as_str());
-        for banner in &u.banners {
-            // It leaves with what it said.
-            if announced {
-                banner.text.set_label(&title);
-                banner.text.set_tooltip_text(Some(&title));
-                banner.go.set_label(choice(state).unwrap_or_default());
-            }
-            banner.root.set_reveal_child(announced);
+        // It leaves with what it said.
+        if announced {
+            u.banner.text.set_label(&title);
+            u.banner.text.set_tooltip_text(Some(&title));
+            u.banner.go.set_label(choice(state).unwrap_or_default());
         }
+        u.banner.root.set_reveal_child(announced);
         let page = u.page.borrow();
         let Some(page) = &*page else { return };
         if u.managed {

@@ -111,13 +111,7 @@ pub static SHORTCUTS: [Shortcut; 33] = [
         "palette",
     ),
     key("compose.new", "New Message", GENERAL, ctrl("n"), "compose"),
-    key(
-        "eml.open",
-        "Open Message File",
-        GENERAL,
-        ctrl("o"),
-        "open-eml",
-    ),
+    key("eml.open", "Open EML File", GENERAL, ctrl("o"), "open-eml"),
     key(
         "mail.sync",
         "Check for Messages",
@@ -141,7 +135,7 @@ pub static SHORTCUTS: [Shortcut; 33] = [
     ),
     key(
         "settings.open",
-        "Preferences",
+        "Settings",
         GENERAL,
         ctrl(","),
         "preferences",
@@ -621,7 +615,11 @@ impl Window {
         };
         // Space presses the button it is on.
         let pressing = |focus: &gtk::Widget| {
-            focus.is::<gtk::Button>() || focus.is::<gtk::CheckButton>() || focus.is::<gtk::Switch>()
+            focus.is::<gtk::Button>()
+                || focus.is::<gtk::CheckButton>()
+                || focus.is::<gtk::Switch>()
+                // A minimized column of the board, pressed like one.
+                || focus.has_css_class("minimized")
         };
         if chord.key == " " && focus.as_ref().is_some_and(pressing) {
             return false;

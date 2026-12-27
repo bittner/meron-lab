@@ -279,7 +279,7 @@ impl Window {
             )
             .keys(self.accelerator("compose.new")),
             action(
-                "Sync Mailboxes",
+                "Sync Mailbox",
                 "view-refresh-symbolic",
                 "refresh fetch check mail",
                 "win.sync",
@@ -300,34 +300,34 @@ impl Window {
             )
             .keys(self.accelerator("search.global")),
             action(
-                "Open Message File…",
+                "Open EML File…",
                 "document-open-symbolic",
                 "eml email file",
                 "win.open-eml",
             ),
             action(
-                "Preferences",
+                "Settings",
                 "emblem-system-symbolic",
-                "settings config",
+                "preferences config",
                 "win.preferences",
             )
             .keys(self.accelerator("settings.open")),
             action(
-                "Add Account…",
+                "Add Account",
                 "list-add-symbolic",
                 "new mailbox connect",
                 "win.add-account",
             ),
             action(
-                "New Smart Folder…",
+                "Add Smart Folder",
                 "list-add-symbolic",
-                "create view saved search merge folders",
+                "new create view saved search merge folders",
                 "win.new-view",
             ),
             action(
-                "New Board…",
+                "Add Kanban Board",
                 "list-add-symbolic",
-                "create kanban columns",
+                "new create kanban columns",
                 "win.new-board",
             ),
             action(
@@ -346,7 +346,7 @@ impl Window {
         ]);
         if on_board && !on_calendar {
             let filters = [
-                ("Filter: All", "mail-inbox-symbolic", "show everything"),
+                ("Filter: All", "meron-inbox-symbolic", "show everything"),
                 ("Filter: Unread", "mail-unread-symbolic", ""),
                 ("Filter: Starred", "starred-symbolic", "favorite flag"),
             ];
@@ -376,7 +376,7 @@ impl Window {
             ));
             all.push(action(
                 "Board Settings…",
-                "view-dual-symbolic",
+                "meron-board-symbolic",
                 "preferences kanban background picture rename delete",
                 "board.settings",
             ));
@@ -393,9 +393,11 @@ impl Window {
                 crate::views::Rail::View(view) => {
                     (str_of(&view, "name"), "view-list-symbolic", "smart folder")
                 }
-                crate::views::Rail::Board(board) => {
-                    (str_of(&board, "name"), "view-dual-symbolic", "kanban board")
-                }
+                crate::views::Rail::Board(board) => (
+                    str_of(&board, "name"),
+                    "meron-board-symbolic",
+                    "kanban board",
+                ),
                 crate::views::Rail::Account(account) => (
                     str_of(&account, "display_name"),
                     "avatar-default-symbolic",
@@ -683,8 +685,8 @@ mod tests {
         vec![
             command("New Message", "write compose"),
             command("Go to Alice", "account"),
-            command("Preferences: Sync", "settings devices").typed_for(),
-            command("Sync Mailboxes", "refresh"),
+            command("Settings: Sync", "settings devices").typed_for(),
+            command("Sync Mailbox", "refresh"),
         ]
     }
 

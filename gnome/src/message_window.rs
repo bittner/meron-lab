@@ -517,7 +517,7 @@ impl Window {
         let w = self.clone();
         glib::spawn_future_local(async move {
             let kinds = ["eml"];
-            let title = "Open Message File";
+            let title = "Open EML File";
             if let Some(path) = ask::open_file(&w.window, title, "Messages", &kinds).await {
                 w.open_eml(path);
             }

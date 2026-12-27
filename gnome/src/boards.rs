@@ -466,7 +466,8 @@ impl Window {
     pub fn new_board(self: &Rc<Self>) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let Some(name) = ask::text(&w.window, "New Board", "", "Name", NAME, "Create").await
+            let Some(name) =
+                ask::text(&w.window, "Add Kanban Board", "", "Name", NAME, "Create").await
             else {
                 return;
             };
@@ -489,6 +490,22 @@ impl Window {
             self.open_board();
         }
         self.select_shown_mailbox();
+    }
+
+    /// Delete a board, if the user is sure. Whether it went.
+    pub async fn ask_to_delete_board(
+        self: &Rc<Self>,
+        over: &impl IsA<gtk::Widget>,
+        id: &str,
+    ) -> bool {
+        let name = self.board_of(id).map(|board| str_of(&board, "name"));
+        let title = format!("Delete {}?", name.unwrap_or_default());
+        let body = "Its columns go with it. No mail is deleted.";
+        let sure = ask::confirm(over, &title, body, "_Delete", true).await;
+        if sure {
+            self.delete_board(id);
+        }
+        sure
     }
 
     fn delete_board(self: &Rc<Self>, id: &str) {
@@ -816,7 +833,7 @@ impl Window {
             }
         };
         let avatar = adw::Avatar::new(40, None, false);
-        avatar.set_icon_name(Some("view-dual-symbolic"));
+        avatar.set_icon_name(Some("meron-board-symbolic"));
         avatar.set_custom_image(self.board_picture(board).as_ref());
         let set = look("avatarUrl");
         group.add(&self.picture_choice(&id, &avatar, move |url| {
@@ -881,11 +898,7 @@ impl Window {
             };
             let (id, on_deleted) = (id.clone(), on_deleted.clone());
             glib::spawn_future_local(async move {
-                let name = w.board_of(&id).map(|board| str_of(&board, "name"));
-                let title = format!("Delete {}?", name.unwrap_or_default());
-                let body = "Its columns go with it. No mail is deleted.";
-                if ask::confirm(&over, &title, body, "_Delete", true).await {
-                    w.delete_board(&id);
+                if w.ask_to_delete_board(&over, &id).await {
                     on_deleted();
                 }
             });

@@ -1,0 +1,225 @@
+//! What a right click on the strip's icons offers, as in Meron: the settings
+//! of what it opens, marking it read, and taking it off the strip.
+
+use super::boards::ColumnSpec;
+use super::prefs::{CALENDAR_IN_STRIP, UNIFIED};
+use super::views::Rail;
+use super::{Window, ask, boards, str_of};
+use adw::prelude::*;
+use gtk::glib;
+use serde_json::{Value, json};
+use std::rc::Rc;
+
+type Choices = Vec<ask::Choice<'static>>;
+/// What a click so far down offers.
+type Offer = Rc<dyn Fn(&Rc<Window>, f64) -> Choices>;
+
+impl Window {
+    pub fn wire_rail_menus(self: &Rc<Self>) {
+        let offer = |on: &gtk::Widget, choices: Offer| {
+            let w = Rc::downgrade(self);
+            let click = gtk::GestureClick::builder()
+                .button(gtk::gdk::BUTTON_SECONDARY)
+                .build();
+            click.connect_pressed(move |click, _, x, y| {
+                let (Some(w), Some(on)) = (w.upgrade(), click.widget()) else {
+                    return;
+                };
+                let choices = choices(&w, y);
+                if !choices.is_empty() {
+                    click.set_state(gtk::EventSequenceState::Claimed);
+                    let menu = ask::popover(choices);
+                    // From the pointer on: centered on it, as it would be, it
+                    // stands out of the window.
+                    menu.set_halign(gtk::Align::Start);
+                    w.popup_over(&on, (x, y), &menu);
+                }
+            });
+            on.add_controller(click);
+        };
+        offer(
+            self.mailboxes.upcast_ref(),
+            Rc::new(|w, y| {
+                let row = w.mailboxes.row_at_y(y as i32);
+                let at = row.map(|row| row.index() as usize);
+                at.and_then(|at| w.rail().into_iter().nth(at))
+                    .map(|item| w.rail_choices(&item))
+                    .unwrap_or_default()
+            }),
+        );
+        offer(
+            self.calendar_button.upcast_ref(),
+            Rc::new(|w, _| {
+                vec![
+                    (
+                        "Manage Calendars",
+                        w.doing(|w| w.preferences_on("calendars")),
+                    ),
+                    w.hiding(CALENDAR_IN_STRIP),
+                ]
+            }),
+        );
+    }
+
+    /// `run` as what a menu does, which doesn't keep the window.
+    fn doing(self: &Rc<Self>, run: impl Fn(&Rc<Window>) + 'static) -> Rc<dyn Fn()> {
+        let w = Rc::downgrade(self);
+        Rc::new(move || {
+            if let Some(w) = w.upgrade() {
+                run(&w);
+            }
+        })
+    }
+
+    /// Takes what the setting `key` shows off the strip.
+    fn hiding(self: &Rc<Self>, key: &'static str) -> ask::Choice<'static> {
+        let hide = self.doing(move |w| {
+            let w = w.clone();
+            glib::spawn_future_local(async move { w.change_pref(key, json!(false)).await });
+        });
+        ("Hide from Side Navigation", hide)
+    }
+
+    fn hiding_account(self: &Rc<Self>, id: &str) -> ask::Choice<'static> {
+        let id = id.to_string();
+        let hide = self.doing(move |w| {
+            glib::spawn_future_local(w.hide_from_strip(&id, true));
+        });
+        ("Hide from Side Navigation", hide)
+    }
+
+    fn settings_of(self: &Rc<Self>, page: String) -> Rc<dyn Fn()> {
+        self.doing(move |w| w.preferences_on(&page))
+    }
+
+    fn rail_choices(self: &Rc<Self>, item: &Rail) -> Choices {
+        match item {
+            Rail::Unified => self.unified_choices(),
+            // There only while there are several accounts.
+            Rail::Chats => Vec::new(),
+            Rail::View(view) => self.view_choices(&str_of(view, "id")),
+            Rail::Board(board) => self.board_choices(board),
+            Rail::Account(account) => self.account_choices(account),
+            Rail::Chat(account) => self.chat_account_choices(account),
+        }
+    }
+
+    fn has_unread(&self, account: &str) -> bool {
+        self.unreads.borrow()[account].as_u64().unwrap_or(0) > 0
+    }
+
+    fn unified_choices(self: &Rc<Self>) -> Choices {
+        let inboxes: Vec<ColumnSpec> = in_unified(&self.accounts.borrow())
+            .into_iter()
+            .filter(|id| self.has_unread(id))
+            .map(|id| ColumnSpec::new(&id, "inbox"))
+            .collect();
+        let mut choices = Choices::new();
+        if !inboxes.is_empty() {
+            let read = self.doing(move |w| w.mark_read(inboxes.clone()));
+            choices.push(("Mark All as Read", read));
+        }
+        choices.push(self.hiding(UNIFIED));
+        choices
+    }
+
+    fn board_choices(self: &Rc<Self>, board: &Value) -> Choices {
+        let id = str_of(board, "id");
+        let mut choices = vec![("Board Settings…", self.settings_of(format!("board:{id}")))];
+        let columns = boards::columns(board);
+        if !columns.is_empty() {
+            let read = self.doing(move |w| w.mark_read(columns.clone()));
+            choices.push(("Mark All Columns as Read", read));
+        }
+        let delete = self.doing(move |w| {
+            let (w, id) = (w.clone(), id.clone());
+            glib::spawn_future_local(async move { w.ask_to_delete_board(&w.window, &id).await });
+        });
+        choices.push(("Delete Board", delete));
+        choices
+    }
+
+    fn account_choices(self: &Rc<Self>, account: &Value) -> Choices {
+        let id = str_of(account, "id");
+        let mut choices = vec![(
+            "Account Settings…",
+            self.settings_of(format!("account:{id}")),
+        )];
+        // Local folders have nothing to tell of or to check.
+        if id != "local" {
+            if self.has_unread(&id) {
+                let inbox = ColumnSpec::new(&id, "inbox");
+                let read = self.doing(move |w| w.mark_read(vec![inbox.clone()]));
+                choices.push(("Mark All as Read", read));
+            }
+            for (key, method, says) in [
+                ("muted", "account.setMuted", MUTING),
+                ("paused", "account.setPaused", PAUSING),
+            ] {
+                if !self.core.offers(method) {
+                    continue;
+                }
+                let on = account[key] == true;
+                let params = json!({ "id": id, "enabled": !on });
+                let change = self.doing(move |w| {
+                    let (w, params) = (w.clone(), params.clone());
+                    glib::spawn_future_local(async move {
+                        w.set_account(method, params).await;
+                        w.reload_quiet();
+                    });
+                });
+                choices.push((says[usize::from(on)], change));
+            }
+        }
+        choices.push(self.hiding_account(&id));
+        choices
+    }
+
+    fn chat_account_choices(self: &Rc<Self>, account: &Value) -> Choices {
+        let id = str_of(account, "id");
+        let mut choices = vec![("Account Settings…", self.settings_of(format!("chat:{id}")))];
+        for (key, says) in [("muted", MUTING), ("paused", PAUSING)] {
+            let (id, on) = (id.clone(), account[key] == true);
+            let change = self.doing(move |w| {
+                let (w, id) = (w.clone(), id.clone());
+                glib::spawn_future_local(async move { w.change_chat_account(&id, key, !on).await });
+            });
+            choices.push((says[usize::from(on)], change));
+        }
+        choices.push(self.hiding_account(&id));
+        let leaving = account.clone();
+        let leave = self.doing(move |w| w.sign_out_of_chat(&leaving));
+        choices.push(("Sign Out", leave));
+        choices
+    }
+}
+
+/// What turns these on, and what turns them off again.
+const MUTING: [&str; 2] = ["Mute Notifications", "Unmute Notifications"];
+const PAUSING: [&str; 2] = ["Pause Account", "Resume Checking"];
+
+/// The accounts whose inboxes make up the unified one.
+fn in_unified(accounts: &[Value]) -> Vec<String> {
+    accounts
+        .iter()
+        .filter(|account| account["included_in_unified"] != false)
+        .map(|account| str_of(account, "id"))
+        .filter(|id| id != "local")
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_unified_inbox_is_of_the_accounts_in_it() {
+        let accounts = [
+            json!({ "id": "a" }),
+            json!({ "id": "b", "included_in_unified": false }),
+            json!({ "id": "c", "included_in_unified": true }),
+            json!({ "id": "local" }),
+        ];
+        assert_eq!(in_unified(&accounts), ["a", "c"]);
+    }
+}

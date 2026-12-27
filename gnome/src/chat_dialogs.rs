@@ -1403,7 +1403,7 @@ impl Window {
         Some(page)
     }
 
-    fn sign_out_of_chat(self: &Rc<Self>, account: &Value) {
+    pub fn sign_out_of_chat(self: &Rc<Self>, account: &Value) {
         let (w, account) = (self.clone(), account.clone());
         glib::spawn_future_local(async move {
             let (id, name) = (str_of(&account, "id"), str_of(&account, "name"));
