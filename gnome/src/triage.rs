@@ -320,9 +320,13 @@ impl Window {
             .button(1)
             .propagation_phase(gtk::PropagationPhase::Capture)
             .build();
+        // The row pressed with Ctrl held. It opens in a tab when let go: on a
+        // board, it may be dragged instead, to be copied.
+        let pressed: Rc<RefCell<Option<gtk::ListBoxRow>>> = Rc::default();
         let w = Rc::downgrade(self);
-        let rows = list.downgrade();
+        let (rows, to_open) = (list.downgrade(), pressed.clone());
         click.connect_pressed(move |click, _, _, y| {
+            to_open.take();
             let (Some(w), Some(list)) = (w.upgrade(), rows.upgrade()) else {
                 return;
             };
@@ -335,9 +339,14 @@ impl Window {
                 w.clear_picks();
                 return;
             }
-            let Some(at) = list.row_at_y(y as i32).map(|row| row.index() as usize) else {
+            let Some(row) = list.row_at_y(y as i32) else {
                 return;
             };
+            if ctrl && !shift && !picking {
+                to_open.replace(Some(row));
+                return;
+            }
+            let at = row.index() as usize;
             let threads = w.threads_in(&list);
             let Some(thread) = threads.get(at) else {
                 return;
@@ -345,10 +354,27 @@ impl Window {
             click.set_state(gtk::EventSequenceState::Claimed);
             if shift {
                 w.pick_to(&list, at);
-            } else if ctrl && !picking {
-                w.clone().open_thread(thread.clone(), Target::NewTab);
             } else {
                 w.toggle_pick(&list, thread);
+            }
+        });
+        let w = Rc::downgrade(self);
+        let rows = list.downgrade();
+        // Not reached by a drag, which takes the press for itself.
+        click.connect_released(move |click, _, _, y| {
+            let Some(row) = pressed.take() else {
+                return;
+            };
+            // Nor does the row open in place.
+            click.set_state(gtk::EventSequenceState::Claimed);
+            let (Some(w), Some(list)) = (w.upgrade(), rows.upgrade()) else {
+                return;
+            };
+            if list.row_at_y(y as i32).as_ref() != Some(&row) {
+                return;
+            }
+            if let Some(thread) = w.threads_in(&list).get(row.index() as usize) {
+                w.clone().open_thread(thread.clone(), Target::NewTab);
             }
         });
         list.add_controller(click);
