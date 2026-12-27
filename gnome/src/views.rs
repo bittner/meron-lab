@@ -4,6 +4,7 @@
 //! app shares, and the core reads one as it does the unified inbox.
 
 use super::chat_sources::{Source, chat_account_of};
+use super::i18n::{because, fill_in, t, tf};
 use super::{FOLDERS, Load, Mailbox, Shown, Window, ask, folders, is_feeds, label, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -212,16 +213,19 @@ impl Window {
             return choices;
         };
         if !is_search(&views[at]) {
-            choices.push(("Mark All as Read", act(|w, id| w.mark_view_read(id))));
+            choices.push((
+                t("threads.actions.markAllAsRead"),
+                act(|w, id| w.mark_view_read(id)),
+            ));
         }
-        choices.push(("Edit Smart Folder…", act(|w, id| w.edit_view(id))));
+        choices.push((t("views.edit"), act(|w, id| w.edit_view(id))));
         if at > 0 {
-            choices.push(("Move Up", act(|w, id| w.move_view(id, -1))));
+            choices.push((t("rules.moveUp"), act(|w, id| w.move_view(id, -1))));
         }
         if at + 1 < views.len() {
-            choices.push(("Move Down", act(|w, id| w.move_view(id, 1))));
+            choices.push((t("rules.moveDown"), act(|w, id| w.move_view(id, 1))));
         }
-        choices.push(("Delete Smart Folder…", act(|w, id| w.delete_view(id))));
+        choices.push((t("views.delete"), act(|w, id| w.delete_view(id))));
         choices
     }
 
@@ -237,15 +241,18 @@ impl Window {
                 }
                 let params = json!({ "account": account, "folder": folder });
                 if let Err(err) = w.core.call("messages.markAllRead", params).await {
-                    w.say(&format!("Couldn't mark it all as read: {err}"));
+                    w.say(&because(t("mobile.status.markAllReadFailed"), &err));
                     // Some of it may be.
                     return w.mail_changed();
                 }
             }
             if !chats.is_empty() && !w.mark_chats_read(&chats).await {
-                w.say("Couldn't mark every chat as read");
+                w.say(t("mobile.status.markAllReadFailed"));
             } else {
-                w.say("All marked as read");
+                w.say(&because(
+                    t("threads.actions.markAllAsRead"),
+                    &t("buttons.done"),
+                ));
             }
             w.mail_changed();
         });
@@ -266,9 +273,9 @@ impl Window {
         let Some(view) = self.view_of(id) else { return };
         let (w, id) = (self.clone(), id.to_string());
         glib::spawn_future_local(async move {
-            let title = format!("Delete {}?", str_of(&view, "name"));
-            let body = "The folders it shows, and their mail, stay as they are.";
-            if ask::confirm(&w.window, &title, body, "_Delete", true).await {
+            let title = t("views.deleteTitle");
+            let body = tf("views.deleteMessage", &[("name", &str_of(&view, "name"))]);
+            if ask::confirm(&w.window, title, &body, t("buttons.delete"), true).await {
                 // As they are now: they may have changed while it asked.
                 let mut views = w.prefs.views();
                 views.retain(|view| str_of(view, "id") != id);
@@ -292,7 +299,7 @@ impl Window {
     pub fn wire_saving_searches(self: &Rc<Self>) {
         let save = &self.mail_search.options.save;
         if let Some(look) = save.child().and_downcast::<adw::ButtonContent>() {
-            look.set_label("Save as Smart Folder");
+            look.set_label(t("views.saveSearch"));
         }
         // A search of a saved search, or of what is starred, has no folders
         // of its own to keep to.
@@ -324,7 +331,7 @@ impl Window {
                     popover.popdown();
                 }
                 if query.trim().is_empty() {
-                    return w.say("Fill in what to look for first");
+                    return w.say(t("kanban.actions.saveSearchNeedsFields"));
                 }
                 w.list_folders().await;
                 let searched = w.folders_searched();
@@ -407,16 +414,16 @@ impl Window {
             view
         };
         let look = adw::PreferencesGroup::new();
-        let name = adw::EntryRow::builder().title("Name").build();
+        let name = adw::EntryRow::builder().title(t("views.name")).build();
         name.set_text(&if is_new && query.is_empty() {
-            "Smart Folder".to_string()
+            t("views.defaultName").to_string()
         } else if is_new {
             query.to_string()
         } else {
             str_of(&view, "name")
         });
         let search = adw::EntryRow::builder()
-            .title("Only Mail Matching a Search (Optional)")
+            .title(t("views.queryPlaceholder"))
             .text(query)
             .build();
         look.add(&name);
@@ -433,15 +440,17 @@ impl Window {
             }),
         );
 
-        let places = adw::PreferencesGroup::builder().title("Folders").build();
+        let places = adw::PreferencesGroup::builder()
+            .title(t("search.scope.label"))
+            .build();
         let hint = {
             let places = places.downgrade();
             move |query: &str| {
                 if let Some(places) = places.upgrade() {
                     places.set_description(Some(if query.trim().is_empty() {
-                        "Shown together in one list"
+                        t("views.foldersHint")
                     } else {
-                        "Only their mail that matches the search is listed"
+                        t("views.searchFoldersHint")
                     }));
                 }
             }
@@ -477,7 +486,7 @@ impl Window {
                 };
                 // The server's own name for it is a shout.
                 let shown = match folder["role"].as_str() {
-                    Some("inbox") => FOLDERS[0].label,
+                    Some("inbox") => FOLDERS[0].label.t(),
                     _ => row.leaf.as_str(),
                 };
                 let folder = (id.clone(), str_of(folder, "name"));
@@ -554,11 +563,11 @@ impl Window {
             let w = w.clone();
             async move {
                 if typed.is_empty() {
-                    return Err("Give it a name".to_string());
+                    return Err(fill_in("views.name"));
                 }
                 let folders = folders_of(&now);
                 if folders.iter().all(|folder| of_mail && is_chats(folder)) {
-                    return Err("Choose a folder".to_string());
+                    return Err(t("rules.chooseFolder").to_string());
                 }
                 let Some(w) = w.upgrade() else { return Ok(()) };
                 let (id, name) = (str_of(&now, "id"), str_of(&now, "name"));
@@ -568,7 +577,7 @@ impl Window {
                     None => views.push(now),
                 }
                 if !w.save_views(views).await {
-                    return Err("Couldn't save it".to_string());
+                    return Err(t("mobile.android.fileSaveFailed").to_string());
                 }
                 if is_new {
                     // A search still in the field would narrow the new one.
@@ -579,11 +588,15 @@ impl Window {
             }
         };
         let title = if is_new {
-            "Add Smart Folder"
+            t("views.add")
         } else {
-            "Edit Smart Folder"
+            t("views.edit")
         };
-        let action = if is_new { "Create" } else { "Save" };
+        let action = if is_new {
+            t("settings.calendars.create")
+        } else {
+            t("buttons.save")
+        };
         let (dialog, _) = crate::feeds::form(title, action, &[&look, &places], send);
         dialog.set_content_height(620);
         dialog.present(Some(&self.window));

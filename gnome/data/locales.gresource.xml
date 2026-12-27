@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What every Meron app says, by language (see i18n.rs). -->
+<gresources>
+  <gresource prefix="/jp/nonbili/meron/locales">
+    <file compressed="true">ar.json</file>
+    <file compressed="true">de.json</file>
+    <file compressed="true">el.json</file>
+    <file compressed="true">en.json</file>
+    <file compressed="true">es.json</file>
+    <file compressed="true">et.json</file>
+    <file compressed="true">fr.json</file>
+    <file compressed="true">hu.json</file>
+    <file compressed="true">id.json</file>
+    <file compressed="true">it.json</file>
+    <file compressed="true">ja.json</file>
+    <file compressed="true">ko.json</file>
+    <file compressed="true">lv.json</file>
+    <file compressed="true">nl.json</file>
+    <file compressed="true">pl.json</file>
+    <file compressed="true">pt.json</file>
+    <file compressed="true">pt_BR.json</file>
+    <file compressed="true">ru.json</file>
+    <file compressed="true">sv.json</file>
+    <file compressed="true">th.json</file>
+    <file compressed="true">tr.json</file>
+    <file compressed="true">uk.json</file>
+    <file compressed="true">vi.json</file>
+    <file compressed="true">zh_Hans.json</file>
+    <file compressed="true">zh_Hant.json</file>
+  </gresource>
+</gresources>

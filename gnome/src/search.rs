@@ -4,6 +4,7 @@
 //! after:…), through the core, so the text in the field stays the one truth.
 
 use super::Window;
+use super::i18n::t;
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
@@ -66,13 +67,16 @@ pub fn search_field(placeholder: &str) -> SearchField {
 fn options_form() -> Options {
     let row = |title: &str| adw::EntryRow::builder().title(title).build();
     let (from, to, subject, tags, words) = (
-        row("From"),
-        row("To"),
-        row("Subject"),
-        row("Tags"),
-        row("Has the Words"),
+        row(t("composer.fields.from")),
+        row(t("composer.fields.to")),
+        row(t("composer.fields.subject")),
+        row(t("tags.title")),
+        row(t("search.hasWords")),
     );
-    let (after, before) = (DateRow::new("After"), DateRow::new("Before"));
+    let (after, before) = (
+        DateRow::new(t("search.after")),
+        DateRow::new(t("search.before")),
+    );
     let fields = gtk::ListBox::new();
     fields.add_css_class("boxed-list");
     fields.set_selection_mode(gtk::SelectionMode::None);
@@ -83,8 +87,11 @@ fn options_form() -> Options {
     fields.append(&before.row);
 
     let check = |label: &str| gtk::CheckButton::with_label(label);
-    let (unread, starred, attachment) =
-        (check("Unread"), check("Starred"), check("Has Attachment"));
+    let (unread, starred, attachment) = (
+        check(t("filters.unread")),
+        check(t("filters.starred")),
+        check(t("filters.hasAttachment")),
+    );
     let checks = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     checks.append(&unread);
     checks.append(&starred);
@@ -95,13 +102,13 @@ fn options_form() -> Options {
         .child(
             &adw::ButtonContent::builder()
                 .icon_name("list-add-symbolic")
-                .label("Save Search as Column")
+                .label(t("kanban.actions.saveSearchAsColumn"))
                 .build(),
         )
         .visible(false)
         .build();
     save.add_css_class("flat");
-    let search = gtk::Button::with_label("Search");
+    let search = gtk::Button::with_label(t("kanban.actions.search"));
     search.add_css_class("suggested-action");
     let spacer = gtk::Box::builder().hexpand(true).build();
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -118,7 +125,7 @@ fn options_form() -> Options {
     let popover = gtk::Popover::builder().child(&form).build();
     let button = gtk::MenuButton::builder()
         .icon_name("meron-search-options-symbolic")
-        .tooltip_text("Search Options")
+        .tooltip_text(t("search.options"))
         .popover(&popover)
         .halign(gtk::Align::End)
         .valign(gtk::Align::Center)
@@ -186,9 +193,9 @@ struct DateRow {
 
 impl DateRow {
     fn new(title: &str) -> Self {
-        let label = gtk::Label::new(Some("Any Date"));
+        let label = gtk::Label::new(Some(t("search.anyDate")));
         let calendar = gtk::Calendar::new();
-        let clear = gtk::Button::with_label("Any Date");
+        let clear = gtk::Button::with_label(t("search.anyDate"));
         clear.add_css_class("flat");
         let picker = gtk::Box::new(gtk::Orientation::Vertical, 6);
         picker.append(&calendar);
@@ -221,7 +228,7 @@ impl DateRow {
         });
         let (value, shown) = (this.value.clone(), this.label.clone());
         clear.connect_clicked(move |_| {
-            shown.set_label("Any Date");
+            shown.set_label(t("search.anyDate"));
             value.borrow_mut().clear();
             popover.popdown();
         });
@@ -230,8 +237,11 @@ impl DateRow {
 
     fn set(&self, date: &str) {
         *self.value.borrow_mut() = date.to_string();
-        self.label
-            .set_label(if date.is_empty() { "Any Date" } else { date });
+        self.label.set_label(if date.is_empty() {
+            t("search.anyDate")
+        } else {
+            date
+        });
     }
 }
 

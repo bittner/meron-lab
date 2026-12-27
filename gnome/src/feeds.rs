@@ -1,6 +1,7 @@
 //! Feed accounts: subscribing, what a feed's own menu does with it, and how
 //! often feeds are checked and how much of them is kept.
 
+use super::i18n::{because, t, tf};
 use super::{Load, Mailbox, Window, ask, is_feeds, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -8,24 +9,23 @@ use serde_json::{Value, json};
 use std::rc::Rc;
 
 /// How often feeds can be checked, in minutes.
-const INTERVALS: [(u64, &str); 8] = [
-    (5, "Every 5 Minutes"),
-    (15, "Every 15 Minutes"),
-    (30, "Every 30 Minutes"),
-    (60, "Every Hour"),
-    (180, "Every 3 Hours"),
-    (360, "Every 6 Hours"),
-    (720, "Every 12 Hours"),
-    (1440, "Every Day"),
-];
+const INTERVALS: [u64; 8] = [5, 15, 30, 60, 180, 360, 720, 1440];
+
+fn interval_name(minutes: u64) -> String {
+    match minutes {
+        1440 => t("calendar.repeat.daily").to_string(),
+        minutes if minutes % 60 == 0 => tf("rules.duration.hours", &[("count", &(minutes / 60))]),
+        minutes => tf("settings.calendars.minutes", &[("count", &minutes)]),
+    }
+}
 
 /// How many of a feed's articles can be kept. 0 is all of them.
 const LIMITS: [u64; 7] = [0, 50, 100, 200, 500, 1000, 5000];
 
 fn limit_name(limit: u64) -> String {
     match limit {
-        0 => "All".to_string(),
-        n => format!("Newest {n}"),
+        0 => t("feeds.settings.all").to_string(),
+        n => format!("{}: {n}", t("feeds.settings.retention")),
     }
 }
 
@@ -74,7 +74,7 @@ pub fn form<F: Future<Output = Result<(), String>> + 'static>(
         .label(action)
         .css_classes(["suggested-action"])
         .build();
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(t("buttons.cancel"));
     let header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
         .show_end_title_buttons(false)
@@ -150,9 +150,9 @@ fn needs_address(entry: &adw::EntryRow, button: &gtk::Button, optional: bool) {
 fn address_row(optional: bool) -> adw::EntryRow {
     adw::EntryRow::builder()
         .title(if optional {
-            "Address of a First Feed (Optional)"
+            t("accounts.fields.firstFeedUrl")
         } else {
-            "Address"
+            t("mcp.endpoint")
         })
         .input_purpose(gtk::InputPurpose::Url)
         .build()
@@ -162,45 +162,50 @@ impl Window {
     // feature: feeds.account
     /// Start a feed account, with a first feed or none.
     pub fn add_feed_account(self: &Rc<Self>) {
-        let name = adw::EntryRow::builder().title("Name").text("Feeds").build();
+        let name = adw::EntryRow::builder()
+            .title(t("feeds.name"))
+            .text(t("sync.categories.rss"))
+            .build();
         let address = address_row(true);
         let group = adw::PreferencesGroup::builder()
-            .description(
-                "One feed account can hold many feeds. A website's own address works too, \
-                 if it tells where its feed is.",
-            )
+            .description(t("feeds.urlHint"))
             .build();
         group.add(&name);
         group.add(&address);
         let w = self.clone();
         let typed = address.clone();
-        let (dialog, add) = form("Subscribe to Feeds", "Add", &[&group], move || {
-            let params = json!({
-                "feed_url": feed_address(&typed.text()).unwrap_or_default(),
-                "display_name": name.text().trim(),
-            });
-            let w = w.clone();
-            async move {
-                let added = w.core.call("account.addRss", params).await?;
-                let account = &added["account"];
-                let label = str_of(account, "display_name");
-                if w.settings_open() {
-                    w.say_in_front(&format!("{label} added"));
-                } else {
-                    w.mailbox.replace(Mailbox::Account {
-                        id: str_of(account, "id"),
-                        name: label,
-                        feeds: true,
-                    });
-                    // The folder open was another account's.
-                    w.folder.replace(super::Shown::Role(&super::FOLDERS[0]));
-                    w.account_folders.replace(None);
-                    w.show_board(false);
+        let (dialog, add) = form(
+            t("accounts.providers.rssDescription"),
+            t("common.add"),
+            &[&group],
+            move || {
+                let params = json!({
+                    "feed_url": feed_address(&typed.text()).unwrap_or_default(),
+                    "display_name": name.text().trim(),
+                });
+                let w = w.clone();
+                async move {
+                    let added = w.core.call("account.addRss", params).await?;
+                    let account = &added["account"];
+                    let label = str_of(account, "display_name");
+                    if w.settings_open() {
+                        w.say_in_front(&tf("mobile.status.accountAdded", &[("account", &label)]));
+                    } else {
+                        w.mailbox.replace(Mailbox::Account {
+                            id: str_of(account, "id"),
+                            name: label,
+                            feeds: true,
+                        });
+                        // The folder open was another account's.
+                        w.folder.replace(super::Shown::Role(&super::FOLDERS[0]));
+                        w.account_folders.replace(None);
+                        w.show_board(false);
+                    }
+                    w.clone().load_accounts();
+                    Ok(())
                 }
-                w.clone().load_accounts();
-                Ok(())
-            }
-        });
+            },
+        );
         needs_address(&address, &add, true);
         dialog.present(Some(&self.window));
         address.grab_focus();
@@ -211,16 +216,14 @@ impl Window {
     pub fn add_feed(self: &Rc<Self>) {
         let shown = self.mailbox.borrow().clone();
         let Mailbox::Account {
-            id,
-            name,
-            feeds: true,
+            id, feeds: true, ..
         } = shown
         else {
             return self.add_feed_account();
         };
         let address = address_row(false);
         let group = adw::PreferencesGroup::builder()
-            .description("A website's own address works too, if it tells where its feed is.")
+            .description(t("feeds.urlHint"))
             .build();
         group.add(&address);
         // Filed in the folder on screen.
@@ -229,8 +232,8 @@ impl Window {
             _ => None,
         };
         let (w, typed) = (self.clone(), address.clone());
-        let title = format!("Add Feed to {name}");
-        let (dialog, add) = form(&title, "Add", &[&group], move || {
+        let title = t("feeds.actions.addToAccount");
+        let (dialog, add) = form(title, t("common.add"), &[&group], move || {
             let mut params = json!({
                 "account_id": id,
                 "feed_url": feed_address(&typed.text()).unwrap_or_default(),
@@ -243,8 +246,8 @@ impl Window {
                 let added = w.core.call("rss.addFeed", params).await?;
                 w.clone().load_threads(Load::Show);
                 w.say(&match str_of(&added, "feed_title") {
-                    title if title.is_empty() => "Feed added".to_string(),
-                    title => format!("{title} added"),
+                    title if title.is_empty() => t("feeds.added").to_string(),
+                    title => tf("mobile.status.accountAdded", &[("account", &title)]),
                 });
                 Ok(())
             }
@@ -259,7 +262,7 @@ impl Window {
     /// What can be done with one feed, beside its name.
     pub fn feed_menu(self: &Rc<Self>, thread: &Value) -> gtk::MenuButton {
         let items = self.feed_choices(thread);
-        ask::menu("view-more-symbolic", "Feed Actions", items)
+        ask::menu("view-more-symbolic", t("common.more"), items)
     }
 
     pub fn feed_choices(self: &Rc<Self>, thread: &Value) -> Vec<ask::Choice<'static>> {
@@ -272,15 +275,15 @@ impl Window {
             })
         };
         let mut items = vec![
-            ("Rename…", run(Window::rename_feed)),
-            ("Put in Folder…", run(Window::file_feed)),
+            (t("folders.rename.confirmButton"), run(Window::rename_feed)),
+            (t("feeds.folder"), run(Window::file_feed)),
         ];
         if !self.other_feed_accounts(thread).is_empty() {
-            items.push(("Move to Account…", run(Window::move_feed)));
+            items.push((t("threads.actions.moveTo"), run(Window::move_feed)));
         }
-        items.push(("Settings…", run(Window::feed_settings)));
-        items.push(("Copy Address", run(Window::copy_feed_address)));
-        items.push(("Unsubscribe…", run(Window::remove_feed)));
+        items.push((t("settings.label"), run(Window::feed_settings)));
+        items.push((t("common.copy"), run(Window::copy_feed_address)));
+        items.push((t("feeds.actions.deleteFeed"), run(Window::remove_feed)));
         items
     }
 
@@ -304,7 +307,7 @@ impl Window {
                 true
             }
             Err(err) => {
-                self.say(&format!("Couldn't change the feed: {err}"));
+                self.say(&because(t("feeds.settings.saveFailed"), &err));
                 false
             }
         }
@@ -313,13 +316,20 @@ impl Window {
     fn rename_feed(self: Rc<Self>, thread: Value) {
         glib::spawn_future_local(async move {
             let old = str_of(&thread, "from_name");
-            let Some(title) =
-                ask::text(&self.window, "Rename Feed", "", "Name", &old, "Rename").await
+            let Some(title) = ask::text(
+                &self.window,
+                t("mobile.actions.renameFeed"),
+                "",
+                t("feeds.name"),
+                &old,
+                t("folders.rename.confirmButton"),
+            )
+            .await
             else {
                 return;
             };
             let params = json!({ "thread_id": thread["thread_id"], "title": title });
-            let done = format!("Renamed to {title}");
+            let done = tf("folders.rename.done", &[("folder", &title)]);
             self.change_feed("rss.renameFeed", params, &done).await;
         });
     }
@@ -338,14 +348,22 @@ impl Window {
                 .filter(|folder| str_of(folder, "role") == "folder")
                 .map(|folder| str_of(folder, "name"))
                 .collect();
-            let mut names = vec!["No Folder".to_string()];
+            let mut names = vec![t("feeds.folderPlaceholder").to_string()];
             names.extend(own.iter().cloned());
-            names.push("New Folder…".to_string());
-            let title = format!("Put {} in a Folder", str_of(&thread, "from_name"));
+            names.push(t("folders.newFolderOrLabel").to_string());
+            let title = t("feeds.folder");
             let now = str_of(&thread, "folder_id");
             // In the inbox, which lists every feed, its folder isn't told.
             let at = own.iter().position(|name| *name == now).map(|at| at + 1);
-            let Some(picked) = ask::choose(&self.window, &title, "", &names, at, "Move").await
+            let Some(picked) = ask::choose(
+                &self.window,
+                title,
+                "",
+                &names,
+                at,
+                t("contacts.moveNoteConfirmLabel"),
+            )
+            .await
             else {
                 return;
             };
@@ -354,16 +372,25 @@ impl Window {
             } else if let Some(folder) = own.get(picked - 1) {
                 folder.clone()
             } else {
-                match ask::text(&self.window, "New Folder", "", "Name", "", "Create").await {
+                match ask::text(
+                    &self.window,
+                    t("folders.newFolderOrLabel"),
+                    "",
+                    t("feeds.name"),
+                    "",
+                    t("settings.calendars.create"),
+                )
+                .await
+                {
                     Some(name) => name,
                     None => return,
                 }
             };
             let params = json!({ "thread_id": thread["thread_id"], "folder": folder });
             let done = if folder.is_empty() {
-                "Taken out of its folder".to_string()
+                t("feeds.folderPlaceholder").to_string()
             } else {
-                format!("Moved to {folder}")
+                tf("common.movedTo", &[("place", &folder)])
             };
             self.change_feed("rss.setFeedFolder", params, &done).await;
         });
@@ -373,15 +400,23 @@ impl Window {
         glib::spawn_future_local(async move {
             let others = self.other_feed_accounts(&thread);
             let names: Vec<String> = others.iter().map(|(_, name)| name.clone()).collect();
-            let title = format!("Move {}", str_of(&thread, "from_name"));
-            let hint = "It goes with its articles.";
-            let Some(picked) = ask::choose(&self.window, &title, hint, &names, None, "Move").await
+            let title = t("threads.actions.moveTo");
+            let hint = "";
+            let Some(picked) = ask::choose(
+                &self.window,
+                title,
+                hint,
+                &names,
+                None,
+                t("contacts.moveNoteConfirmLabel"),
+            )
+            .await
             else {
                 return;
             };
             let (id, name) = &others[picked];
             let params = json!({ "thread_id": thread["thread_id"], "target_account_id": id });
-            let done = format!("Moved to {name}");
+            let done = tf("common.movedTo", &[("place", &name)]);
             if self.change_feed("rss.moveFeed", params, &done).await {
                 // Its ID there is another.
                 self.close_tabs(|open| thread["thread_id"] == open);
@@ -393,20 +428,28 @@ impl Window {
         self.window
             .clipboard()
             .set_text(&str_of(&thread, "feed_url"));
-        self.say("Address copied");
+        self.say(t("common.copied"));
     }
 
     fn remove_feed(self: Rc<Self>, thread: Value) {
         glib::spawn_future_local(async move {
             let name = str_of(&thread, "from_name");
-            let title = format!("Unsubscribe from {name}?");
-            let body = "Its articles will be deleted from this computer, starred ones too.";
-            if !ask::confirm(&self.window, &title, body, "_Unsubscribe", true).await {
+            let title = tf("sync.removeDevice.title", &[("name", &name)]);
+            let body = t("feeds.deleteHint");
+            if !ask::confirm(
+                &self.window,
+                &title,
+                body,
+                t("feeds.actions.deleteFeed"),
+                true,
+            )
+            .await
+            {
                 return;
             }
             let params = json!({ "thread_id": thread["thread_id"] });
-            let done = format!("Unsubscribed from {name}");
-            if self.change_feed("rss.removeFeed", params, &done).await {
+            let done = t("feeds.toast.feedRemoved");
+            if self.change_feed("rss.removeFeed", params, done).await {
                 self.close_tabs(|open| thread["thread_id"] == open);
             }
         });
@@ -420,28 +463,28 @@ impl Window {
             let read = json!({ "thread_id": id });
             let now = match self.core.call("rss.feedSettings", read).await {
                 Ok(now) => now,
-                Err(err) => return self.say(&format!("Couldn't read its settings: {err}")),
+                Err(err) => {
+                    return self.say(&because(t("mobile.status.loadFailed"), &err));
+                }
             };
             let filters = adw::PreferencesGroup::builder()
-                .title("Articles")
-                .description(
-                    "Separate words with commas. These hold for articles that arrive from now on.",
-                )
+                .title(t("feeds.settings.articles"))
+                .description(t("feeds.settings.filterHint"))
                 .build();
             let allow = adw::EntryRow::builder()
-                .title("Only Titles With")
+                .title(t("feeds.settings.allowlist"))
                 .text(str_of(&now, "title_allowlist"))
                 .build();
             let block = adw::EntryRow::builder()
-                .title("Never Titles With")
+                .title(t("feeds.settings.blocklist"))
                 .text(str_of(&now, "title_blocklist"))
                 .build();
             filters.add(&allow);
             filters.add(&block);
             let kept = adw::PreferencesGroup::new();
             let whole = adw::SwitchRow::builder()
-                .title("Save Whole Articles")
-                .subtitle("To read offline what the feed only shows the start of")
+                .title(t("feeds.settings.offline"))
+                .subtitle("")
                 .active(now["fetch_full_article"] == true)
                 .build();
             let default = self
@@ -450,13 +493,16 @@ impl Window {
                 .unwrap_or(0);
             let own = now["retention_limit"].as_u64();
             let limits = limits_with(own.unwrap_or(0));
-            let mut names = vec![format!("Default ({})", limit_name(default))];
+            let mut names = vec![tf(
+                "calendar.alert.default",
+                &[("value", &limit_name(default))],
+            )];
             names.extend(limits.iter().map(|limit| limit_name(*limit)));
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let at = own.and_then(|own| limits.iter().position(|limit| *limit == own));
             let keep = adw::ComboRow::builder()
-                .title("Keep")
-                .subtitle("Starred articles are always kept")
+                .title(t("feeds.settings.retention"))
+                .subtitle(t("feeds.settings.retentionHint"))
                 .model(&gtk::StringList::new(&names))
                 .selected(at.map_or(0, |at| at as u32 + 1))
                 .build();
@@ -464,7 +510,7 @@ impl Window {
             kept.add(&keep);
             let title = str_of(&thread, "from_name");
             let w = self.clone();
-            let (dialog, _) = form(&title, "Save", &[&filters, &kept], move || {
+            let (dialog, _) = form(&title, t("buttons.save"), &[&filters, &kept], move || {
                 let limit = (keep.selected() as usize)
                     .checked_sub(1)
                     .map(|at| limits[at]);
@@ -491,24 +537,29 @@ impl Window {
     /// How a feed account is checked and kept, and its list of feeds as a
     /// file.
     pub fn feeds_group(self: &Rc<Self>, account: &Value) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("Feeds").build();
+        let group = adw::PreferencesGroup::builder()
+            .title(t("sync.categories.rss"))
+            .build();
         let id = str_of(account, "id");
 
         // feature: feeds.interval
         let minutes = account["rss_sync_interval_minutes"].as_u64().unwrap_or(60);
         let mut intervals: Vec<(u64, String)> = INTERVALS
             .iter()
-            .map(|(minutes, name)| (*minutes, name.to_string()))
+            .map(|minutes| (*minutes, interval_name(*minutes)))
             .collect();
         if !intervals.iter().any(|(known, _)| *known == minutes) {
-            intervals.push((minutes, format!("Every {minutes} Minutes")));
+            intervals.push((
+                minutes,
+                tf("settings.calendars.minutes", &[("count", &minutes)]),
+            ));
             intervals.sort();
         }
         let names: Vec<String> = intervals.iter().map(|(_, name)| name.clone()).collect();
         let at = intervals.iter().position(|(known, _)| *known == minutes);
         let (weak, of) = (Rc::downgrade(self), id.clone());
         group.add(&ask::combo(
-            "Check for Articles",
+            t("settings.pollInterval"),
             "",
             &names,
             at.unwrap_or(0),
@@ -532,8 +583,8 @@ impl Window {
         let at = limits.iter().position(|known| *known == limit);
         let (weak, of) = (Rc::downgrade(self), id.clone());
         group.add(&ask::combo(
-            "Keep in Each Feed",
-            "Starred articles are always kept",
+            t("settings.account.rssRetention"),
+            t("feeds.settings.retentionHint"),
             &names,
             at.unwrap_or(0),
             move |picked| {
@@ -548,7 +599,7 @@ impl Window {
         ));
 
         // feature: feeds.opml
-        for (title, export) in [("Import Feeds…", false), ("Export Feeds…", true)] {
+        for (title, export) in [(t("common.import"), false), (t("common.export"), true)] {
             let row = adw::ButtonRow::builder().title(title).build();
             let (w, account) = (Rc::downgrade(self), account.clone());
             row.connect_activated(move |_| {
@@ -575,12 +626,17 @@ impl Window {
             .and_then(|account| account["rss_retention_limit"].as_u64())
             .unwrap_or(0);
         if drops_articles(old, limit) {
-            let body = format!(
-                "Only the newest {limit} articles of each feed stay, and starred ones. \
-                 Feeds with a limit of their own keep to that."
-            );
-            let title = "Remove Older Articles?";
-            if !ask::confirm(&self.front(), title, &body, "_Remove", true).await {
+            let body = t("settings.account.rssRetentionConfirmMessage");
+            let title = t("settings.account.rssRetentionConfirmTitle");
+            if !ask::confirm(
+                &self.front(),
+                title,
+                body,
+                t("settings.account.rssRetentionConfirm"),
+                true,
+            )
+            .await
+            {
                 return false;
             }
         }
@@ -592,7 +648,8 @@ impl Window {
 
     async fn import_feeds(self: &Rc<Self>, account: &Value) {
         let kinds = ["opml", "xml"];
-        let Some(path) = ask::open_file(&self.window, "Import Feeds", "OPML", &kinds).await else {
+        let Some(path) = ask::open_file(&self.window, t("common.import"), "OPML", &kinds).await
+        else {
             return;
         };
         let result = match ask::read_text(&path).await {
@@ -605,22 +662,21 @@ impl Window {
         match result {
             Ok(result) => {
                 self.say_in_front(&match result["imported"].as_u64().unwrap_or(0) {
-                    0 => "No new feeds to import".to_string(),
-                    1 => "1 feed imported".to_string(),
-                    n => format!("{n} feeds imported"),
+                    0 => t("feeds.toast.noNewFeedsToImport").to_string(),
+                    n => tf("feeds.toast.importedFeeds", &[("count", &n)]),
                 });
                 // Their articles come with the first check.
                 let params = json!({ "account_id": account["id"] });
                 let _ = self.core.call("mail.sync", params).await;
                 self.clone().reload_quiet();
             }
-            Err(err) => self.say_in_front(&format!("Couldn't import the feeds: {err}")),
+            Err(err) => self.say_in_front(&because(t("feeds.toast.importFailed"), &err)),
         }
     }
 
     async fn export_feeds(self: &Rc<Self>, account: &Value) {
         let name = ask::file_name(&str_of(account, "display_name"), "opml");
-        let Some(path) = ask::save_as(&self.window, "Export Feeds", &name).await else {
+        let Some(path) = ask::save_as(&self.window, t("common.export"), &name).await else {
             return;
         };
         let params = json!({ "account": account["id"] });
@@ -629,8 +685,8 @@ impl Window {
             Err(err) => Err(err),
         };
         self.say_in_front(&match result {
-            Ok(()) => "Feeds exported".to_string(),
-            Err(err) => format!("Couldn't export the feeds: {err}"),
+            Ok(()) => t("feeds.toast.feedsExported").to_string(),
+            Err(err) => because(t("feeds.toast.exportFailed"), &err),
         });
     }
 }

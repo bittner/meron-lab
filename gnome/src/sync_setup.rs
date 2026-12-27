@@ -2,6 +2,7 @@
 //! server, joining one with the code another device shows, and showing that
 //! code, as in Meron.
 
+use super::i18n::{t, tf};
 use super::keys::copy_button;
 use super::settings::SettingsDialog;
 use super::sync::error_text;
@@ -98,18 +99,20 @@ impl Window {
         join: bool,
         then: impl Fn() + 'static,
     ) {
-        let code = adw::EntryRow::builder().title("Join Code").build();
+        let code = adw::EntryRow::builder()
+            .title(t("sync.addDevice.joinCodeLabel"))
+            .build();
         let coded = adw::PreferencesGroup::builder()
-            .description("On a device that syncs already, choose Add a Device in its sync settings")
+            .description(t("sync.join.codeHint"))
             .visible(join)
             .build();
         coded.add(&code);
 
         let host = glib::host_name();
         let name = adw::EntryRow::builder()
-            .title("Name of This Device")
+            .title(t("sync.deviceName"))
             .text(match host.as_str() {
-                "" | "localhost" => "Computer",
+                "" | "localhost" => t("sync.platform.desktop"),
                 host => host,
             })
             .build();
@@ -117,15 +120,15 @@ impl Window {
         about.add(&name);
 
         let kind = adw::ComboRow::builder()
-            .title("Keep It In")
-            .model(&gtk::StringList::new(&["A Folder", "A WebDAV Server"]))
+            .title(t("sync.storage"))
+            .model(&gtk::StringList::new(&[t("rules.field.folder"), "WebDAV"]))
             .build();
         let folder = adw::ActionRow::builder()
-            .title("Folder")
+            .title(t("rules.field.folder"))
             .subtitle(if join {
-                "The one your other device uses"
+                t("sync.folder.joinHint")
             } else {
-                "One that something else syncs between your devices"
+                t("sync.folder.hint")
             })
             .use_markup(false)
             .activatable(true)
@@ -133,14 +136,18 @@ impl Window {
         folder.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));
         let picked: Rc<RefCell<String>> = Rc::default();
         let url = adw::EntryRow::builder()
-            .title("WebDAV Address")
+            .title(t("sync.webdav.url"))
             .input_purpose(gtk::InputPurpose::Url)
             .build();
-        let user = adw::EntryRow::builder().title("Username").build();
-        let password = adw::PasswordEntryRow::builder().title("Password").build();
+        let user = adw::EntryRow::builder()
+            .title(t("accounts.fields.username"))
+            .build();
+        let password = adw::PasswordEntryRow::builder()
+            .title(t("accounts.fields.password"))
+            .build();
         let direct = adw::SwitchRow::builder()
-            .title("Connect Directly")
-            .subtitle("Without the app's proxy")
+            .title(t("settings.network.modeDirect"))
+            .subtitle(t("sync.webdav.proxyHint"))
             .build();
         let place = adw::PreferencesGroup::new();
         for row in [
@@ -170,11 +177,15 @@ impl Window {
         let then = Rc::new(then);
         let (form, done) = feeds::form(
             if join {
-                "Join Another Device"
+                t("sync.join.title")
             } else {
-                "Start Syncing"
+                t("sync.enable")
             },
-            if join { "Join" } else { "Start" },
+            if join {
+                t("chats.accept")
+            } else {
+                t("sync.enable")
+            },
             &[&coded, &about, &place],
             move || {
                 let (code, name, kind, picked, url, user, password, direct) = &fields;
@@ -297,7 +308,7 @@ impl Window {
                 (row.clone(), window.clone(), picked.clone(), ready.clone());
             glib::spawn_future_local(async move {
                 let dialog = gtk::FileDialog::builder()
-                    .title("Choose Sync Folder")
+                    .title(t("sync.folder.pickTitle"))
                     .modal(true)
                     .build();
                 if let Ok(folder) = dialog.select_folder_future(Some(&window)).await
@@ -331,11 +342,9 @@ impl Window {
     pub fn invite_device(self: &Rc<Self>, webdav: bool) {
         let intro = gtk::Label::builder()
             .label(if webdav {
-                "On your other device, choose to join in Meron's sync settings, then scan this or \
-                 paste the code."
+                t("sync.scanOrPaste")
             } else {
-                "On your other device, choose to join in Meron's sync settings, then scan this or \
-                 paste the code, and choose the same synced folder there."
+                t("sync.addDevice.instructions")
             })
             .wrap(true)
             .justify(gtk::Justification::Center)
@@ -345,18 +354,18 @@ impl Window {
             .css_classes(["dim-label", "numeric"])
             .build();
         let code_row = adw::ActionRow::builder()
-            .title("Join Code")
+            .title(t("sync.addDevice.joinCodeLabel"))
             .use_markup(false)
             .subtitle_lines(1)
             .css_classes(["property"])
             .build();
         let again = adw::ButtonRow::builder()
-            .title("Make a New Code")
+            .title(t("sync.addDevice.regenerate"))
             .visible(false)
             .build();
         let with_password = adw::SwitchRow::builder()
-            .title("Include the WebDAV Password")
-            .subtitle("Whoever sees the code then has your WebDAV password")
+            .title(t("sync.webdav.includePassword"))
+            .subtitle(t("sync.webdav.passwordWarning"))
             .visible(webdav)
             .build();
         let rows = gtk::ListBox::builder()
@@ -367,7 +376,7 @@ impl Window {
         rows.append(&code_row);
         rows.append(&again);
         let keep = gtk::Label::builder()
-            .label("Keep Meron open here until the other device is done joining.")
+            .label(t("sync.addDevice.keepOpenHint"))
             .wrap(true)
             .justify(gtk::Justification::Center)
             .css_classes(["dim-label", "caption"])
@@ -398,7 +407,7 @@ impl Window {
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&scroll));
         let dialog = adw::Dialog::builder()
-            .title("Add a Device")
+            .title(t("sync.addDevice.button"))
             .content_width(420)
             // The code comes in later: room for it from the start.
             .content_height(if webdav { 690 } else { 620 })
@@ -459,11 +468,11 @@ impl Window {
                         }
                     };
                     let code = str_of(&invite, "join_code");
-                    picture.set_child(qr_code(&code, "Join code as a QR code").as_ref());
+                    picture.set_child(qr_code(&code, t("sync.addDevice.qrLabel")).as_ref());
                     picture.set_opacity(1.0);
                     code_row.set_visible(true);
                     code_row.set_subtitle(&code);
-                    let button = copy_button(&code, "Copy Join Code");
+                    let button = copy_button(&code, t("sync.addDevice.copyCode"));
                     code_row.add_suffix(&button);
                     copy.replace(Some(button));
                     again.set_visible(false);
@@ -508,8 +517,8 @@ fn now() -> u64 {
 
 fn remaining(expires: u64) -> String {
     match expires.saturating_sub(now()) {
-        0 => "This code has expired".into(),
-        ms => format!("Expires in {}", left(ms)),
+        0 => t("sync.addDevice.expired").into(),
+        ms => tf("sync.addDevice.expiresIn", &[("time", &left(ms))]),
     }
 }
 

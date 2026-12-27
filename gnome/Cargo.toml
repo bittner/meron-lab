@@ -12,7 +12,9 @@ soup = { package = "soup3", version = "0.9" }
 webkit = { package = "webkit6", version = "0.6" }
 async-channel = "2.5"
 serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "unstable-locales"] }
+# The one chrono has its names of months from.
+pure-rust-locales = "0.8"
 base64 = "0.22"
 glib-unix = "0.22"
 libc = "0.2"

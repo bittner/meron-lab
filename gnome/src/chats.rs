@@ -4,6 +4,7 @@
 
 use super::chat_list::ListView;
 use super::chat_pane::Pane;
+use super::i18n::{t, tf};
 use super::recorder::Voice;
 use super::{Window, ask, notifies_by_freedesktop, str_of};
 use crate::attachments::Attached;
@@ -49,7 +50,7 @@ pub fn service_name(service: &str) -> &str {
 
 pub fn or_unknown(name: &str) -> String {
     match name.trim() {
-        "" => "Unknown".to_string(),
+        "" => t("chats.unknown").to_string(),
         name => name.to_string(),
     }
 }
@@ -57,8 +58,8 @@ pub fn or_unknown(name: &str) -> String {
 /// What a chat is called: the one with oneself as its service calls it.
 pub fn title_of(service: &str, title: &str, to_self: bool) -> String {
     match service {
-        "signal" if to_self => "Note to Self".to_string(),
-        "telegram" if to_self => "Saved Messages".to_string(),
+        "signal" if to_self => t("chats.noteToSelf").to_string(),
+        "telegram" if to_self => t("chats.savedMessages").to_string(),
         _ => or_unknown(title),
     }
 }
@@ -72,18 +73,18 @@ pub fn can_write_to(service: &str, actor: &str) -> bool {
 /// no better word than that.
 pub fn kind_text(kind: &str) -> &'static str {
     match kind {
-        "photo" => "Photo",
-        "video" => "Video",
-        "audio" => "Audio",
-        "voice" => "Voice message",
-        "sticker" => "Sticker",
+        "photo" => t("chats.mediaPhoto"),
+        "video" => t("chats.mediaVideo"),
+        "audio" => t("chats.mediaAudio"),
+        "voice" => t("chats.mediaVoice"),
+        "sticker" => t("chats.mediaSticker"),
         "animation" => "GIF",
-        "file" => "File",
-        "poll" => "Poll",
-        "contact" => "Contact",
-        "location" => "Location",
-        "view_once" => "View-once message",
-        "expired" => "Expired attachment",
+        "file" => t("chats.mediaFile"),
+        "poll" => t("chats.poll"),
+        "contact" => t("chats.contact"),
+        "location" => t("chats.location"),
+        "view_once" => t("chats.view_once"),
+        "expired" => t("chats.expired"),
         _ => "",
     }
 }
@@ -108,16 +109,19 @@ pub fn notice_text(notice: &Value, sender: &str) -> String {
         names.join(", ")
     };
     match kind.as_str() {
-        "created" => format!("{name} created the chat"),
-        "renamed" => format!("{name} changed the name to “{detail}”"),
-        "photo_changed" | "photo_removed" => format!("{name} changed the photo"),
-        "joined" => format!("{people} joined"),
-        "left" => format!("{people} left"),
-        "pinned" => format!("{name} pinned a message"),
-        "call" => "Call".to_string(),
-        "timer" => format!("{name} changed the disappearing messages timer"),
-        "identity_changed" => format!("The safety number with {name} changed"),
-        _ => "The chat was changed".to_string(),
+        "created" => tf("chats.noticeCreated", &[("name", &name)]),
+        "renamed" => tf(
+            "chats.noticeRenamed",
+            &[("name", &name), ("detail", &detail)],
+        ),
+        "photo_changed" | "photo_removed" => tf("chats.noticePhoto", &[("name", &name)]),
+        "joined" => tf("chats.noticeJoined", &[("people", &people)]),
+        "left" => tf("chats.noticeLeft", &[("people", &people)]),
+        "pinned" => tf("chats.noticePinned", &[("name", &name)]),
+        "call" => t("chats.noticeCall").to_string(),
+        "timer" => tf("chats.noticeTimer", &[("name", &name)]),
+        "identity_changed" => tf("chats.noticeIdentity", &[("name", &name)]),
+        _ => t("chats.noticeOther").to_string(),
     }
 }
 
@@ -181,10 +185,13 @@ pub fn has_style(run: &Value, style: &str) -> bool {
 /// A chat's newest message in a line.
 pub fn preview_text(chat: &Value) -> String {
     if chat["invited"] == true {
-        return format!("Invited by {}", or_unknown(&str_of(chat, "invited_by")));
+        return tf(
+            "chats.invitedBy",
+            &[("name", &or_unknown(&str_of(chat, "invited_by")))],
+        );
     }
     if chat["request"] == true {
-        return "Message request".to_string();
+        return t("chats.request").to_string();
     }
     let last = &chat["last_message"];
     let words = match str_of(last, "text") {
@@ -192,7 +199,7 @@ pub fn preview_text(chat: &Value) -> String {
         text => text.split_whitespace().collect::<Vec<_>>().join(" "),
     };
     let who = if last["outgoing"] == true {
-        "You".to_string()
+        t("chats.you").to_string()
     } else if chat["kind"] == "group" {
         str_of(last, "sender_name")
     } else {
@@ -216,13 +223,16 @@ fn notification(detail: &Value) -> (String, String) {
             one
         }
     };
-    let kind = either(kind_text(&text("kind")).to_string(), "New message");
+    let kind = either(
+        kind_text(&text("kind")).to_string(),
+        t("composer.actions.newMessage"),
+    );
     let mut body = either(text("text"), &kind);
     let sender = text("sender");
     if !sender.is_empty() {
         body = format!("{sender}: {body}");
     }
-    let mut title = either(text("title"), "New message");
+    let mut title = either(text("title"), t("composer.actions.newMessage"));
     let count = detail["count"].as_u64().unwrap_or_default();
     if count > 1 {
         title = format!("{title} ({count})");
@@ -636,9 +646,9 @@ impl Window {
     pub fn chat_refused(&self, detail: &Value) {
         let (text, reason) = (str_of(detail, "text"), str_of(detail, "reason"));
         self.say(&if text.is_empty() {
-            format!("That wasn’t accepted: {reason}")
+            tf("chats.refused", &[("reason", &reason)])
         } else {
-            format!("The message stays as it was: {reason}. Your edit was: {text}")
+            tf("chats.editRefused", &[("reason", &reason), ("text", &text)])
         });
     }
 
@@ -778,17 +788,27 @@ impl Window {
             if chat[key] == true { on } else { off }
         };
         if has_members(chat) && account["paused"] != true {
-            choices.push(("Members", run(Window::show_members)));
+            choices.push((t("chats.members"), run(Window::show_members)));
         }
         // feature: chat.organize
         if account["can_mute"] == true {
-            choices.push((either("muted", "Unmute", "Mute"), turn("muted")));
+            choices.push((
+                either("muted", t("chats.unmute"), t("chats.mute")),
+                turn("muted"),
+            ));
         }
         if account["can_pin"] == true {
-            choices.push((either("pinned", "Unpin", "Pin"), turn("pinned")));
+            choices.push((
+                either("pinned", t("chats.unpin"), t("chats.pin")),
+                turn("pinned"),
+            ));
         }
         if account["can_archive"] == true {
-            let name = either("archived", "Move Out of Archive", "Archive");
+            let name = either(
+                "archived",
+                t("chats.unarchive"),
+                t("notification.actionArchive"),
+            );
             choices.push((name, turn("archived")));
         }
         let can_leave = if chat["kind"] == "direct" {
@@ -797,7 +817,7 @@ impl Window {
             "can_leave"
         };
         if account[can_leave] == true {
-            choices.push(("Leave…", run(Window::leave_chat)));
+            choices.push((t("chats.leaveRequest"), run(Window::leave_chat)));
         }
         choices
     }
@@ -806,10 +826,9 @@ impl Window {
         let (w, chat) = (self.clone(), chat.clone());
         glib::spawn_future_local(async move {
             let key = key_of(&chat);
-            let title = format!("Leave “{}”?", w.chats.title(&chat));
-            let body = "You will no longer get its messages, and may need an invitation to \
-                        come back.";
-            if !ask::confirm(&w.front(), &title, body, "Leave", true).await {
+            let leave = t("chats.leaveRequest");
+            let body = tf("chats.confirmLeave", &[("name", &w.chats.title(&chat))]);
+            if !ask::confirm(&w.front(), leave, &body, leave, true).await {
                 return;
             }
             let params = json!({ "account_id": key.0, "chat_id": key.1 });
@@ -828,26 +847,23 @@ impl Window {
         let name = self.chats.title(chat);
         if chat["request"] == true && !accept {
             let group = chat["kind"] != "direct";
-            let (title, body, action) = if block {
+            let (body, action) = if block {
                 (
-                    format!("Block “{name}”?"),
-                    "The chat is deleted too. You can only unblock them on your phone.",
-                    "Block",
+                    tf("chats.confirmBlockRequest", &[("name", &name)]),
+                    t("chats.blockRequest"),
                 )
             } else if group {
                 (
-                    format!("Leave “{name}”?"),
-                    "The chat is deleted too.",
-                    "Leave",
+                    tf("chats.confirmLeaveRequest", &[("name", &name)]),
+                    t("chats.leaveRequest"),
                 )
             } else {
                 (
-                    format!("Delete the Chat with “{name}”?"),
-                    "They can still write to you again.",
-                    "Delete",
+                    tf("chats.confirmDeleteRequest", &[("name", &name)]),
+                    t("buttons.delete"),
                 )
             };
-            if !ask::confirm(&self.front(), &title, body, action, true).await {
+            if !ask::confirm(&self.front(), action, &body, action, true).await {
                 return;
             }
         }

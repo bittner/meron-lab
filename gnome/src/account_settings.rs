@@ -1,6 +1,7 @@
 //! Preferences: the accounts, and each one's settings. A switch or a choice
 //! holds at once; text is saved as it is applied, or as the page is left.
 
+use super::i18n::{Msg, because, fill_in, msg, t, tf};
 use super::settings::SettingsDialog;
 use super::sync::Removal;
 use super::{Window, is_feeds, signature, str_of};
@@ -11,10 +12,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// How an account signs, as the core names it, and as its row does.
-const SIGNING: [(&str, &str); 3] = [
-    ("global", "Same as Other Accounts"),
-    ("none", "No Signature"),
-    ("custom", "Its Own"),
+const SIGNING: [(&str, Msg); 3] = [
+    ("global", msg("settings.signature.modeGlobal")),
+    ("none", msg("composer.signature.none")),
+    ("custom", msg("settings.signature.modeCustom")),
 ];
 
 /// Whether `text` can be an address to send from.
@@ -84,7 +85,7 @@ impl Window {
     pub async fn set_account(self: &Rc<Self>, method: &str, params: Value) -> bool {
         let result = self.core.call(method, params).await;
         if let Err(err) = &result {
-            self.say_in_front(&format!("Couldn't change the account: {err}"));
+            self.say_in_front(&because(t("mobile.status.accountSettingsFailed"), &err));
         }
         self.read_accounts().await;
         // The strip shows its name.
@@ -141,8 +142,8 @@ impl Window {
         let top_servers = adw::PreferencesGroup::builder().visible(false).build();
         let normal_servers = adw::PreferencesGroup::builder().visible(false).build();
         let cert_group = adw::PreferencesGroup::builder()
-            .title("Server Certificates")
-            .description("Accept one yourself when it can't be verified")
+            .title(t("settings.account.certificates"))
+            .description("")
             .visible(false)
             .build();
         let top_row: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
@@ -235,11 +236,16 @@ impl Window {
             });
         }
         let about = adw::PreferencesGroup::new();
-        about.add(&self.name_row(&account, "Account Name", "display_name", "account.setName"));
+        about.add(&self.name_row(
+            &account,
+            t("accounts.fields.accountName"),
+            "display_name",
+            "account.setName",
+        ));
         if mail {
             about.add(&self.name_row(
                 &account,
-                "Your Name on Mail You Send",
+                t("settings.account.senderName"),
                 "sender_name",
                 "account.setSenderName",
             ));
@@ -261,7 +267,7 @@ impl Window {
         let how = adw::PreferencesGroup::new();
         how.add(&self.switch_row(
             &account,
-            "Show in the Unified Inbox",
+            t("settings.account.showInUnifiedInbox"),
             "",
             "included_in_unified",
             "account.setUnified",
@@ -270,8 +276,8 @@ impl Window {
         if id != "local" {
             how.add(&self.switch_row(
                 &account,
-                "Notifications",
-                "Tell you about new messages",
+                t("settings.sections.notifications"),
+                "",
                 "muted",
                 "account.setMuted",
                 true,
@@ -279,8 +285,8 @@ impl Window {
             if self.core.offers("account.setPaused") {
                 how.add(&self.switch_row(
                     &account,
-                    "Check for New Messages",
-                    "Turned off, nothing is fetched on its own",
+                    t("settings.pollInterval"),
+                    "",
                     "paused",
                     "account.setPaused",
                     true,
@@ -290,8 +296,8 @@ impl Window {
         if !feeds {
             how.add(&self.switch_row(
                 &account,
-                "Load Remote Images",
-                "They can tell senders when you read a message",
+                t("settings.account.loadRemoteImages"),
+                t("settings.account.loadRemoteImagesHint"),
                 "load_remote_images",
                 "account.setImages",
                 false,
@@ -303,11 +309,11 @@ impl Window {
         }
         if self.core.offers("account.reorder") {
             let place = adw::ActionRow::builder()
-                .title("Place Among Accounts")
+                .title(t("settings.account.position"))
                 .build();
             for (icon, tooltip, step) in [
-                ("go-up-symbolic", "Move Up", -1),
-                ("go-down-symbolic", "Move Down", 1),
+                ("go-up-symbolic", t("rules.moveUp"), -1),
+                ("go-down-symbolic", t("rules.moveDown"), 1),
             ] {
                 let button = gtk::Button::builder()
                     .icon_name(icon)
@@ -349,9 +355,9 @@ impl Window {
             let end = adw::PreferencesGroup::new();
             let remove = adw::ButtonRow::builder()
                 .title(if id == "local" {
-                    "Delete Local Folders…"
+                    t("accounts.local.removeConfirm")
                 } else {
-                    "Remove Account…"
+                    t("settings.account.removeAccount")
                 })
                 .build();
             remove.add_css_class("destructive-action");
@@ -459,12 +465,14 @@ impl Window {
         dialog: &SettingsDialog,
         account: &Value,
     ) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("Signature").build();
+        let group = adw::PreferencesGroup::builder()
+            .title(t("composer.signature.menu"))
+            .build();
         let own = signature::own_html(account);
         let mode = account["signature"]["mode"].as_str().unwrap_or("global");
-        let names: Vec<&str> = SIGNING.iter().map(|(_, name)| *name).collect();
+        let names: Vec<&str> = SIGNING.iter().map(|(_, name)| name.t()).collect();
         let choice = adw::ComboRow::builder()
-            .title("Sign Mail With")
+            .title(t("settings.sections.signature"))
             .model(&gtk::StringList::new(&names))
             .selected(
                 SIGNING
@@ -506,7 +514,7 @@ impl Window {
         written_in.append(&rich.bar);
         written_in.append(&scroll);
         let save = gtk::Button::builder()
-            .label("Save Signature")
+            .label(t("settings.signature.label"))
             .halign(gtk::Align::End)
             .sensitive(false)
             .build();
@@ -515,7 +523,7 @@ impl Window {
         editor.set_margin_top(12);
         if !rich.is_on() {
             let note = gtk::Label::builder()
-                .label("This signature has formatting. Saving a change here keeps only its text.")
+                .label(t("gnome.account.signatureFormatting"))
                 .wrap(true)
                 .xalign(0.0)
                 .css_classes(["caption", "dim-label"])
@@ -618,7 +626,7 @@ impl Window {
         let alias = aliases[at].clone();
         let email = str_of(&alias, "email");
         let name = adw::EntryRow::builder()
-            .title("Name (Optional)")
+            .title(t("settings.account.aliasNamePlaceholder"))
             .text(str_of(&alias, "name"))
             .build();
         let others: Vec<(String, String)> = self
@@ -628,12 +636,12 @@ impl Window {
             .filter(|other| str_of(other, "id") != id && can_send(other))
             .map(|other| (str_of(other, "id"), str_of(other, "email")))
             .collect();
-        let mut choices = vec!["This Account"];
+        let mut choices = vec![t("settings.account.aliasSendViaSelf")];
         choices.extend(others.iter().map(|(_, email)| email.as_str()));
         let saved = alias["smtp"].clone();
         let own = choices.len();
         if saved.is_object() || self.core.offers("account.setAliasSmtp") {
-            choices.push("Its Own Server");
+            choices.push(t("settings.account.aliasSendViaSmtp"));
         }
         let picked = if saved.is_object() {
             own
@@ -645,7 +653,7 @@ impl Window {
                 .map_or(0, |at| at + 1)
         };
         let route = adw::ComboRow::builder()
-            .title("Send Through")
+            .title(t("settings.account.aliasSendVia"))
             .model(&gtk::StringList::new(&choices))
             .selected(picked as u32)
             .build();
@@ -655,16 +663,22 @@ impl Window {
         group.add(&name);
         group.add(&route);
 
-        let server = crate::accounts::Server::new("Outgoing Server (SMTP)", 587);
+        let server = crate::accounts::Server::new(t("accounts.fields.smtpHost"), 587);
         let user = adw::EntryRow::builder()
-            .title("Username")
+            .title(t("accounts.fields.username"))
             .text(&email)
             .build();
-        let password = adw::PasswordEntryRow::builder().title("Password").build();
+        let password = adw::PasswordEntryRow::builder()
+            .title(t("accounts.fields.password"))
+            .build();
         // The port's usual one, until it is chosen.
         let security = adw::ComboRow::builder()
-            .title("Encryption")
-            .model(&gtk::StringList::new(&["TLS", "STARTTLS", "None"]))
+            .title(t("accounts.fields.smtpSecurity"))
+            .model(&gtk::StringList::new(&[
+                "TLS",
+                "STARTTLS",
+                t("accounts.security.none"),
+            ]))
             .selected(1)
             .build();
         if saved.is_object() {
@@ -674,11 +688,11 @@ impl Window {
             security.set_selected(kept.unwrap_or_default() as u32);
             // One saved without a login stays without.
             user.set_text(&str_of(&saved, "user"));
-            password.set_title("Password (Empty Keeps the Saved One)");
+            password.set_title(t("accounts.fields.passwordUnchanged"));
         }
         let servers = adw::PreferencesGroup::builder()
-            .title("Server")
-            .description("Meron signs in to it before saving anything")
+            .title(t("settings.calendars.server"))
+            .description(t("settings.account.aliasServerHint"))
             .visible(picked == own)
             .build();
         servers.add(&server.host);
@@ -737,7 +751,7 @@ impl Window {
             let (w, id, email, changed) = (w.clone(), id.clone(), email.clone(), changed.clone());
             async move {
                 if smtp.as_ref().is_some_and(|smtp| smtp["host"] == "") {
-                    return Err("Enter the server's address".to_string());
+                    return Err(fill_in("profiles.serverAddress"));
                 }
                 // Its own server first: a sign-in that fails changes nothing.
                 if smtp.is_some() || had_server {
@@ -764,7 +778,12 @@ impl Window {
                 result.map(|_| ())
             }
         };
-        let (dialog, _) = crate::feeds::form("Alias", "Save", &[&group, &servers], send);
+        let (dialog, _) = crate::feeds::form(
+            t("settings.account.addAlias"),
+            t("buttons.save"),
+            &[&group, &servers],
+            send,
+        );
         // Room for the server's fields, which may show only later.
         dialog.set_content_height(620);
         dialog.present(Some(&self.front()));
@@ -773,8 +792,8 @@ impl Window {
     /// The account's other addresses to send from.
     fn alias_group(self: &Rc<Self>, id: &str) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Aliases")
-            .description("Other addresses this account can send from")
+            .title(t("settings.account.aliases"))
+            .description(t("settings.account.addAliasHint"))
             .build();
         let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
         type Fill = RefCell<Option<Rc<dyn Fn()>>>;
@@ -813,7 +832,9 @@ impl Window {
                 for (at, alias) in aliases.iter().enumerate() {
                     let sent = through(alias, &w.accounts.borrow());
                     let mut about = vec![str_of(alias, "name")];
-                    about.extend(sent.map(|sent| format!("Sends through {sent}")));
+                    about.extend(
+                        sent.map(|sent| tf("composer.fields.sendsVia", &[("account", &sent)])),
+                    );
                     about.retain(|part| !part.is_empty());
                     let row = adw::ActionRow::builder()
                         .title(str_of(alias, "email"))
@@ -840,7 +861,7 @@ impl Window {
                     });
                     let remove = gtk::Button::builder()
                         .icon_name("user-trash-symbolic")
-                        .tooltip_text("Remove Alias")
+                        .tooltip_text(t("settings.account.removeAlias"))
                         .valign(gtk::Align::Center)
                         .css_classes(["flat"])
                         .build();
@@ -854,14 +875,18 @@ impl Window {
                     group.add(&row);
                     drawn.push(row.upcast::<gtk::Widget>());
                 }
-                let add = adw::ExpanderRow::builder().title("Add Alias").build();
+                let add = adw::ExpanderRow::builder()
+                    .title(t("settings.account.addAlias"))
+                    .build();
                 let email = adw::EntryRow::builder()
-                    .title("Email Address")
+                    .title(t("accounts.fields.emailAddress"))
                     .input_purpose(gtk::InputPurpose::Email)
                     .build();
-                let name = adw::EntryRow::builder().title("Name (Optional)").build();
+                let name = adw::EntryRow::builder()
+                    .title(t("settings.account.aliasNamePlaceholder"))
+                    .build();
                 let done = adw::ButtonRow::builder()
-                    .title("Add")
+                    .title(t("common.add"))
                     .sensitive(false)
                     .build();
                 let ready = done.clone();
@@ -880,7 +905,8 @@ impl Window {
                         Some(aliases) => set(aliases),
                         None => {
                             if let Some(w) = w.upgrade() {
-                                w.say_in_front(&format!("{email} is there already"));
+                                let by = str_of(&account, "email");
+                                w.say_in_front(&tf("shortcuts.conflict", &[("name", &by)]));
                             }
                         }
                     }
@@ -911,21 +937,28 @@ impl Window {
         };
         let name = str_of(&account, "display_name");
         let kept = if id == "local" {
-            "Every folder and message in them will be deleted from this computer for good. This can't be undone."
+            t("accounts.local.removeMessage")
         } else if is_feeds(&account) {
-            "Its feeds and their articles will be deleted from this computer."
+            t("settings.account.removeFeedsHint")
         } else if self.server().is_some() {
-            "Its mail will be deleted from the Meron server, for all your devices. What is on the mail server stays there."
+            t("settings.account.removeFromServerHint")
         } else {
-            "Its mail will be deleted from this computer. What is on the server stays there."
+            t("settings.account.removeMailHint")
         };
         let (w, dialog, id) = (self.clone(), dialog.clone(), id.to_string());
         glib::spawn_future_local(async move {
             let how = w.ask_removal(&dialog, &account).await;
             let going = match &how {
                 Removal::Here => {
-                    let title = format!("Remove {name}?");
-                    crate::ask::confirm(dialog.as_dialog(), &title, kept, "_Remove", true).await
+                    let title = tf("sync.removeDevice.title", &[("name", &name)]);
+                    crate::ask::confirm(
+                        dialog.as_dialog(),
+                        &title,
+                        kept,
+                        t("sync.removeDevice.action"),
+                        true,
+                    )
+                    .await
                 }
                 Removal::Everywhere | Removal::OnlyHere(_) => true,
                 Removal::Canceled => false,
@@ -935,9 +968,7 @@ impl Window {
             }
             // Mail being written from it couldn't be saved or sent after.
             if w.writes_from(&id) {
-                w.say_in_front(
-                    "Send or close the messages you are writing from this account first",
-                );
+                w.say_in_front(t("gnome.account.finishWritingFirst"));
                 return;
             }
             if let Removal::OnlyHere(choices) = how
@@ -946,13 +977,13 @@ impl Window {
                     .call("sync.set_choices", json!({ "choices": choices }))
                     .await
             {
-                return w.say_in_front(&format!("Couldn't remove {name}: {err}"));
+                return w.say_in_front(&because(t("accounts.toast.failedToRemove"), &err));
             }
             // One on a server is none of those assistants here may use.
             if w.server().is_none()
                 && let Err(err) = w.ungrant_account(&id)
             {
-                return w.say_in_front(&format!("Couldn't remove {name}: {err}"));
+                return w.say_in_front(&because(t("accounts.toast.failedToRemove"), &err));
             }
             match w
                 .core
@@ -962,11 +993,11 @@ impl Window {
                 Ok(_) => {
                     dialog.leave_if_showing(&format!("account:{id}"));
                     w.close_tabs_of(&id);
-                    w.say_in_front(&format!("{name} removed"));
+                    w.say_in_front(t("accounts.toast.accountRemoved"));
                     w.leave_account(&id);
                     w.load_accounts();
                 }
-                Err(err) => w.say_in_front(&format!("Couldn't remove {name}: {err}")),
+                Err(err) => w.say_in_front(&because(t("accounts.toast.failedToRemove"), &err)),
             }
         });
     }

@@ -4,6 +4,7 @@
 //! allowed); held back, a message says so and offers to load them, as in
 //! Meron.
 
+use super::i18n::{t, tf};
 use super::{Window, ask, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -124,13 +125,13 @@ impl Window {
                 });
             })
         };
-        let always = format!("Always Allow from {sender}");
-        let mut items: Vec<ask::Choice> = vec![("Show Remote Content", reveal)];
+        let always = tf("chat.allowRemoteFrom", &[("sender", &sender)]);
+        let mut items: Vec<ask::Choice> = vec![(t("chat.showRemoteContent"), reveal)];
         // One's own mail, and a sender without an address, is no one to trust.
         if !sender.is_empty() && message["outgoing"] != true {
             items.push((&always, trust));
         }
-        let button = ask::menu("image-x-generic-symbolic", "Remote Content Blocked", items);
+        let button = ask::menu("image-x-generic-symbolic", t("chat.remoteBlocked"), items);
         button.add_css_class("message-menu");
         button.add_css_class("accent");
         used.replace(button.downgrade());

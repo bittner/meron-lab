@@ -1058,6 +1058,104 @@ button.event-chip.event-block.filled:hover {
 .add-account-footer {
   padding: 12px 20px;
 }
+
+/* The same, the other way round, for a language written from right to left. */
+entry.with-options:dir(rtl) {
+  padding-right: 9px;
+  padding-left: 30px;
+}
+.search-options-button:dir(rtl) {
+  margin-right: 0;
+  margin-left: 2px;
+}
+.side-panel:dir(rtl),
+.details-side:dir(rtl) {
+  border-left: none;
+  border-right: 1px solid var(--border-color);
+}
+.panel-title:dir(rtl) {
+  margin-left: 0;
+  margin-right: 6px;
+}
+.month-cell:dir(rtl) {
+  border-right: none;
+  border-left: 1px solid var(--border-color);
+}
+button.event-chip.starts:dir(rtl) {
+  margin-left: 0;
+  margin-right: 4px;
+  border-radius: 0 6px 6px 0;
+}
+button.event-chip.ends:dir(rtl) {
+  margin-right: 0;
+  margin-left: 5px;
+  border-radius: 6px 0 0 6px;
+}
+button.event-chip.starts.ends:dir(rtl) {
+  margin-right: 4px;
+  margin-left: 5px;
+  border-radius: 6px;
+}
+button.event-chip.filled.starts:dir(rtl) {
+  box-shadow: inset -3px 0 0 0 var(--calendar-color, var(--accent-bg-color));
+}
+.toolbar-veil:dir(rtl),
+.reply-band:dir(rtl) {
+  margin-right: 0;
+  margin-left: 12px;
+}
+.bubble-in:dir(rtl) {
+  border-bottom-left-radius: 18px;
+  border-bottom-right-radius: 6px;
+}
+.bubble-out:dir(rtl),
+.bubble-draft:dir(rtl) {
+  border-bottom-right-radius: 18px;
+  border-bottom-left-radius: 6px;
+}
+.stacked .bubble:dir(rtl) {
+  border-radius: 12px;
+}
+.chat-quote:dir(rtl) {
+  padding-left: 0;
+  border-left: none;
+  padding-right: 10px;
+  border-right: 3px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+.chat-quoted:dir(rtl) {
+  border-left: none;
+  border-right: 3px solid var(--accent-bg-color);
+}
+.title-bar > windowhandle > box:dir(rtl) {
+  padding: 0 0 0 6px;
+}
+.title-logo:dir(rtl) {
+  margin: 0 15px 0 8px;
+}
+.surface:dir(rtl) {
+  margin: 0 0 4px 4px;
+}
+.rail-bar:dir(rtl) {
+  border-radius: 4px 0 0 4px;
+}
+.rail-badge:dir(rtl) {
+  transform: translate(-4px, -4px);
+}
+.account-bar:dir(rtl) {
+  transform: translateX(10px);
+}
+.menu-stepper:dir(rtl) {
+  padding: 0 34px 0 0;
+}
+button.event-chip.event-block.filled:dir(rtl) {
+  box-shadow: inset -3px 0 0 0 var(--calendar-color, var(--accent-bg-color));
+}
+.chat-code:dir(rtl) {
+  padding: 8px 10px 8px 36px;
+}
+.toolbar-pill:dir(rtl) {
+  margin: 12px 12px 0 20px;
+}
 "#;
 
 pub fn load() {

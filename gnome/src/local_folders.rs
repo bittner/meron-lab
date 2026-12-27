@@ -1,6 +1,7 @@
 //! Local Folders: mail kept only on this computer. Adding them, how much they
 //! hold, and backing them up to a file of their own.
 
+use super::i18n::{because, t, tf};
 use super::{Window, ask, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -15,10 +16,7 @@ const WRONG_PASSPHRASE: &str = "wrong passphrase";
 fn holds(stats: &Value) -> String {
     let count = stats["messages"].as_u64().unwrap_or(0);
     let size = glib::format_size(stats["file_bytes"].as_u64().unwrap_or(0));
-    match count {
-        1 => format!("1 message, {size}"),
-        n => format!("{n} messages, {size}"),
-    }
+    format!("{}, {size}", tf("chat.messagesCount", &[("count", &count)]))
 }
 
 /// Whether `path` is one of the databases Meron has open in `dir`, which a
@@ -44,13 +42,17 @@ impl Window {
     pub fn add_local_folders(self: &Rc<Self>) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let params = json!({ "name": "Local Folders", "folder": "Archive" });
+            let params =
+                json!({ "name": t("accounts.local.name"), "folder": t("folders.roles.archive") });
             match w.core.call("account.addLocal", params).await {
                 Ok(_) => {
                     w.clone().load_accounts();
-                    w.say_in_front("Local Folders added. Move messages there to keep them here.");
+                    w.say_in_front(&tf(
+                        "mobile.status.accountAdded",
+                        &[("account", &t("accounts.local.name"))],
+                    ));
                 }
-                Err(err) => w.say_in_front(&format!("Couldn't add Local Folders: {err}")),
+                Err(err) => w.say_in_front(&because(t("mobile.status.addAccountFailed"), &err)),
             }
         });
     }
@@ -58,11 +60,11 @@ impl Window {
     /// What Local Folders hold, and their backup.
     pub fn local_group(self: &Rc<Self>) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Backup")
-            .description("These messages are only on this computer")
+            .title(t("settings.backup.fileTitle"))
+            .description(t("settings.local.backupHint"))
             .build();
         let stats = adw::ActionRow::builder()
-            .title("On This Computer")
+            .title(t("accounts.local.subtitle"))
             .use_markup(false)
             .build();
         let refresh = {
@@ -81,7 +83,9 @@ impl Window {
         };
         refresh();
         group.add(&stats);
-        let backup = adw::ButtonRow::builder().title("Back Up…").build();
+        let backup = adw::ButtonRow::builder()
+            .title(t("settings.backup.exportTitle"))
+            .build();
         let w = Rc::downgrade(self);
         backup.connect_activated(move |_| {
             if let Some(w) = w.upgrade() {
@@ -89,7 +93,9 @@ impl Window {
             }
         });
         group.add(&backup);
-        let restore = adw::ButtonRow::builder().title("Restore a Backup…").build();
+        let restore = adw::ButtonRow::builder()
+            .title(t("settings.backup.restoreTitle"))
+            .build();
         let w = Rc::downgrade(self);
         restore.connect_activated(move |_| {
             let (Some(w), refresh) = (w.upgrade(), refresh.clone()) else {
@@ -107,20 +113,25 @@ impl Window {
     async fn back_up_local(self: &Rc<Self>) {
         let Some(passphrase) = ask::new_passphrase(
             &self.front(),
-            "Back Up Local Folders",
-            "The backup is encrypted. Without this passphrase it can't be opened again.",
-            "Continue",
+            t("settings.backup.exportTitle"),
+            t("settings.backup.passphraseHint"),
+            t("profiles.continue"),
         )
         .await
         else {
             return;
         };
-        let Some(path) = ask::save_as(&self.window, "Save Backup", "meron-local-folders.db").await
+        let Some(path) = ask::save_as(
+            &self.window,
+            t("settings.backup.exportTitle"),
+            "meron-local-folders.db",
+        )
+        .await
         else {
             return;
         };
         if is_live_database(self.core.profile.folder(), &path) {
-            self.say_in_front("Meron is using this file. Choose another name.");
+            self.say_in_front(t("errors.fileInUse"));
             return;
         }
         // Written beside it first, so a failure keeps an older backup.
@@ -134,27 +145,32 @@ impl Window {
             let _ = std::fs::remove_file(&part);
         }
         self.say_in_front(&match done {
-            Ok(()) => "Local Folders backed up".to_string(),
-            Err(err) => format!("Couldn't back up Local Folders: {err}"),
+            Ok(()) => t("store.newer.backedUpHere").to_string(),
+            Err(err) => because(t("settings.backup.exportFailed"), &err),
         });
     }
 
     pub async fn restore_local(self: &Rc<Self>) {
-        let Some(path) =
-            ask::open_file(&self.window, "Restore Local Folders", "Backups", &["db"]).await
+        let Some(path) = ask::open_file(
+            &self.window,
+            t("settings.backup.restoreTitle"),
+            t("settings.backup.fileTitle"),
+            &["db"],
+        )
+        .await
         else {
             return;
         };
         if is_live_database(self.core.profile.folder(), &path) {
-            self.say_in_front("Choose a backup: Meron is using this file.");
+            self.say_in_front(t("errors.fileInUse"));
             return;
         }
         let Some(passphrase) = ask::secret(
             &self.front(),
-            "Restore Local Folders",
-            "Its messages are added to the ones here.",
-            "Passphrase of the Backup",
-            "Restore",
+            t("settings.backup.restoreTitle"),
+            t("settings.local.restoreHint"),
+            t("settings.backup.restoreHint"),
+            t("settings.backup.restoreAction"),
             true,
         )
         .await
@@ -167,7 +183,7 @@ impl Window {
             crate::files::copy_out(&path, &root, "archive.db").map_err(|err| err.to_string())
         })
         .await
-        .unwrap_or_else(|_| Err("something went wrong".into()));
+        .unwrap_or_else(|_| Err(t("mcp.failed").into()));
         let restored = match &copied {
             Ok(copy) => {
                 let params = json!({ "path": copy, "passphrase": passphrase });
@@ -184,15 +200,14 @@ impl Window {
             Ok(result) => {
                 self.clone().load_accounts();
                 self.say_in_front(&match result["restored"].as_u64().unwrap_or(0) {
-                    0 => "Everything in this backup is here already".to_string(),
-                    1 => "1 message restored".to_string(),
-                    n => format!("{n} messages restored"),
+                    0 => t("settings.backup.restoredNothingNew").to_string(),
+                    n => tf("settings.local.restoredCount", &[("count", &n)]),
                 });
             }
             Err(err) if err.to_lowercase().contains(WRONG_PASSPHRASE) => {
-                self.say_in_front("The passphrase doesn't open this backup");
+                self.say_in_front(t("settings.backup.wrongPassphrase"));
             }
-            Err(err) => self.say_in_front(&format!("Couldn't restore the backup: {err}")),
+            Err(err) => self.say_in_front(&because(t("settings.backup.restoreFailed"), &err)),
         }
     }
 }

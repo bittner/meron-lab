@@ -4,6 +4,7 @@
 //! token goes to that server alone: no redirect is followed.
 
 use super::core::Core;
+use super::i18n::{because, t};
 use super::server_calls as calls;
 use super::server_profiles::ServerProfile;
 use super::str_of;
@@ -48,14 +49,14 @@ pub enum Failed {
 impl Failed {
     fn text(self) -> String {
         match self {
-            Failed::SignedOut => "You are signed out of the server".into(),
+            Failed::SignedOut => t("profiles.signedOutLabel").into(),
             Failed::Said(text) => text,
         }
     }
 }
 
 fn unreached(err: &glib::Error) -> Failed {
-    Failed::Said(format!("The server can't be reached: {}", err.message()))
+    Failed::Said(because(t("profiles.failed"), &err.message()))
 }
 
 /// What a server says of itself, to anyone who asks.
@@ -128,7 +129,7 @@ impl Client {
 
     fn message(&self, method: &str, path: &str, token: &str) -> Result<soup::Message, Failed> {
         let message = soup::Message::new(method, &format!("{}{path}", self.base))
-            .map_err(|_| Failed::Said("The server's address isn't valid".into()))?;
+            .map_err(|_| Failed::Said(t("profiles.badAddress").into()))?;
         message.add_flags(soup::MessageFlags::NO_REDIRECT);
         if !token.is_empty()
             && let Some(headers) = message.request_headers()
@@ -159,11 +160,11 @@ impl Client {
             let body = self.open(message).await?;
             let bytes = read_whole(&body, LARGEST_ANSWER).await?;
             serde_json::from_slice(&bytes)
-                .map_err(|_| Failed::Said("The server's answer can't be read".into()))
+                .map_err(|_| Failed::Said(t("mobile.status.loadFailed").into()))
         };
         glib::future_with_timeout(patience, answer)
             .await
-            .unwrap_or_else(|_| Err(Failed::Said("The server takes too long to answer".into())))
+            .unwrap_or_else(|_| Err(Failed::Said(t("errors.timeout").into())))
     }
 
     async fn post(
@@ -189,7 +190,7 @@ impl Client {
             said => said.unwrap_or_default(),
         };
         let info = Info::read(&said);
-        let info = info.ok_or_else(|| Failed::Said("There is no Meron server there".into()))?;
+        let info = info.ok_or_else(|| Failed::Said(t("profiles.notMeron").into()))?;
         Ok((info, said))
     }
 }
@@ -209,7 +210,7 @@ async fn read_whole(body: &gio::InputStream, most: usize) -> Result<Vec<u8>, Fai
             return Ok(all);
         }
         if all.len() + bytes.len() > most {
-            return Err(Failed::Said("The server's answer is too large".into()));
+            return Err(Failed::Said(t("mobile.status.loadFailed").into()));
         }
         all.extend_from_slice(&bytes);
     }
@@ -225,7 +226,7 @@ fn refusal(status: u32, body: &[u8]) -> String {
         Err(_) => String::new(),
     };
     if said.is_empty() {
-        format!("The server answered with {status}")
+        format!("HTTP {status}")
     } else {
         said
     }
@@ -255,11 +256,11 @@ pub async fn sign_in(base: &str, name: &str, password: &str) -> Result<(String, 
         .post("/api/sign-in", "", &body, Duration::from_secs(60))
         .await
         .map_err(|err| match err {
-            Failed::SignedOut => "The name or the password is wrong".to_string(),
+            Failed::SignedOut => t("errors.signIn").to_string(),
             err => err.text(),
         })?;
     match str_of(&answer, "token") {
-        token if token.is_empty() => Err("The server gave no way in".into()),
+        token if token.is_empty() => Err(t("errors.signIn").into()),
         token => Ok((token, str_of(&answer, "name"))),
     }
 }
@@ -443,9 +444,7 @@ impl Server {
             let token = str_of(&read.map_err(Failed::Said)?, "token");
             if token.is_empty() {
                 self.close(core, Closed::NoToken);
-                return Err(Failed::Said(
-                    "The sign-in to the server can't be read".into(),
-                ));
+                return Err(Failed::Said(t("errors.signIn").into()));
             }
             self.token.replace(token);
         }
@@ -483,9 +482,8 @@ impl Server {
         // computer does.
         self.know_info().await?;
         if !self.offers(method) {
-            return calls::without(method).ok_or_else(|| {
-                Failed::Said("This isn't available for mail kept on a Meron server".into())
-            });
+            return calls::without(method)
+                .ok_or_else(|| Failed::Said(t("gnome.server.unavailable").into()));
         }
         let known = |id: &str| self.accounts.borrow().contains(id);
         let mut params = calls::params(method, params, known, &self.session);
@@ -587,9 +585,8 @@ impl Server {
         name: &str,
         mime: &str,
     ) -> Result<String, Failed> {
-        let failed = |err: &dyn std::fmt::Display| {
-            Failed::Said(format!("{name} couldn't be sent to the server: {err}"))
-        };
+        let failed =
+            |err: &dyn std::fmt::Display| Failed::Said(because(t("web.uploadFailed"), &err));
         let info = std::fs::metadata(path).map_err(|err| failed(&err))?;
         let changed = info.modified().map_err(|err| failed(&err))?;
         let file = (path.to_string(), info.len(), changed);
@@ -621,7 +618,7 @@ impl Server {
         })?;
         let key = str_of(&answer, "key");
         if key.is_empty() {
-            return Err(failed(&"it wasn't kept"));
+            return Err(failed(&t("mobile.android.fileSaveFailed")));
         }
         let kept = (key.clone(), Instant::now());
         self.staged.borrow_mut().insert(file, kept);
@@ -630,7 +627,9 @@ impl Server {
 
     /// Bring the server's file `key` to this computer, if it isn't there.
     pub async fn fetch(&self, core: &Core, key: &str) -> Result<PathBuf, String> {
-        let path = self.path_of(key).ok_or("This attachment isn't available")?;
+        let path = self
+            .path_of(key)
+            .ok_or(t("mobile.status.attachmentNotCached"))?;
         if path.is_file() {
             return Ok(path);
         }
@@ -638,7 +637,7 @@ impl Server {
         if let Some(underway) = underway.filter(|wait| !wait.is_closed()) {
             let _ = underway.recv().await;
             let there = path.is_file().then_some(path);
-            return there.ok_or_else(|| "The file couldn't be downloaded".into());
+            return there.ok_or_else(|| t("mobile.status.attachmentOpenFailed").into());
         }
         let (_done, wait) = async_channel::bounded(1);
         self.fetching.borrow_mut().insert(key.to_string(), wait);
@@ -671,7 +670,7 @@ impl Server {
         let files = self.client.for_files();
         let body = glib::future_with_timeout(FILE_WAIT, files.open(&message))
             .await
-            .map_err(|_| Failed::Said("The server takes too long to answer".into()))??;
+            .map_err(|_| Failed::Said(t("errors.timeout").into()))??;
         let failed = |err: std::io::Error| Failed::Said(err.to_string());
         let folder = path.parent().unwrap_or(Path::new("/"));
         std::fs::DirBuilder::new()
@@ -691,7 +690,9 @@ impl Server {
             let read = body.read_bytes_future(256 << 10, glib::Priority::DEFAULT);
             let bytes = match glib::future_with_timeout(SILENCE, read).await {
                 Ok(bytes) => bytes.map_err(|err| unreached(&err))?,
-                Err(_) => return Err(Failed::Said("The server stopped sending it".into())),
+                Err(_) => {
+                    return Err(Failed::Said(t("errors.timeout").into()));
+                }
             };
             if bytes.is_empty() {
                 break;
@@ -745,7 +746,7 @@ impl Server {
             }
         }
         let opening = glib::future_with_timeout(SILENCE, self.client.open(&message));
-        let silent = || Failed::Said("The server says nothing".into());
+        let silent = || Failed::Said(t("profiles.failed").into());
         let body = opening.await.map_err(|_| silent())??;
         self.missing.take();
         // The first is of no use: the app reads everything as it starts.
@@ -816,11 +817,8 @@ mod tests {
             refusal(413, b"a.pdf is larger than 50 MB\n"),
             "a.pdf is larger than 50 MB"
         );
-        assert_eq!(
-            refusal(502, b"<html>Bad Gateway</html>"),
-            "The server answered with 502"
-        );
-        assert_eq!(refusal(500, b""), "The server answered with 500");
+        assert_eq!(refusal(502, b"<html>Bad Gateway</html>"), "HTTP 502");
+        assert_eq!(refusal(500, b""), "HTTP 500");
     }
 
     #[test]

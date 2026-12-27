@@ -2,6 +2,7 @@
 //! brought in from a file, checked and removed, and where keys are looked
 //! up, as in Meron.
 
+use super::i18n::{because, t, tf};
 use super::keys::{owner, print_row, source_name, swap_rows, unusable};
 use super::lock::WHEN_POSSIBLE;
 use super::settings::SettingsDialog;
@@ -16,11 +17,11 @@ use std::rc::{Rc, Weak};
 /// How a key came here.
 fn origin(source: &str) -> &'static str {
     match source {
-        "autocrypt" => "from their mail",
-        "gossip" => "from a group mail",
-        "attachment" => "from an attachment",
-        "wkd" => "from their mail domain",
-        "keyserver" => "from a keyserver",
+        "autocrypt" => t("crypto.peers.source.autocrypt"),
+        "gossip" => t("crypto.peers.source.gossip"),
+        "attachment" => t("crypto.peers.source.attachment"),
+        "wkd" => t("crypto.peers.source.wkd"),
+        "keyserver" => t("crypto.peers.source.keyserver"),
         _ => "imported",
     }
 }
@@ -32,10 +33,6 @@ fn preview_lines(preview: &Value) -> Vec<String> {
         let list = preview["skipped"].as_array().into_iter().flatten();
         list.filter(|key| key["reason"] == reason).count()
     };
-    let keys = |count: usize| match count {
-        1 => "1 key".to_string(),
-        many => format!("{many} keys"),
-    };
     let names = |key: &str| {
         let list = preview[key].as_array().into_iter().flatten();
         list.filter_map(Value::as_str)
@@ -46,27 +43,28 @@ fn preview_lines(preview: &Value) -> Vec<String> {
     let other = count("skipped") - expired - revoked;
     let unreadable = preview["unreadable"].as_u64().unwrap_or(0) as usize;
     let mut lines = Vec::new();
-    let mut say = |many: usize, what: &str| {
+    let mut say = |many: usize, key: &str| {
         if many > 0 {
-            lines.push(format!("{} {what}", keys(many)));
+            lines.push(tf(key, &[("count", &many)]));
         }
     };
-    say(count("ready"), "ready to import");
-    say(count("updates"), "to renew or revoke");
-    say(count("already_present"), "already here");
-    say(expired, "skipped: expired");
-    say(revoked, "skipped: revoked");
-    say(other, "skipped: can't be used");
-    say(unreadable, "couldn't be read");
+    say(count("ready"), "crypto.peers.ready");
+    say(count("already_present"), "crypto.peers.alreadyPresent");
+    say(expired, "crypto.peers.skippedExpired");
+    say(revoked, "crypto.peers.skippedRevoked");
+    say(other, "crypto.peers.skippedOther");
+    say(unreadable, "crypto.peers.unreadable");
+    // Said of what is still to be done, and only once it is asked for.
+    if count("updates") > 0 {
+        lines.push(because(t("crypto.peers.applyUpdates"), &count("updates")));
+    }
     let replaced = names("replaces_unverified");
     if !replaced.is_empty() {
-        lines.push(format!("Replaces the known key of {replaced}"));
+        lines.push(tf("crypto.peers.replaces", &[("addresses", &replaced)]));
     }
     let conflicts = names("conflicts_with_verified");
     if !conflicts.is_empty() {
-        lines.push(format!(
-            "Different from the verified key of {conflicts}, which stays in use"
-        ));
+        lines.push(because(t("crypto.peers.conflict"), &conflicts));
     }
     lines
 }
@@ -104,19 +102,16 @@ impl Window {
 
     pub fn encryption_page(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Encryption")
+            .title(t("crypto.account.title"))
             .name("encryption")
             .icon_name("channel-secure-symbolic")
             .build();
         let writing = adw::PreferencesGroup::builder()
-            .description(
-                "Meron encrypts mail with OpenPGP. Your own key is in each account's settings; \
-                 this page has other people's.",
-            )
+            .description(t("crypto.peers.intro"))
             .build();
         let possible = adw::SwitchRow::builder()
-            .title("Encrypt When Every Recipient Has a Key")
-            .subtitle("You can still turn it off per message")
+            .title(t("crypto.prefs.encryptWhenPossible"))
+            .subtitle(t("crypto.prefs.encryptWhenPossibleHint"))
             .active(self.locks_when_possible.get())
             .build();
         let w = Rc::downgrade(self);
@@ -132,16 +127,16 @@ impl Window {
         });
         writing.add(&possible);
         let people = adw::PreferencesGroup::builder()
-            .title("Other People's Keys")
+            .title(t("crypto.peers.listTitle"))
             .build();
         let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search keys")
+            .placeholder_text(t("crypto.peers.filter"))
             .margin_bottom(12)
             .visible(false)
             .build();
         people.add(&search);
         let servers = adw::PreferencesGroup::builder()
-            .title("Where Keys Are Looked Up")
+            .title(t("crypto.sources.title"))
             .build();
         for group in [&writing, &people, &servers] {
             page.add(group);
@@ -166,24 +161,31 @@ impl Window {
             button
         };
         let weak = Rc::downgrade(self);
-        button("system-search-symbolic", "Look Up a Key…").connect_clicked(move |_| {
+        button("system-search-symbolic", t("crypto.lookup.title")).connect_clicked(move |_| {
             let Some(w) = weak.upgrade() else { return };
             glib::spawn_future_local(async move {
-                let hint = "The servers looked at learn which address you're after.";
+                let hint = t("crypto.lookup.note");
                 let place = "name@example.com";
-                let given =
-                    ask::text(&w.front(), "Look Up a Key", hint, place, "", "Look Up").await;
+                let given = ask::text(
+                    &w.front(),
+                    t("crypto.lookup.title"),
+                    hint,
+                    place,
+                    "",
+                    t("crypto.lookup.action"),
+                )
+                .await;
                 if let Some(address) = given.map(|given| given.trim().to_lowercase()) {
                     if address.contains('@') {
                         w.look_up_keys(&[address]);
                     } else {
-                        w.say_in_front("Enter an email address");
+                        w.say_in_front(t("mobile.status.enterEmailFirst"));
                     }
                 }
             });
         });
         let weak = Rc::downgrade(self);
-        button("document-open-symbolic", "Import Keys…").connect_clicked(move |_| {
+        button("document-open-symbolic", t("crypto.peers.import")).connect_clicked(move |_| {
             if let Some(w) = weak.upgrade() {
                 w.import_keys();
             }
@@ -216,7 +218,9 @@ impl Window {
     fn import_keys(self: &Rc<Self>) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let Some(path) = ask::open_file(&w.window, "Import Keys", "", &[]).await else {
+            let Some(path) =
+                ask::open_file(&w.window, t("crypto.peers.importTitle"), "", &[]).await
+            else {
                 return;
             };
             let read = async {
@@ -228,15 +232,20 @@ impl Window {
             };
             let (data, preview) = match read.await {
                 Ok(read) => read,
-                Err(err) => return w.say_in_front(&format!("Couldn't read the keys: {err}")),
+                Err(err) => {
+                    return w.say_in_front(&because(t("mobile.status.loadFailed"), &err));
+                }
             };
             let ready = preview["ready"].as_array().cloned().unwrap_or_default();
             let updates = preview["updates"].as_array().map_or(0, Vec::len);
             let mut lines = preview_lines(&preview);
             if ready.is_empty() && updates == 0 {
-                lines.insert(0, "This file has nothing new.".to_string());
-                let ask = adw::AlertDialog::new(Some("Import Keys"), Some(&lines.join("\n")));
-                ask.add_response("close", "_Close");
+                lines.insert(0, t("crypto.nothingNew").to_string());
+                let ask = adw::AlertDialog::new(
+                    Some(t("crypto.peers.importTitle")),
+                    Some(&lines.join("\n")),
+                );
+                ask.add_response("close", t("buttons.close"));
                 ask.present(Some(&w.front()));
                 return;
             }
@@ -245,13 +254,21 @@ impl Window {
                 lines.push(String::new());
                 lines.extend(who);
                 if ready.len() > 8 {
-                    lines.push(format!("and {} more", ready.len() - 8));
+                    lines.push(tf("common.moreCount", &[("count", &(ready.len() - 8))]));
                 }
             }
             lines.push(String::new());
-            lines.push("Imported keys still have to be verified with their owners.".to_string());
+            lines.push(t("crypto.peers.notVerifiedNote").to_string());
             let body = lines.join("\n");
-            if !ask::confirm(&w.front(), "Import These Keys?", &body, "_Import", false).await {
+            if !ask::confirm(
+                &w.front(),
+                t("crypto.peers.importTitle"),
+                &body,
+                t("common.import"),
+                false,
+            )
+            .await
+            {
                 return;
             }
             let prints: Vec<&Value> = ready.iter().map(|key| &key["fingerprint"]).collect();
@@ -260,12 +277,11 @@ impl Window {
                 Ok(done) => {
                     w.keys_changed();
                     w.say_in_front(&match done["imported"].as_u64().unwrap_or(0) {
-                        0 => "Keys updated".to_string(),
-                        1 => "1 key imported".to_string(),
-                        many => format!("{many} keys imported"),
+                        0 => t("crypto.keysUpdated").to_string(),
+                        many => tf("crypto.peers.imported", &[("count", &many)]),
                     });
                 }
-                Err(err) => w.say_in_front(&format!("Couldn't import the keys: {err}")),
+                Err(err) => w.say_in_front(&because(t("feeds.toast.importFailed"), &err)),
             }
         });
     }
@@ -283,13 +299,12 @@ impl Page {
             let rows: Vec<(String, gtk::Widget)> = match peers {
                 Ok(answer) => {
                     let peers = answer["peers"].as_array().cloned().unwrap_or_default();
-                    group.set_description(peers.is_empty().then_some(
-                        "None yet. One is added when someone who uses OpenPGP writes to you.",
-                    ));
+                    group.set_description(peers.is_empty().then_some(t("crypto.peers.empty")));
                     peers.iter().map(|peer| this.person(peer)).collect()
                 }
                 Err(err) => {
-                    group.set_description(Some(&format!("They couldn't be read: {err}")));
+                    let said = because(t("mobile.status.loadFailed"), &err);
+                    group.set_description(Some(&glib::markup_escape_text(&said)));
                     Vec::new()
                 }
             };
@@ -323,11 +338,16 @@ impl Page {
         let name = owner.split('<').next().unwrap_or_default().trim();
         let name = if name.is_empty() { &addr } else { name }.to_string();
         let mut about = vec![
-            if verified { "Verified" } else { "Not verified" }.to_string(),
+            if verified {
+                t("crypto.peers.verified")
+            } else {
+                t("crypto.peers.known")
+            }
+            .to_string(),
             origin(peer["source"].as_str().unwrap_or_default()).to_string(),
         ];
         if peer["conflicts_with_verified"] == true {
-            about.insert(0, "Not the key you verified".to_string());
+            about.insert(0, t("crypto.peers.conflict").to_string());
         }
         if let Some(why) = unusable(key) {
             about.insert(0, why.to_string());
@@ -351,22 +371,23 @@ impl Page {
                     .build(),
             );
         }
-        row.add_row(&print_row("Fingerprint", &fingerprint));
+        row.add_row(&print_row(t("crypto.fingerprint"), &fingerprint));
         let seen = peer["last_seen"].as_i64().unwrap_or(0);
         if seen > 0 {
             row.add_row(
                 &adw::ActionRow::builder()
-                    .title("Last Seen")
-                    .subtitle(super::long_date(seen))
-                    .css_classes(["property"])
+                    .title(tf(
+                        "crypto.peers.lastSeen",
+                        &[("date", &super::long_date(seen))],
+                    ))
                     .build(),
             );
         }
         let check = adw::ButtonRow::builder()
             .title(if verified {
-                "Remove Verification…"
+                t("crypto.peers.unverify")
             } else {
-                "Verify…"
+                t("crypto.verifyKey")
             })
             .build();
         let (w, who, print, called) = (
@@ -380,13 +401,21 @@ impl Page {
             if !verified {
                 return w.verify_key(&who, &called, &print, "");
             }
-            let body = format!("The key of {called} goes back to known, not verified.");
+            let body = tf("crypto.peers.unverifyMessage", &[("sender", &called)]);
             let params = json!({
                 "addr": who, "fingerprint": print, "confirm": "", "verified": false,
             });
             glib::spawn_future_local(async move {
-                let title = "Remove Verification?";
-                if ask::confirm(&w.front(), title, &body, "_Remove", false).await {
+                let title = t("crypto.peers.unverifyTitle");
+                if ask::confirm(
+                    &w.front(),
+                    title,
+                    &body,
+                    t("sync.removeDevice.action"),
+                    false,
+                )
+                .await
+                {
                     if let Err(err) = w.core.call("pgp.peers.setVerified", params).await {
                         w.say_in_front(&err);
                     }
@@ -395,18 +424,25 @@ impl Page {
             });
         });
         row.add_row(&check);
-        let remove = adw::ButtonRow::builder().title("Remove Key…").build();
+        let remove = adw::ButtonRow::builder()
+            .title(t("crypto.peers.remove"))
+            .build();
         remove.add_css_class("destructive-action");
         let (w, who, called) = (self.w.clone(), addr.clone(), name.clone());
         remove.connect_activated(move |_| {
             let Some(w) = w.upgrade() else { return };
-            let body = format!(
-                "The key of {called} is forgotten. It comes back with their next mail if they \
-                 share it."
-            );
+            let body = tf("crypto.peers.removeMessage", &[("sender", &called)]);
             let params = json!({ "addr": who, "fingerprint": fingerprint });
             glib::spawn_future_local(async move {
-                if ask::confirm(&w.front(), "Remove This Key?", &body, "_Remove", true).await {
+                if ask::confirm(
+                    &w.front(),
+                    t("crypto.peers.removeTitle"),
+                    &body,
+                    t("sync.removeDevice.action"),
+                    true,
+                )
+                .await
+                {
                     if let Err(err) = w.core.call("pgp.peers.remove", params).await {
                         w.say_in_front(&err);
                     }
@@ -443,9 +479,9 @@ impl Page {
             let row = adw::SwitchRow::builder()
                 .title(source_name(source))
                 .subtitle(match source["kind"].as_str() {
-                    Some("wkd") => "Only whoever runs the domain can publish keys there",
-                    Some("vks") => "Checks addresses by mail before it shares a key",
-                    _ => "Doesn't check addresses: anyone can upload a key",
+                    Some("wkd") => t("crypto.sources.kind.wkd"),
+                    Some("vks") => t("crypto.sources.kind.vks"),
+                    _ => t("crypto.sources.kind.hkp"),
                 })
                 .active(source["enabled"] == true)
                 .build();
@@ -460,7 +496,7 @@ impl Page {
             if !is_default(source) {
                 let remove = gtk::Button::builder()
                     .icon_name("user-trash-symbolic")
-                    .tooltip_text("Remove Keyserver")
+                    .tooltip_text(t("crypto.sources.remove"))
                     .valign(gtk::Align::Center)
                     .css_classes(["flat"])
                     .build();
@@ -476,7 +512,7 @@ impl Page {
             rows.push(row.upcast());
         }
         let add = adw::ButtonRow::builder()
-            .title("Add Keyserver…")
+            .title(t("crypto.sources.add"))
             .start_icon_name("list-add-symbolic")
             .build();
         let (this, all) = (Rc::downgrade(self), sources.clone());
@@ -486,12 +522,20 @@ impl Page {
             };
             glib::spawn_future_local(async move {
                 let Some(w) = this.w.upgrade() else { return };
-                let hint = "Keyservers like this don't check that a key belongs to its address.";
+                let hint = t("crypto.sources.kind.hkp");
                 let place = "keyserver.ubuntu.com";
-                let given = ask::text(&w.front(), "Add Keyserver", hint, place, "", "Add").await;
+                let given = ask::text(
+                    &w.front(),
+                    t("crypto.sources.add"),
+                    hint,
+                    place,
+                    "",
+                    t("common.add"),
+                )
+                .await;
                 let Some(given) = given else { return };
                 let Some(url) = server_url(&given) else {
-                    return w.say_in_front("That isn't a server's address");
+                    return w.say_in_front(t("profiles.badAddress"));
                 };
                 all.push(json!({ "kind": "hkp", "url": url, "enabled": true }));
                 this.save_servers(all);
@@ -499,7 +543,9 @@ impl Page {
         });
         rows.push(add.upcast());
         if json!(sources) != *defaults {
-            let reset = adw::ButtonRow::builder().title("Restore Defaults").build();
+            let reset = adw::ButtonRow::builder()
+                .title(t("crypto.sources.reset"))
+                .build();
             let (this, usual) = (Rc::downgrade(self), defaults.clone());
             reset.connect_activated(move |_| {
                 if let Some(this) = this.upgrade() {
@@ -546,10 +592,22 @@ mod tests {
             [
                 "1 key ready to import",
                 "2 keys already here",
-                "1 key skipped: expired",
-                "1 key skipped: can't be used",
-                "Replaces the known key of bob@example.org",
+                "1 expired key skipped",
+                "1 unusable key skipped",
+                "Replaces the key Meron had for: bob@example.org",
             ]
+        );
+    }
+
+    #[test]
+    fn a_preview_does_not_say_it_is_done() {
+        let preview = json!({
+            "updates": [{}, {}],
+            "conflicts_with_verified": ["ann@example.org"],
+        });
+        assert_eq!(
+            preview_lines(&preview),
+            ["Apply updates: 2", "Not the verified key: ann@example.org",]
         );
     }
 

@@ -4,6 +4,7 @@ use super::chat_media::media_view;
 use super::chat_pane::{Pane, id_of};
 use super::chat_text::{is_safe_link, text_view};
 use super::chats::{self, kind_text, masked_text, message_text, notice_text, or_unknown};
+use super::i18n::{t, tf};
 use super::{Window, ask, label, str_of};
 use adw::prelude::*;
 use chrono::{Local, TimeZone};
@@ -24,7 +25,7 @@ fn time_of(message: &Value) -> String {
 /// Whose a message is, as its reader is told.
 pub fn sender_of(message: &Value) -> String {
     if message["outgoing"] == true {
-        "You".to_string()
+        t("chats.you").to_string()
     } else {
         or_unknown(&str_of(message, "sender_name"))
     }
@@ -36,11 +37,14 @@ fn state_mark(message: &Value) -> Option<(&'static str, &'static str)> {
         return None;
     }
     Some(match message["state"].as_str() {
-        Some("pending") => ("document-open-recent-symbolic", "Sending…"),
-        Some("failed") => ("dialog-error-symbolic", "Not sent"),
-        Some("uncertain") => ("dialog-error-symbolic", "This may have been sent already"),
-        _ if message["seen"] == true => ("eye-open-negative-filled-symbolic", "Read"),
-        _ => ("object-select-symbolic", "Sent"),
+        Some("pending") => (
+            "document-open-recent-symbolic",
+            t("composer.status.sending"),
+        ),
+        Some("failed") => ("dialog-error-symbolic", t("chats.failed")),
+        Some("uncertain") => ("dialog-error-symbolic", t("chats.uncertain")),
+        _ if message["seen"] == true => ("eye-open-negative-filled-symbolic", t("chats.seen")),
+        _ => ("object-select-symbolic", t("chats.sent")),
     })
 }
 
@@ -65,14 +69,14 @@ enum Act {
 impl Act {
     fn name(self) -> &'static str {
         match self {
-            Act::Reply => "Reply",
-            Act::Thread => "Reply in Thread",
-            Act::Forward => "Forward…",
-            Act::Copy => "Copy Text",
-            Act::Edit => "Edit",
-            Act::DeleteForMe => "Delete for Me…",
-            Act::DeleteForEveryone => "Delete for Everyone…",
-            Act::Discard => "Discard",
+            Act::Reply => t("chat.actions.reply"),
+            Act::Thread => t("chats.replyInThread"),
+            Act::Forward => t("chats.forward"),
+            Act::Copy => t("chats.copy"),
+            Act::Edit => t("buttons.edit"),
+            Act::DeleteForMe => t("chats.deleteForMe"),
+            Act::DeleteForEveryone => t("chats.deleteForEveryone"),
+            Act::Discard => t("chats.discard"),
         }
     }
 }
@@ -243,8 +247,8 @@ impl Pane {
         };
         if message["forwarded"] == true {
             card.append(&aside(&match str_of(message, "forwarded_from") {
-                from if from.is_empty() => "Forwarded".to_string(),
-                from => format!("Forwarded from {from}"),
+                from if from.is_empty() => t("chats.forwarded").to_string(),
+                from => tf("chats.forwardedFrom", &[("name", &from)]),
             }));
         }
         if message["reply_to"].is_object() {
@@ -257,14 +261,14 @@ impl Pane {
         let unsupported = str_of(message, "unsupported");
         if !unsupported.is_empty() {
             let service = chats::service_name(&service);
-            let says = format!("Meron can’t show this message. Open it in {service}.");
+            let says = tf("chats.unsupported", &[("service", &service)]);
             card.append(&aside(&match kind_text(&unsupported) {
                 "" => says,
                 kind => format!("{kind}. {says}"),
             }));
         }
         if message["state"] == "undecryptable" {
-            card.append(&aside("This message couldn’t be decrypted."));
+            card.append(&aside(t("chats.undecryptable")));
         }
         let runs = message["runs"].as_array().cloned().unwrap_or_default();
         if !runs.is_empty() {
@@ -370,7 +374,7 @@ impl Pane {
         let id = quote["message_id"].as_i64().unwrap_or_default();
         let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
         if id == 0 {
-            words.append(&label("Message not available", &["caption", "dim-label"]));
+            words.append(&label(t("chats.goneQuote"), &["caption", "dim-label"]));
         } else {
             words.append(&label(&sender_of(quote), &["caption-heading"]));
             let text = str_of(quote, "text");
@@ -493,9 +497,9 @@ impl Pane {
     fn stuck(self: &Rc<Self>, message: &Value) -> gtk::Box {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let mut says = if message["state"] == "failed" {
-            "Not sent".to_string()
+            t("chats.failed").to_string()
         } else {
-            "This may have been sent already".to_string()
+            t("chats.uncertain").to_string()
         };
         let error = str_of(message, "error");
         if !error.is_empty() {
@@ -506,9 +510,12 @@ impl Pane {
         says.set_ellipsize(gtk::pango::EllipsizeMode::None);
         line.append(&says);
         let choices: &[(&str, &'static str)] = if self.is_paused() {
-            &[("Discard", "chat.discard")]
+            &[(t("chats.discard"), "chat.discard")]
         } else {
-            &[("Try Again", "chat.resend"), ("Discard", "chat.discard")]
+            &[
+                (t("updates.retry"), "chat.resend"),
+                (t("chats.discard"), "chat.discard"),
+            ]
         };
         for (name, command) in choices.iter().copied() {
             let button = gtk::Button::builder()
@@ -547,7 +554,7 @@ impl Pane {
         if let Some(link) = link.filter(|link| is_safe_link(link)) {
             let (weak, url) = (Rc::downgrade(&w), link.to_string());
             choices.push((
-                "Open Link",
+                t("chat.actions.openLink"),
                 Rc::new(move || {
                     if let Some(w) = weak.upgrade() {
                         super::open_uri(&w.window, &url);
@@ -556,7 +563,7 @@ impl Pane {
             ));
             let (url, clipboard) = (link.to_string(), card.clipboard());
             choices.push((
-                "Copy Link Address",
+                t("chat.actions.copyLinkAddress"),
                 Rc::new(move || clipboard.set_text(&url)),
             ));
         }
@@ -584,7 +591,7 @@ impl Pane {
             let (weak, media, id) = (Rc::downgrade(&w), media.clone(), id_of(message));
             let account = self.key.0.clone();
             choices.push((
-                "Save as File…",
+                t("chats.saveFile"),
                 Rc::new(move || {
                     if let Some(w) = weak.upgrade() {
                         w.save_chat_media(&account, id, index, &media);
@@ -678,11 +685,11 @@ impl Pane {
             text
         };
         let action = if everyone {
-            "Delete for Everyone"
+            t("chats.deleteForEveryone")
         } else {
-            "Delete for Me"
+            t("chats.deleteForMe")
         };
-        if ask::confirm(&w.front(), "Delete This Message?", &text, action, true).await {
+        if ask::confirm(&w.front(), t("chats.confirmDelete"), &text, action, true).await {
             let params = json!({
                 "account_id": self.key.0, "message_id": id_of(message), "for_everyone": everyone,
             });
@@ -694,10 +701,9 @@ impl Pane {
 fn thread_line(message: &Value) -> Option<String> {
     let replies = message["replies"].as_u64().unwrap_or_default();
     if message["in_thread"] == true {
-        Some("In a thread".to_string())
+        Some(t("chats.inThread").to_string())
     } else if replies > 0 {
-        let word = if replies == 1 { "reply" } else { "replies" };
-        Some(format!("{replies} {word}"))
+        Some(tf("chats.replies", &[("count", &replies)]))
     } else {
         None
     }

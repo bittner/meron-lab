@@ -3,6 +3,7 @@
 //! answered, as in Meron.
 
 use super::events::span;
+use super::i18n::{Msg, because, msg, t, tf};
 use super::{Window, label, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -10,10 +11,10 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const ANSWERS: [(&str, &str, &str); 3] = [
-    ("accepted", "Accept", "You accepted"),
-    ("tentative", "Maybe", "You said maybe"),
-    ("declined", "Decline", "You declined"),
+const ANSWERS: [(&str, Msg, Msg); 3] = [
+    ("accepted", msg("invite.accept"), msg("invite.youAccepted")),
+    ("tentative", msg("invite.maybe"), msg("invite.youTentative")),
+    ("declined", msg("invite.decline"), msg("invite.youDeclined")),
 ];
 
 /// On a reply: who answered, and how. The user, on the copy in Sent.
@@ -23,16 +24,20 @@ fn reply_line(invite: &Value, outgoing: bool) -> Option<String> {
     }
     let attendee = invite["attendees"].get(0)?;
     let answer = str_of(attendee, "partstat");
-    let (_, _, own) = ANSWERS.iter().find(|(known, ..)| *known == answer)?;
     if outgoing {
+        let (_, _, own) = ANSWERS.iter().find(|(known, ..)| *known == answer)?;
         return Some(own.to_string());
     }
     let name = match str_of(attendee, "name") {
         name if name.is_empty() => str_of(attendee, "addr"),
         name => name,
     };
-    // "You accepted", said of someone else.
-    Some(own.replacen("You", &name, 1))
+    Some(match answer.as_str() {
+        "accepted" => tf("invite.replyAccepted", &[("name", &name)]),
+        "tentative" => tf("invite.replyTentative", &[("name", &name)]),
+        "declined" => tf("invite.replyDeclined", &[("name", &name)]),
+        _ => return None,
+    })
 }
 
 impl Window {
@@ -52,7 +57,7 @@ impl Window {
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.append(&gtk::Image::from_icon_name("x-office-calendar-symbolic"));
         let summary = match str_of(&invite, "summary") {
-            summary if summary.is_empty() => "Untitled Event".to_string(),
+            summary if summary.is_empty() => t("invite.untitled").to_string(),
             summary => summary,
         };
         let line = |text: &str, classes: &[&str]| {
@@ -66,7 +71,7 @@ impl Window {
         title.set_hexpand(true);
         head.append(&title);
         if invite["cancelled"] == true {
-            head.append(&label("Cancelled", &["caption-heading", "error"]));
+            head.append(&label(t("invite.cancelled"), &["caption-heading", "error"]));
         }
         card.append(&head);
         let mut when = span(
@@ -75,7 +80,7 @@ impl Window {
             invite["all_day"] == true,
         );
         if invite["recurring"] == true {
-            when.push_str(" · Repeats");
+            when.push_str(&format!(" · {}", t("invite.recurring")));
         }
         card.append(&line(&when, &["caption"]));
         let location = str_of(&invite, "location");
@@ -88,7 +93,7 @@ impl Window {
         };
         if !organizer.is_empty() {
             card.append(&line(
-                &format!("Organizer: {organizer}"),
+                &tf("invite.organizer", &[("name", &organizer)]),
                 &["caption", "dim-label"],
             ));
         }
@@ -131,7 +136,12 @@ impl Window {
             buttons.append(&button);
         };
         if invite["cancelled"] == true && filed {
-            add("Remove from Calendar", &[], "invite.removeFromCalendar", "");
+            add(
+                t("calendar.removeFromCalendar"),
+                &[],
+                "invite.removeFromCalendar",
+                "",
+            );
         }
         if invite["can_respond"] == true {
             let given = str_of(&invite, "response");
@@ -139,18 +149,23 @@ impl Window {
                 if answer == given {
                     // Given: pressing it again would only send it again.
                     let shown = gtk::Button::builder()
-                        .label(own)
+                        .label(own.t())
                         .css_classes(["suggested-action"])
                         .can_target(false)
                         .focusable(false)
                         .build();
                     buttons.append(&shown);
                 } else {
-                    add(name, &[], "invite.respond", answer);
+                    add(name.t(), &[], "invite.respond", answer);
                 }
             }
             if !given.is_empty() && given != "declined" && !filed {
-                add("Add to Calendar", &["flat"], "invite.addToCalendar", "");
+                add(
+                    t("calendar.addToCalendar"),
+                    &["flat"],
+                    "invite.addToCalendar",
+                    "",
+                );
             }
         }
         if buttons.first_child().is_some() {
@@ -185,9 +200,12 @@ impl Window {
                 self.calendar_changed();
             }
             Err(err) if answer.is_empty() => {
-                self.say(&format!("Couldn't change the calendar: {err}"));
+                self.say(&because(
+                    t("mobile.status.inviteCalendarUpdateFailed"),
+                    &err,
+                ));
             }
-            Err(err) => self.say(&format!("Couldn't send your answer: {err}")),
+            Err(err) => self.say(&because(t("invite.respondFailed"), &err)),
         }
     }
 }

@@ -1,6 +1,7 @@
 //! A row that holds a day and a time, for what happens at a moment: a
 //! message to send later, an event.
 
+use super::i18n::{date, t};
 use super::panels::date_of;
 use super::task_editor::parse_time;
 use adw::prelude::*;
@@ -59,14 +60,14 @@ impl When {
         let day = gtk::MenuButton::builder()
             .child(&label)
             .popover(&popover)
-            .tooltip_text("Date")
+            .tooltip_text(t("scheduled.date"))
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();
         let time = gtk::Entry::builder()
             .width_chars(5)
             .max_width_chars(5)
-            .tooltip_text("Time")
+            .tooltip_text(t("scheduled.time"))
             .valign(gtk::Align::Center)
             .activates_default(true)
             .build();
@@ -155,9 +156,7 @@ impl When {
     }
 
     fn show_day(&self) {
-        self.0
-            .label
-            .set_label(&self.day().format("%a, %-d %b %Y").to_string());
+        self.0.label.set_label(&date(self.day(), "%a, %-d %b %Y"));
     }
 }
 

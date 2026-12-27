@@ -3,6 +3,7 @@
 //! server or with Google, as in Meron.
 
 use super::dav::CONTACTS;
+use super::i18n::{because, t, tf};
 use super::settings::SettingsDialog;
 use super::{Window, ask, str_of};
 use adw::prelude::*;
@@ -23,7 +24,7 @@ struct Page {
 impl Window {
     pub fn contacts_page(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Contacts")
+            .title(t("contacts.title"))
             .name("contacts")
             .icon_name("avatar-default-symbolic")
             .build();
@@ -58,7 +59,7 @@ impl Page {
             let accounts = match w.core.call("carddav.accounts", json!({})).await {
                 Ok(answer) => answer["accounts"].as_array().cloned().unwrap_or_default(),
                 Err(err) => {
-                    w.say_in_front(&format!("Couldn't read the address books: {err}"));
+                    w.say_in_front(&because(t("mobile.status.loadFailed"), &err));
                     return;
                 }
             };
@@ -103,21 +104,18 @@ impl Page {
             .and_then(|account| account["books"][0]["count"].as_u64())
             .unwrap_or(0);
         let row = adw::ActionRow::builder()
-            .title("Local Address Book")
-            .subtitle(match count {
-                1 => "1 contact, kept on this computer".to_string(),
-                many => format!("{many} contacts, kept on this computer"),
-            })
+            .title(t("contacts.localBook"))
+            .subtitle(tf("contacts.localBookCount", &[("count", &count)]))
             .build();
         for (icon, tooltip, run) in [
             (
                 "document-open-symbolic",
-                "Import Contacts…",
+                t("contacts.addressBooksImport"),
                 Window::import_contacts as fn(&Rc<Window>),
             ),
             (
                 "document-save-symbolic",
-                "Export Contacts…",
+                t("contacts.addressBooksExport"),
                 Window::export_contacts,
             ),
         ] {
@@ -141,11 +139,8 @@ impl Page {
 
     fn accounts(self: &Rc<Self>, w: &Rc<Window>, accounts: &[&Value]) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Accounts")
-            .description(
-                "Sync contacts from a CardDAV server or Google. Changes to them are saved to the \
-                 server.",
-            )
+            .title(t("settings.calendars.accounts"))
+            .description(t("contacts.addressBooksDescription"))
             .build();
         for account in accounts {
             group.add(&self.account(account));
@@ -164,12 +159,12 @@ impl Page {
             group.add(&row);
         };
         button(
-            "Add Account…",
+            t("accounts.actions.addAccount"),
             "list-add-symbolic",
             Box::new(|w, then| w.add_dav(&CONTACTS, then)),
         );
         button(
-            "Sign In with Google…",
+            &tf("accounts.oauth.signInWith", &[("provider", &"Google")]),
             "",
             Box::new(|w, then| w.add_google(&CONTACTS, None, then)),
         );
@@ -197,8 +192,9 @@ impl Page {
                 .build();
             match book["skipped"].as_i64().unwrap_or(0) {
                 0 => {}
-                1 => switch.set_subtitle("1 unreadable contact skipped"),
-                many => switch.set_subtitle(&format!("{many} unreadable contacts skipped")),
+                many => {
+                    switch.set_subtitle(&tf("contacts.addressBooksSkipped", &[("count", &many)]))
+                }
             }
             let (this, book_id, account_id) = (Rc::downgrade(self), book["id"].clone(), id.clone());
             switch.connect_active_notify(move |switch| {
@@ -220,7 +216,7 @@ impl Page {
         if books.is_empty() {
             row.add_row(
                 &adw::ActionRow::builder()
-                    .title("No address books on this account")
+                    .title(t("contacts.addressBooksNoBooks"))
                     .css_classes(["dim-label"])
                     .build(),
             );
@@ -239,12 +235,12 @@ impl Page {
         };
         let account_id = id.clone();
         row.add_row(&button(
-            "Sync Now",
+            t("settings.calendars.syncNow"),
             Box::new(move |this, w| {
                 let id = account_id.clone();
                 glib::spawn_future_local(async move {
                     if this.sync(&w, &id).await {
-                        w.say_in_front("Contacts synced");
+                        w.say_in_front(t("mail.toast.synced"));
                     }
                     this.reload()();
                 });
@@ -253,22 +249,25 @@ impl Page {
         if google {
             let known = (id.clone(), email.clone());
             row.add_row(&button(
-                "Sign In Again…",
+                t("chats.signInAgain"),
                 Box::new(move |this, w| {
                     w.add_google(&CONTACTS, Some(known.clone()), this.reload());
                 }),
             ));
         }
         let remove = button(
-            "Remove Account…",
+            t("settings.account.removeAccount"),
             Box::new(move |this, w| {
                 let (id, email) = (id.clone(), email.clone());
                 glib::spawn_future_local(async move {
                     let sure = ask::confirm(
                         &w.front(),
-                        &format!("Remove the Contacts of {email}?"),
-                        "They are removed from this computer but stay on the server.",
-                        "_Remove",
+                        t("sync.removeDevice.action"),
+                        &tf(
+                            "contacts.addressBooksDisconnectConfirm",
+                            &[("name", &email)],
+                        ),
+                        t("sync.removeDevice.action"),
                         true,
                     )
                     .await;

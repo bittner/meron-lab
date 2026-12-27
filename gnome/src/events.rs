@@ -2,6 +2,7 @@
 //! change to a repeating one is to a single date or to all, deleting with a
 //! way back, and calendar files, as in Meron.
 
+use super::i18n::{Msg, because, date, msg, t, tf};
 use super::when::{When, local_of, on_day, unix_of};
 use super::{Target, Window, ask, forms, repeat, str_of};
 use adw::prelude::*;
@@ -24,19 +25,16 @@ const SERVER_REPEAT: &str = "custom";
 
 /// How long before an event an alert comes, in words.
 pub fn alert_label(lead: i64, all_day: bool) -> String {
-    let some = |count: i64, unit: &str| {
-        let s = if count == 1 { "" } else { "s" };
-        format!("{count} {unit}{s} before")
-    };
+    let some = |count: i64, key: &str| tf(key, &[("count", &count)]);
     match (all_day, lead) {
-        (_, NO_ALERT) => "None".to_string(),
-        (true, 0) => "On the day (9 a.m.)".to_string(),
-        (true, 7) => "1 week before (9 a.m.)".to_string(),
-        (true, days) => format!("{} (9 a.m.)", some(days, "day")),
-        (false, 0) => "At time of event".to_string(),
-        (false, lead) if lead % 1440 == 0 => some(lead / 1440, "day"),
-        (false, lead) if lead % 60 == 0 => some(lead / 60, "hour"),
-        (false, lead) => some(lead, "minute"),
+        (_, NO_ALERT) => t("calendar.alert.none").to_string(),
+        (true, 0) => t("calendar.alert.allDayOnDay").to_string(),
+        (true, 7) => t("calendar.alert.allDayWeek").to_string(),
+        (true, days) => some(days, "calendar.alert.allDayDays"),
+        (false, 0) => t("calendar.alert.atStart").to_string(),
+        (false, lead) if lead % 1440 == 0 => some(lead / 1440, "calendar.alert.days"),
+        (false, lead) if lead % 60 == 0 => some(lead / 60, "calendar.alert.hours"),
+        (false, lead) => some(lead, "calendar.alert.minutes"),
     }
 }
 
@@ -233,26 +231,22 @@ fn links(text: &str) -> Vec<String> {
 pub fn span(start: i64, end: i64, all_day: bool) -> String {
     if all_day {
         let (first, last) = (utc_day(start), utc_day((end - DAY).max(start)));
-        let first_text = first.format("%a, %-d %b %Y");
+        let first_text = date(first, "%a, %-d %b %Y");
         return if last > first {
-            format!("{first_text} – {}", last.format("%a, %-d %b %Y"))
+            format!("{first_text} – {}", date(last, "%a, %-d %b %Y"))
         } else {
             first_text.to_string()
         };
     }
     let (from, to) = (local_of(start), local_of(end));
-    let from_text = from.format("%a, %-d %b %Y, %H:%M");
+    let from_text = date(from, "%a, %-d %b %Y, %H:%M");
     if to <= from {
         from_text.to_string()
     } else if to.date() == from.date() {
         format!("{from_text} – {}", to.format("%H:%M"))
     } else {
-        format!("{from_text} – {}", to.format("%a, %-d %b %Y, %H:%M"))
+        format!("{from_text} – {}", date(to, "%a, %-d %b %Y, %H:%M"))
     }
-}
-
-fn many(count: i64, one: &str, more: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { more })
 }
 
 /// The two rows choosing an event's alerts.
@@ -271,11 +265,11 @@ impl Alerts {
     fn new(defaults: (i64, i64), all_day: bool, now: &Option<Vec<i64>>) -> Rc<Alerts> {
         let this = Rc::new(Alerts {
             first: adw::ComboRow::builder()
-                .title("Alert")
+                .title(t("calendar.alert.label"))
                 .use_subtitle(true)
                 .build(),
             second: adw::ComboRow::builder()
-                .title("Second Alert")
+                .title(t("calendar.alert.second"))
                 .use_subtitle(true)
                 .build(),
             defaults,
@@ -316,7 +310,10 @@ impl Alerts {
         let names: Vec<String> = firsts
             .iter()
             .map(|lead| match lead {
-                None => format!("Default ({})", alert_label(default, all_day)),
+                None => tf(
+                    "calendar.alert.default",
+                    &[("value", &alert_label(default, all_day))],
+                ),
                 Some(lead) => alert_label(*lead, all_day),
             })
             .collect();
@@ -467,9 +464,9 @@ impl Form {
             values.push(SERVER_REPEAT.to_string());
             names.push(
                 if self.opened.calendar.is_empty() {
-                    "Custom"
+                    t("calendar.repeat.custom")
                 } else {
-                    "Set by the Calendar Server"
+                    t("calendar.repeat.serverRule")
                 }
                 .to_string(),
             );
@@ -488,7 +485,7 @@ impl Form {
                 names.push(repeat::describe(&rule));
             }
         }
-        names.push("Custom…".to_string());
+        names.push(t("calendar.repeat.custom").to_string());
         let at = values.iter().position(|value| value == picked).unwrap_or(0);
         self.quiet.set(true);
         self.repeats.replace(values);
@@ -543,7 +540,7 @@ impl Form {
     }
 
     async fn save(self: Rc<Self>) -> Result<(), String> {
-        let now = self.fields().ok_or("Enter the time as 09:00")?;
+        let now = self.fields().ok_or(t("calendar.timeFormat"))?;
         let mut params = now.input();
         if self.item.is_null() {
             self.w.core.call("calendar.create", params).await?;
@@ -556,7 +553,7 @@ impl Form {
             let Some(dialog) = self.dialog.upgrade() else {
                 return Ok(());
             };
-            match only_this_date(&dialog, &self.item, "Change").await {
+            match only_this_date(&dialog, &self.item, msg("calendar.scope.change")).await {
                 Some(one) => one,
                 // Backed out: the form stays as it is.
                 None => return Err(String::new()),
@@ -593,22 +590,17 @@ impl Form {
 pub async fn only_this_date(
     parent: &impl IsA<gtk::Widget>,
     item: &Value,
-    action: &str,
+    asked: Msg,
 ) -> Option<bool> {
     let own = item["source"] == "event" && item["recurring"] == true;
     if !own || !item["occurrence"].is_i64() {
         return Some(false);
     }
-    let ask = adw::AlertDialog::new(
-        Some("Repeating Event"),
-        Some(&format!(
-            "{action} only this event, or every event in the series?"
-        )),
-    );
+    let ask = adw::AlertDialog::new(Some(t("calendar.scope.title")), Some(asked.t()));
     ask.add_responses(&[
-        ("cancel", "_Cancel"),
-        ("all", "_All Events"),
-        ("one", "_This Event"),
+        ("cancel", t("buttons.cancel")),
+        ("all", t("calendar.scope.all")),
+        ("one", t("calendar.scope.this")),
     ]);
     ask.set_close_response("cancel");
     match ask.choose_future(Some(parent)).await.as_str() {
@@ -698,12 +690,12 @@ impl Window {
         let read_only = synced.is_some_and(|calendar| calendar["writable"] != true);
 
         let title = adw::EntryRow::builder()
-            .title("Title")
+            .title(t("calendar.fields.title"))
             .text(&opened.title)
             .activates_default(true)
             .build();
         let location = adw::EntryRow::builder()
-            .title("Location")
+            .title(t("calendar.fields.location"))
             .text(&opened.location)
             .build();
 
@@ -721,7 +713,7 @@ impl Window {
                 names.push(calendar_label(calendar));
             }
         }
-        let calendar = adw::ComboRow::builder().title("Calendar").build();
+        let calendar = adw::ComboRow::builder().title(t("calendar.title")).build();
         show_choices(&calendar, &names);
         let at = ids.iter().position(|id| *id == opened.calendar);
         calendar.set_selected(at.unwrap_or(0) as u32);
@@ -734,17 +726,17 @@ impl Window {
         );
 
         let all_day = adw::SwitchRow::builder()
-            .title("All Day")
+            .title(t("invite.allDay"))
             .active(opened.all_day)
             .build();
         let (start, end) = (
-            When::new("Starts", opened.start),
-            When::new("Ends", opened.end),
+            When::new(t("calendar.fields.starts"), opened.start),
+            When::new(t("calendar.fields.ends"), opened.end),
         );
         start.set_timed(!opened.all_day);
         end.set_timed(!opened.all_day);
         let repeat = adw::ComboRow::builder()
-            .title("Repeat")
+            .title(t("calendar.fields.repeat"))
             .use_subtitle(true)
             .build();
         let alerts_all_day = match item["alerts_all_day"].as_bool() {
@@ -763,7 +755,7 @@ impl Window {
             .build();
         notes.add_css_class("compose-body");
         notes.buffer().set_text(&opened.notes);
-        notes.update_property(&[gtk::accessible::Property::Label("Notes")]);
+        notes.update_property(&[gtk::accessible::Property::Label(t("contacts.notes"))]);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .min_content_height(90)
@@ -783,9 +775,9 @@ impl Window {
             }
             lines.extend(
                 match str_of(&item, "response").as_str() {
-                    "accepted" => Some("You accepted"),
-                    "tentative" => Some("You said maybe"),
-                    "needs-action" => Some("Not answered yet"),
+                    "accepted" => Some(t("invite.youAccepted")),
+                    "tentative" => Some(t("invite.youTentative")),
+                    "needs-action" => Some(t("invite.notAnswered")),
                     _ => None,
                 }
                 .map(String::from),
@@ -813,7 +805,7 @@ impl Window {
             .take(3)
         {
             let row = adw::ActionRow::builder()
-                .title("Open Link")
+                .title(t("chat.actions.openLink"))
                 .subtitle(&link)
                 .use_markup(false)
                 .subtitle_lines(1)
@@ -826,7 +818,9 @@ impl Window {
         }
         when.add(&alerts.first);
         when.add(&alerts.second);
-        let noted = adw::PreferencesGroup::builder().title("Notes").build();
+        let noted = adw::PreferencesGroup::builder()
+            .title(t("contacts.notes"))
+            .build();
         noted.add(&scroll);
         let more = adw::PreferencesGroup::new();
         for (row, editable) in [
@@ -842,13 +836,13 @@ impl Window {
         let saving = form.clone();
         let (dialog, done) = super::feeds::form(
             if item.is_null() {
-                "New Event"
+                t("calendar.newEvent")
             } else if invite || read_only {
-                "Event"
+                t("calendar.scope.this")
             } else {
-                "Edit Event"
+                t("calendar.editEvent")
             },
-            "Save",
+            t("buttons.save"),
             &[&what, &when, &noted, &more],
             move || {
                 let form = saving.borrow().clone();
@@ -982,7 +976,7 @@ impl Window {
         let thread = str_of(item, "thread_id");
         if !thread.is_empty() {
             let (w, title, dialog) = (self.clone(), str_of(item, "title"), dialog.downgrade());
-            row("Open Mail").connect_activated(move |_| {
+            row(t("calendar.openMail")).connect_activated(move |_| {
                 if let Some(dialog) = dialog.upgrade() {
                     dialog.close();
                 }
@@ -996,9 +990,9 @@ impl Window {
         if self.core.offers("calendar.exportIcs") {
             let (w, id, title) = (self.clone(), str_of(item, "id"), str_of(item, "title"));
             row(if item["recurring"] == true {
-                "Export Series…"
+                t("calendar.file.exportSeries")
             } else {
-                "Export Event…"
+                t("calendar.file.exportEvent")
             })
             .connect_activated(move |_| {
                 w.export_calendar(json!({ "event_id": id }), title.clone());
@@ -1008,9 +1002,9 @@ impl Window {
             return;
         }
         let delete = row(if item["source"] == "invite" {
-            "Remove from Calendar"
+            t("calendar.removeFromCalendar")
         } else {
-            "Delete Event"
+            t("buttons.delete")
         });
         delete.add_css_class("destructive-action");
         let (w, item, dialog) = (self.clone(), item.clone(), dialog.downgrade());
@@ -1020,7 +1014,8 @@ impl Window {
                 let Some(dialog) = dialog.upgrade() else {
                     return;
                 };
-                let Some(one) = only_this_date(&dialog, &item, "Delete").await else {
+                let Some(one) = only_this_date(&dialog, &item, msg("calendar.scope.delete")).await
+                else {
                     return;
                 };
                 dialog.close();
@@ -1037,22 +1032,22 @@ impl Window {
         let gone = match self.core.call("calendar.delete", params).await {
             Ok(gone) => gone,
             Err(err) => {
-                self.say(&format!("Couldn't delete the event: {err}"));
+                self.say(&because(t("notification.deleteFailed"), &err));
                 return;
             }
         };
         self.calendar_changed();
-        let toast = adw::Toast::new("Event deleted");
+        let toast = adw::Toast::new(t("calendar.eventDeleted"));
         let restore = gone["restore"].clone();
         if !restore.is_null() {
-            toast.set_button_label(Some("Undo"));
+            toast.set_button_label(Some(t("buttons.undo")));
             let w = self.clone();
             toast.connect_button_clicked(move |_| {
                 let (w, restore) = (w.clone(), restore.clone());
                 glib::spawn_future_local(async move {
                     let params = json!({ "restore": restore });
                     if let Err(err) = w.core.call("calendar.restore", params).await {
-                        w.say(&format!("Couldn't bring the event back: {err}"));
+                        w.say(&because(t("notification.undoFailed"), &err));
                     }
                     w.calendar_changed();
                 });
@@ -1068,18 +1063,19 @@ impl Window {
             let made = match w.core.call("calendar.exportIcs", params).await {
                 Ok(made) => made,
                 Err(err) => {
-                    w.say(&format!("Couldn't export the calendar: {err}"));
+                    w.say(&because(t("calendar.file.failed"), &err));
                     return;
                 }
             };
             let name = ask::file_name(&name, "ics");
-            let Some(path) = ask::save_as(&w.window, "Export Calendar", &name).await else {
+            let Some(path) = ask::save_as(&w.window, t("calendar.file.exportTitle"), &name).await
+            else {
                 return;
             };
             let data = str_of(&made, "ics").into_bytes();
             match ask::write_file(&path, data, false).await {
-                Ok(()) => w.say("Calendar file saved"),
-                Err(err) => w.say(&format!("Couldn't save the file: {err}")),
+                Ok(()) => w.say(t("calendar.file.exported")),
+                Err(err) => w.say(&because(t("calendar.file.failed"), &err)),
             }
         });
     }
@@ -1100,11 +1096,11 @@ impl Window {
             } else {
                 ask::choose(
                     &w.front(),
-                    "Export Calendar",
+                    t("calendar.file.exportTitle"),
                     "",
                     &names,
                     Some(0),
-                    "_Export…",
+                    t("common.export"),
                 )
                 .await
             };
@@ -1118,12 +1114,17 @@ impl Window {
     pub fn import_calendar(self: &Rc<Self>) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let picked =
-                ask::open_file(&w.window, "Import Calendar", "Calendars", &["ics", "ical"]).await;
+            let picked = ask::open_file(
+                &w.window,
+                t("calendar.file.importTitle"),
+                t("calendar.calendars"),
+                &["ics", "ical"],
+            )
+            .await;
             if let Some(path) = picked
                 && let Err(err) = w.import_ics(&path).await
             {
-                w.say(&format!("Couldn't import the calendar: {err}"));
+                w.say(&because(t("calendar.file.failed"), &err));
             }
         });
     }
@@ -1136,36 +1137,42 @@ impl Window {
             .call("calendar.previewImport", params.clone())
             .await?;
         let count = |answer: &Value, key: &str| answer[key].as_i64().unwrap_or(0);
-        let left_out = |answer: &Value| {
-            format!(
-                "{} and {}",
-                many(count(answer, "duplicates"), "duplicate", "duplicates"),
-                many(
-                    count(answer, "skipped"),
-                    "unsupported or invalid entry",
-                    "unsupported or invalid entries"
-                )
+        let said = |answer: &Value, key: &str| {
+            tf(
+                key,
+                &[
+                    ("imported", &count(answer, "imported")),
+                    ("calendar", &t("accounts.local.subtitle")),
+                    ("duplicates", &count(answer, "duplicates")),
+                    ("skipped", &count(answer, "skipped")),
+                ],
             )
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if count(&found, "imported") == 0 {
-            self.say(&format!("Nothing to import: {}", left_out(&found)));
+            self.say(&said(&found, "calendar.file.imported"));
             return Ok(());
         }
         let body = format!(
-            "{name}\n\n{} to import on this computer. {} will be skipped.",
-            many(count(&found, "imported"), "event", "events"),
-            left_out(&found)
+            "{name}
+
+{}",
+            said(&found, "calendar.file.preview")
         );
-        if !ask::confirm(&self.front(), "Import Calendar?", &body, "_Import", false).await {
+        if !ask::confirm(
+            &self.front(),
+            t("calendar.file.importTitle"),
+            &body,
+            t("common.import"),
+            false,
+        )
+        .await
+        {
             return Ok(());
         }
         let done = self.core.call("calendar.importIcs", params).await?;
         self.calendar_changed();
-        self.say(&format!(
-            "Imported {}",
-            many(count(&done, "imported"), "event", "events")
-        ));
+        self.say(&said(&done, "calendar.file.imported"));
         Ok(())
     }
 }

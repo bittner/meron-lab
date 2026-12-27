@@ -2,6 +2,7 @@
 //! own, a message's source, and .eml files, saved, opened and printed.
 
 use super::fold::Bodies;
+use super::i18n::{because, t, tf};
 use super::reader::{MailThread, Place, readable};
 use super::thread_search::ThreadSearch;
 use super::{APP_NAME, Window, ask, scrolled, str_of};
@@ -99,7 +100,7 @@ pub fn raw_of(message: &Value) -> Option<Value> {
 /// A subject as the title of a window.
 fn titled(subject: &str) -> &str {
     if subject.trim().is_empty() {
-        "(No Subject)"
+        t("threads.noSubject")
     } else {
         subject
     }
@@ -184,10 +185,10 @@ fn print_head(message: &Value) -> String {
         escaped(titled(&str_of(message, "subject")))
     );
     for (name, value) in [
-        ("From", from),
-        ("To", str_of(message, "to")),
-        ("Cc", str_of(message, "cc")),
-        ("Date", date),
+        (t("composer.fields.from"), from),
+        (t("composer.fields.to"), str_of(message, "to")),
+        (t("composer.fields.cc"), str_of(message, "cc")),
+        (t("scheduled.date"), date),
     ] {
         if !value.is_empty() {
             head.push_str(&format!("<div><b>{name}:</b> {}</div>", escaped(&value)));
@@ -312,7 +313,7 @@ impl Window {
 
     /// Write a message as the server has it to `path`.
     async fn write_raw(&self, message: &Value, path: &Path) -> Result<(), String> {
-        let mut params = raw_of(message).ok_or("it isn't on a server")?;
+        let mut params = raw_of(message).ok_or(t("source.failed"))?;
         params["path"] = json!(path);
         self.core.call("messages.saveRaw", params).await.map(|_| ())
     }
@@ -348,7 +349,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let raw = match w.raw_bytes(&message).await {
                 Ok(raw) => raw,
-                Err(err) => return w.say(&format!("Couldn't read the source: {err}")),
+                Err(err) => return w.say(&because(t("source.failed"), &err)),
             };
             let subject = str_of(&message, "subject");
             let (window, view) = w.beside_window(titled(&subject), (820, 720), "");
@@ -365,15 +366,15 @@ impl Window {
                 shown.set_property(margin, 12);
             }
             let banner = adw::Banner::builder()
-                .title("Only the start is shown. Save it to see the rest.")
+                .title(t("chat.truncated"))
                 .revealed(cut)
                 .build();
             let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
-            copy.set_tooltip_text(Some("Copy"));
+            copy.set_tooltip_text(Some(t("common.copy")));
             let whole = String::from_utf8_lossy(&raw).replace('\0', "\u{fffd}");
             copy.connect_clicked(move |button| button.clipboard().set_text(&whole));
             let save = gtk::Button::from_icon_name("document-save-symbolic");
-            save.set_tooltip_text(Some("Save as File…"));
+            save.set_tooltip_text(Some(t("chat.actions.saveAsEml")));
             let weak = Rc::downgrade(&w);
             save.connect_clicked(move |_| {
                 if let Some(w) = weak.upgrade() {
@@ -383,7 +384,10 @@ impl Window {
             let header = adw::HeaderBar::new();
             header.pack_start(&copy);
             header.pack_start(&save);
-            header.set_title_widget(Some(&adw::WindowTitle::new("Source", &subject)));
+            header.set_title_widget(Some(&adw::WindowTitle::new(
+                t("chat.actions.showOriginal"),
+                &subject,
+            )));
             view.add_top_bar(&header);
             view.add_top_bar(&banner);
             view.set_content(Some(&scrolled(&shown)));
@@ -397,7 +401,9 @@ impl Window {
         let (w, message) = (self.clone(), message.clone());
         glib::spawn_future_local(async move {
             let name = ask::file_name(titled(&str_of(&message, "subject")), "eml");
-            let Some(path) = ask::save_as(&w.front_window(), "Save Message", &name).await else {
+            let Some(path) =
+                ask::save_as(&w.front_window(), t("chat.actions.saveAsEml"), &name).await
+            else {
                 return;
             };
             let saved = match w.raw_bytes(&message).await {
@@ -405,8 +411,8 @@ impl Window {
                 Err(err) => Err(err),
             };
             w.say(&match saved {
-                Ok(()) => "Message saved".to_string(),
-                Err(err) => format!("Couldn't save the message: {err}"),
+                Ok(()) => t("chat.messageSaved").to_string(),
+                Err(err) => because(t("chat.couldNotSaveMessage"), &err),
             });
         });
     }
@@ -425,7 +431,7 @@ impl Window {
         let w = self.clone();
         glib::spawn_future_local(async move {
             let dialog = gtk::FileDialog::builder()
-                .title("Save Messages to a Folder")
+                .title(t("rules.chooseFolder"))
                 .modal(true)
                 .build();
             let picked = dialog
@@ -444,7 +450,7 @@ impl Window {
                         Ok(raw) => ask::write_file(&path, raw, true).await,
                         Err(err) => Err(err),
                     },
-                    None => Err("too many files there have this name".to_string()),
+                    None => Err(t("errors.fileNameTaken").to_string()),
                 };
                 match result {
                     Ok(()) => saved += 1,
@@ -452,8 +458,14 @@ impl Window {
                 }
             }
             w.say(&match failed {
-                None => format!("{saved} messages saved"),
-                Some(err) => format!("{saved} of {} messages saved: {err}", messages.len()),
+                None => tf("mail.toast.exportedCount", &[("count", &saved)]),
+                Some(err) => because(
+                    &tf(
+                        "mail.toast.exportedWithSkipped",
+                        &[("count", &saved), ("failed", &(messages.len() - saved))],
+                    ),
+                    &err,
+                ),
             });
         });
     }
@@ -491,7 +503,7 @@ impl Window {
             let weak = weak.clone();
             printing.connect_failed(move |_, err| {
                 if let Some(w) = weak.upgrade() {
-                    w.say(&format!("Couldn't print: {}", err.message()));
+                    w.say(&because(t("chat.couldNotPrintMessage"), &err.message()));
                 }
             });
             let held = RefCell::new(Some((kept, printing.clone())));
@@ -517,8 +529,10 @@ impl Window {
         let w = self.clone();
         glib::spawn_future_local(async move {
             let kinds = ["eml"];
-            let title = "Open EML File";
-            if let Some(path) = ask::open_file(&w.window, title, "Messages", &kinds).await {
+            let title = t("eml.open");
+            if let Some(path) =
+                ask::open_file(&w.window, title, t("settings.sections.messages"), &kinds).await
+            {
                 w.open_eml(path);
             }
         });
@@ -543,13 +557,13 @@ impl Window {
                     w.core.call("eml.read", params).await
                 }
                 Ok(Err(err)) => Err(err.to_string()),
-                Err(_) => Err("something went wrong".to_string()),
+                Err(_) => Err(t("mcp.failed").to_string()),
             };
             let message = match read {
                 Ok(message) => message,
                 Err(err) => {
                     let _ = std::fs::remove_dir_all(&dir);
-                    return w.say(&format!("Couldn't open the file: {err}"));
+                    return w.say(&because(t("mobile.status.openMessageFailed"), &err));
                 }
             };
             let subject = str_of(&message, "subject");

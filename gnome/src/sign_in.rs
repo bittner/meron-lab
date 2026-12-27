@@ -4,6 +4,7 @@
 //! check that the answer belongs to it (`state`) are made here; the core
 //! builds the sign-in address and swaps the answer for tokens.
 
+use super::i18n::t;
 use base64::Engine as _;
 use gtk::glib;
 use std::collections::HashMap;
@@ -127,26 +128,14 @@ fn serve(
             .map(String::as_str)
             != Some(state)
     {
-        reply(
-            stream,
-            "400 Bad Request",
-            "This sign-in isn't the one Meron is waiting for.",
-        );
+        reply(stream, "400 Bad Request", t("gnome.signIn.notExpected"));
         return;
     }
     let answer = answer.unwrap_or_default();
     if answer.contains_key("code") && !answer.contains_key("error") {
-        reply(
-            stream,
-            "200 OK",
-            "Signed in. You can close this tab and return to Meron.",
-        );
+        reply(stream, "200 OK", t("gnome.signIn.done"));
     } else {
-        reply(
-            stream,
-            "200 OK",
-            "Sign-in didn't finish. Return to Meron to try again.",
-        );
+        reply(stream, "200 OK", t("gnome.signIn.unfinished"));
     }
     if !done.swap(true, Ordering::SeqCst) {
         let _ = answered.send_blocking(answer);

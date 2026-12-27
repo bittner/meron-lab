@@ -2,23 +2,27 @@
 
 use super::Window;
 use super::hotkeys::{GROUPS, OVERRIDES, SHORTCUTS};
+use super::i18n::{Msg, msg};
 use gtk::glib;
 use gtk::prelude::*;
 use serde_json::Value;
 
 /// The keys that can't be changed, by what they are for; the others are in
 /// `hotkeys`.
-const FIXED: [(&str, &[(&str, &str)]); 3] = [
-    ("General", &[("Main Menu", "F10")]),
+const FIXED: [(Msg, &[(Msg, &str)]); 2] = [
     (
-        "Conversations",
+        msg("settings.sections.general"),
+        &[(msg("common.more"), "F10")],
+    ),
+    (
+        msg("shortcuts.threads"),
         &[
-            ("Next Tab", "<Control>Tab"),
-            ("Previous Tab", "<Control><Shift>Tab"),
-            ("Close the Conversation Beside the Board", "Escape"),
+            (msg("shortcuts.nextTab"), "<Control>Tab"),
+            (msg("shortcuts.previousTab"), "<Control><Shift>Tab"),
+            (msg("chat.closeConversation"), "Escape"),
+            (msg("shortcuts.finishForm"), "<Control>Return"),
         ],
     ),
-    ("Reading", &[("Send, or Finish a Form", "<Control>Return")]),
 ];
 
 fn xml(overrides: &Value) -> String {
@@ -30,21 +34,23 @@ fn xml(overrides: &Value) -> String {
     );
     for group in GROUPS {
         xml.push_str(&format!(
-            "<child><object class='GtkShortcutsGroup'><property name='title'>{group}</property>"
+            "<child><object class='GtkShortcutsGroup'><property name='title'>{}</property>",
+            glib::markup_escape_text(group.t())
         ));
         let set = SHORTCUTS
             .iter()
             .filter(|known| known.group == group)
-            .map(|known| (known.title, known.chord(overrides).accelerator()));
+            .map(|known| (known.title(), known.chord(overrides).accelerator()));
         let fixed = FIXED
             .iter()
             .filter(|(title, _)| *title == group)
             .flat_map(|(_, keys)| keys.iter())
-            .map(|(title, key)| (*title, key.to_string()));
+            .map(|(title, key)| (title.to_string(), key.to_string()));
         for (title, key) in set.chain(fixed) {
             xml.push_str(&format!(
-                "<child><object class='GtkShortcutsShortcut'><property name='title'>{title}\
+                "<child><object class='GtkShortcutsShortcut'><property name='title'>{}\
                  </property><property name='accelerator'>{}</property></object></child>",
+                glib::markup_escape_text(&title),
                 glib::markup_escape_text(&key)
             ));
         }

@@ -51,6 +51,7 @@ mod forms;
 mod frame;
 mod here;
 mod hotkeys;
+mod i18n;
 mod invites;
 mod keyring;
 mod keys;
@@ -122,6 +123,7 @@ use adw::prelude::*;
 use arrival::Alert;
 use core::{Core, Profile};
 use gtk::{gio, glib};
+use i18n::{Msg, because, date, msg, t, tf, with_keys};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -164,11 +166,16 @@ fn main() -> glib::ExitCode {
         unsafe { std::env::set_var("GNOTIFICATION_BACKEND", "freedesktop") };
     }
     glib::set_application_name(APP_NAME);
+    let profile = || Profile::named(&std::env::var("MERON_PROFILE").unwrap_or(PROFILE.into()));
+    i18n::start(&profile().language);
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_startup(|_| style::load());
+    app.connect_startup(|_| {
+        i18n::lay_out();
+        style::load();
+    });
     // The app's one window, and what it was asked to open before it could.
     let main: Rc<RefCell<std::rc::Weak<Window>>> = Rc::default();
     let start = {
@@ -180,11 +187,10 @@ fn main() -> glib::ExitCode {
                 w.window.present();
                 return Some(w);
             }
-            let profile = Profile::named(&std::env::var("MERON_PROFILE").unwrap_or(PROFILE.into()));
             // What a start that failed left.
             app.windows().iter().for_each(|window| window.close());
             let bin = core::binary();
-            match Core::start(&bin, profile) {
+            match Core::start(&bin, profile()) {
                 Ok(core) => {
                     let w = Window::build(app, core);
                     main.replace(Rc::downgrade(&w));
@@ -404,42 +410,54 @@ const FOLDER_FILTER_FROM: usize = 8;
 #[derive(PartialEq)]
 struct Folder {
     role: &'static str,
-    label: &'static str,
+    label: Msg,
     icon: &'static str,
 }
 
 const FOLDERS: [Folder; 6] = [
     Folder {
         role: "inbox",
-        label: "Inbox",
+        label: msg("folders.roles.inbox"),
         icon: "mail-unread-symbolic",
     },
     Folder {
         role: "sent",
-        label: "Sent",
+        label: msg("folders.roles.sent"),
         icon: "mail-send-symbolic",
     },
     Folder {
         role: "drafts",
-        label: "Drafts",
+        label: msg("folders.roles.drafts"),
         icon: "document-edit-symbolic",
     },
     Folder {
         role: "archive",
-        label: "Archive",
+        label: msg("folders.roles.archive"),
         icon: "folder-symbolic",
     },
     Folder {
         role: "junk",
-        label: "Junk",
+        label: msg("folders.roles.junk"),
         icon: "mail-mark-junk-symbolic",
     },
     Folder {
         role: "trash",
-        label: "Trash",
+        label: msg("folders.roles.trash"),
         icon: "user-trash-symbolic",
     },
 ];
+
+/// What the folder is called for every account at once.
+fn unified_title(folder: &Folder) -> &'static str {
+    t(match folder.role {
+        "sent" => "kanban.columns.unifiedSent",
+        "drafts" => "kanban.columns.unifiedDrafts",
+        "archive" => "kanban.columns.unifiedArchive",
+        "junk" => "kanban.columns.unifiedJunk",
+        "trash" => "kanban.columns.unifiedTrash",
+        _ => "kanban.columns.unifiedInbox",
+    })
+}
 
 /// What the middle pane shows of the mailbox: a folder every account has,
 /// by role, or one of the selected account's own.
@@ -457,8 +475,8 @@ enum Shown {
 impl Shown {
     fn label(&self) -> &str {
         match self {
-            Shown::Role(folder) => folder.label,
-            Shown::Starred => "Starred",
+            Shown::Role(folder) => folder.label.t(),
+            Shown::Starred => t("filters.starred"),
             Shown::Own { leaf, .. } => leaf,
         }
     }
@@ -511,7 +529,7 @@ impl Window {
         // Left: a slim strip of icons, as in Meron. Compose on top, then one
         // icon per mailbox (names in tooltips), the calendar at the bottom.
         let compose = gtk::Button::from_icon_name("document-edit-symbolic");
-        compose.set_tooltip_text(Some("New Message (Ctrl+N)"));
+        compose.set_tooltip_text(Some(&with_keys("notify.newMessage", "Ctrl+N")));
         compose.set_action_name(Some("win.compose"));
         compose.set_halign(gtk::Align::Center);
         compose.set_css_classes(&["circular", "suggested-action", "compose"]);
@@ -531,7 +549,7 @@ impl Window {
         calendar_icon.set_pixel_size(20);
         let calendar = gtk::ToggleButton::builder()
             .child(&frame::rail_item(&frame::tile(&calendar_icon)))
-            .tooltip_text("Calendar")
+            .tooltip_text(t("calendar.title"))
             .css_classes(["rail-button"])
             .build();
         let outbox = outbox::Outbox::default();
@@ -558,13 +576,13 @@ impl Window {
         rail.append(&pinned);
 
         // Middle: the mailbox name on top of its threads.
-        let mail_search = search::search_field("Search messages");
+        let mail_search = search::search_field(t("threads.searchMessages"));
         let search = mail_search.entry.clone();
         let thread_list = gtk::ListBox::new();
         thread_list.add_css_class("thread-list");
         let thread_empty = adw::StatusPage::builder()
             .icon_name("meron-inbox-symbolic")
-            .title("No Messages")
+            .title(t("empty.nothingHereYet"))
             .build();
         thread_empty.add_css_class("compact");
         let loading = adw::Spinner::new();
@@ -579,13 +597,13 @@ impl Window {
         thread_stack.add_named(&thread_empty, Some("empty"));
         // The heading doubles as the folder switcher, as in Meron: "Unified
         // inbox ▾" opens the folders, unified or of the selected account.
-        let mailbox_title = label("Unified inbox", &["heading"]);
+        let mailbox_title = label(t("kanban.columns.unifiedInbox"), &["heading"]);
         let folder_list = gtk::ListBox::new();
         folder_list.add_css_class("navigation-sidebar");
         folder_list.add_css_class("folder-list");
         // A long list of folders gets a filter, as in Meron.
         let folder_filter = gtk::SearchEntry::builder()
-            .placeholder_text("Filter Folders")
+            .placeholder_text(t("folders.searchPlaceholder"))
             .visible(false)
             .build();
         folder_filter.add_css_class("folder-filter");
@@ -604,7 +622,7 @@ impl Window {
             .child(
                 &adw::ButtonContent::builder()
                     .icon_name("folder-new-symbolic")
-                    .label("New Folder…")
+                    .label(t("folders.newFolderOrLabel"))
                     .halign(gtk::Align::Start)
                     .build(),
             )
@@ -643,14 +661,14 @@ impl Window {
             .child(&title_content)
             .popover(&folder_popover)
             .halign(gtk::Align::Start)
-            .tooltip_text("Switch Folder")
+            .tooltip_text(t("kanban.actions.switchFolder"))
             .build();
         folder_button.add_css_class("flat");
         folder_button.add_css_class("mailbox-title");
         folder_button.set_hexpand(true);
         let add_feed = gtk::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("Add Feed")
+            .tooltip_text(t("feeds.actions.addFeed"))
             .action_name("win.add-feed")
             .css_classes(["flat"])
             .valign(gtk::Align::Center)
@@ -668,7 +686,7 @@ impl Window {
         thread_column.append(&heading);
         thread_column.append(&thread_stack);
         let thread_page = adw::NavigationPage::builder()
-            .title("Inbox")
+            .title(t("folders.roles.inbox"))
             .child(&thread_column)
             .build();
 
@@ -690,12 +708,12 @@ impl Window {
             .visible(false)
             .build();
         let back = gtk::Button::from_icon_name("go-previous-symbolic");
-        back.set_tooltip_text(Some("Back"));
+        back.set_tooltip_text(Some(t("buttons.back")));
         let reader_view = adw::ToolbarView::new();
         reader_view.add_top_bar(&tab_bar);
         reader_view.set_content(Some(&reader_stack));
         let reader_page = adw::NavigationPage::builder()
-            .title("Message")
+            .title(t("chats.placeholder"))
             .child(&reader_view)
             .build();
 
@@ -862,7 +880,7 @@ impl Window {
             picks,
             reactions: reactions::Reactions::default(),
             under_views,
-            search_everywhere: gtk::ToggleButton::with_label("All Folders"),
+            search_everywhere: gtk::ToggleButton::with_label(t("search.scope.all")),
             accounts: RefCell::default(),
             threads: RefCell::default(),
             app_signature: RefCell::default(),
@@ -1400,7 +1418,7 @@ impl Window {
         let params = json!({ "key": key, "value": value, "seq": seq });
         let result = self.core.call("app.prefsSet", params).await;
         if let Err(err) = &result {
-            self.say_in_front(&format!("Couldn't change the setting: {err}"));
+            self.say_in_front(&because(t("accounts.toast.failedToUpdateSetting"), &err));
         }
         result.is_ok()
     }
@@ -1526,14 +1544,24 @@ impl Window {
         inbox_icon.set_pixel_size(20);
         // What Preferences leaves out of the strip keeps its place, unseen, so
         // a row's index says what it opens either way.
-        let unified = mailbox_row(&inbox_icon, "Unified inbox", unread_in(None), "mail");
+        let unified = mailbox_row(
+            &inbox_icon,
+            t("kanban.columns.unifiedInbox"),
+            unread_in(None),
+            "mail",
+        );
         unified.set_visible(self.prefs.unified());
         self.mailboxes.append(&unified);
         let chat_accounts = self.chats.accounts.borrow();
         let badge = |unread: u64| if self.prefs.badges() { unread } else { 0 };
         let chats_icon = gtk::Image::from_icon_name("chat-message-new-symbolic");
         chats_icon.set_pixel_size(20);
-        let chats = mailbox_row(&chats_icon, "Chats", badge(self.chats.unread()), "mail");
+        let chats = mailbox_row(
+            &chats_icon,
+            t("chats.title"),
+            badge(self.chats.unread()),
+            "mail",
+        );
         // With several accounts, or where one has no icon of its own.
         chats.set_visible(
             chat_accounts.len() > 1
@@ -1622,11 +1650,11 @@ impl Window {
         self.wire_search_options(&self.mail_search);
         self.wire_saving_searches();
         let label = gtk::Label::builder()
-            .label("Search In")
+            .label(t("search.searchIn"))
             .hexpand(true)
             .xalign(0.0)
             .build();
-        let folder = gtk::ToggleButton::with_label("Current Folder");
+        let folder = gtk::ToggleButton::with_label(t("search.scope.folder"));
         let all = self.search_everywhere.clone();
         all.set_group(Some(&folder));
         folder.set_active(true);
@@ -1666,7 +1694,13 @@ impl Window {
         let (title, account) = match &mailbox {
             Mailbox::View { name, .. } => (name.clone(), None),
             Mailbox::Unified if shown == Shown::Starred => (shown.label().to_string(), None),
-            Mailbox::Unified => (format!("Unified {}", shown.label().to_lowercase()), None),
+            Mailbox::Unified => (
+                match &shown {
+                    Shown::Role(role) => unified_title(role).to_string(),
+                    shown => shown.label().to_string(),
+                },
+                None,
+            ),
             Mailbox::Account {
                 id,
                 name,
@@ -1890,14 +1924,14 @@ impl Window {
                 Err(err) if more.is_some() => {
                     // What was read stays.
                     self.stop_looking_further();
-                    self.say(&format!("Couldn't load older messages: {err}"));
+                    self.say(&because(t("mobile.status.loadOlderMessagesFailed"), &err));
                     if let Some(more) = &more {
                         self.pager.failed(more);
                     }
                     return;
                 }
                 Err(err) => {
-                    self.thread_empty.set_title("Could Not Load Messages");
+                    self.thread_empty.set_title(t("mobile.status.loadFailed"));
                     self.thread_empty.set_description(Some(&err));
                     self.thread_empty.set_child(None::<&gtk::Widget>);
                     self.thread_stack.set_visible_child_name("empty");
@@ -1978,52 +2012,55 @@ impl Window {
                 _ => String::new(),
             };
             let is_view = matches!(&mailbox, Mailbox::View { .. });
-            let description = format!(
-                "{account_name} has no {} folder",
-                shown.label().to_lowercase()
+            let description = tf(
+                "folders.missingRole",
+                &[("accountName", &account_name), ("label", &shown.label())],
             );
             let feeds = matches!(&mailbox, Mailbox::Account { feeds: true, .. });
             let (title, description) = if missing {
                 (
-                    format!("No {} Folder", shown.label()),
+                    t("sync.status.folderNotFound").to_string(),
                     Some(description.as_str()),
                 )
             } else if unsynced && paused {
                 (
-                    "No Messages".to_string(),
-                    Some("Syncing is paused for this account"),
+                    t("empty.nothingHereYet").to_string(),
+                    Some(t("chats.paused")),
                 )
             } else if !query.is_empty() {
-                ("No Results".to_string(), Some("Try different words"))
+                (
+                    t("empty.noMatchingMail").to_string(),
+                    Some(t("empty.adjustSearchFilter")),
+                )
             } else if filtered {
                 (
                     match (filter, with_files) {
-                        (board::Filter::Unread, false) => "No Unread Messages",
-                        (board::Filter::Starred, false) => "Nothing Starred",
-                        (board::Filter::All, _) => "No Attachments",
-                        _ => "No Messages",
+                        (board::Filter::Unread, false) => t("mobile.status.noUnreadMessages"),
+                        (board::Filter::Starred, false) => t("empty.noStarredItems"),
+                        (board::Filter::All, _) => t("empty.noMatchingMail"),
+                        _ => t("empty.nothingHereYet"),
                     }
                     .to_string(),
-                    Some("The rest is hidden by the filter"),
+                    Some(t("empty.adjustSearchFilter")),
                 )
             } else if shown == Shown::Starred {
                 (
-                    "Nothing Starred".to_string(),
-                    Some("Star what you want to find again"),
+                    t("empty.noStarredItems").to_string(),
+                    Some(t("empty.noStarredItemsText")),
                 )
             } else if feeds && shown.is_inbox() {
-                ("No Feeds".to_string(), Some("Add a feed to start reading"))
-            } else if is_view {
-                ("No Messages".to_string(), None)
-            } else if shown.is_inbox() {
-                ("Inbox Zero".to_string(), None)
-            } else if feeds {
                 (
-                    "No Feeds".to_string(),
-                    Some("File feeds here from their menu"),
+                    t("empty.noFeeds").to_string(),
+                    Some(t("empty.addFeedToStart")),
                 )
+            } else if is_view {
+                (t("empty.nothingHereYet").to_string(), None)
+            } else if shown.is_inbox() {
+                (t("empty.inboxEmpty").to_string(), None)
+            } else if feeds {
+                (t("empty.noFeeds").to_string(), Some(t("feeds.folderHint")))
             } else {
-                ("No Messages".to_string(), None)
+                (t("empty.nothingHereYet").to_string(), None)
             };
             self.thread_empty.set_icon_name(Some(if query.is_empty() {
                 shown.icon()
@@ -2036,7 +2073,7 @@ impl Window {
             // What the filter lets through may be further down.
             if self.pager.has_more() {
                 let further = gtk::Button::builder()
-                    .label("Look Further Back")
+                    .label(t("threads.actions.loadMore"))
                     .halign(gtk::Align::Center)
                     .css_classes(["pill"])
                     .build();
@@ -2052,11 +2089,11 @@ impl Window {
             if self.accounts.borrow().is_empty() && query.is_empty() {
                 self.thread_empty
                     .set_icon_name(Some("mail-unread-symbolic"));
-                self.thread_empty.set_title("Welcome to Meron");
+                self.thread_empty.set_title(t("empty.welcomeTitle"));
                 self.thread_empty
-                    .set_description(Some("Add a mail account to get started"));
+                    .set_description(Some(t("empty.mailSetupText")));
                 let add = gtk::Button::builder()
-                    .label("Add Account")
+                    .label(t("accounts.actions.addAccount"))
                     .action_name("win.add-account")
                     .halign(gtk::Align::Center)
                     .css_classes(["pill", "suggested-action"])
@@ -2065,7 +2102,7 @@ impl Window {
                 choices.append(&add);
                 if self.server().is_none() {
                     let server = gtk::Button::builder()
-                        .label("Sign In to a Meron Server…")
+                        .label(t("profiles.addServer"))
                         .action_name("win.servers")
                         .halign(gtk::Align::Center)
                         .css_classes(["pill"])
@@ -2135,11 +2172,11 @@ impl Window {
             for id in ids {
                 let params = json!({ "account_id": id });
                 if let Err(err) = w.core.call("mail.sync", params).await {
-                    w.say(&format!("Couldn't check for messages: {err}"));
+                    w.say(&because(t("mail.toast.syncFailed"), &err));
                     return;
                 }
             }
-            w.say("Checking for new messages…");
+            w.say(t("threads.actions.syncing"));
         });
         // The folder on screen may not be an inbox.
         if self.on_board() {
@@ -2347,7 +2384,7 @@ impl Window {
             self.awaiting_sync.replace(None);
             self.thread_empty
                 .set_icon_name(Some("network-error-symbolic"));
-            self.thread_empty.set_title("Could Not Load Messages");
+            self.thread_empty.set_title(t("mobile.status.loadFailed"));
             self.thread_empty
                 .set_description(Some(&str_of(detail, "message")));
             self.thread_empty.set_child(None::<&gtk::Widget>);
@@ -2420,7 +2457,7 @@ impl Window {
         if thread["muted"] == true {
             subject_line.append(&chat_list::small_icon(
                 "notifications-disabled-symbolic",
-                "Muted",
+                t("settings.account.muted"),
             ));
         }
         // The second line is the subject, as in Meron. A feed thread's subject
@@ -2466,9 +2503,9 @@ impl Window {
                     "mail-unread-symbolic"
                 },
                 if unread > 0 {
-                    "Mark as Read"
+                    t("notification.actionMarkRead")
                 } else {
-                    "Mark as Unread"
+                    t("threads.actions.markAsUnread")
                 },
                 "rss.markRead",
                 json!({ "thread_id": thread_id, "seen": unread > 0 }),
@@ -2479,7 +2516,11 @@ impl Window {
                 } else {
                     "non-starred-symbolic"
                 },
-                if starred { "Unstar" } else { "Star" },
+                if starred {
+                    t("chat.unstar")
+                } else {
+                    t("chat.star")
+                },
                 "rss.markStarred",
                 json!({ "thread_id": thread_id, "starred": !starred }),
             ));
@@ -2632,10 +2673,7 @@ impl Window {
             // The conversation's own header, then its messages as cards.
             let avatar = adw::Avatar::new(40, Some(&title), true);
             let heading = label(&title, &["title-3"]);
-            let count = match posts.len() {
-                1 => "1 post".to_string(),
-                n => format!("{n} posts"),
-            };
+            let count = tf("chat.messagesCount", &[("count", &posts.len())]);
             let count = label(&count, &["caption", "dim-label"]);
             let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
             names.set_valign(gtk::Align::Center);
@@ -2895,7 +2933,7 @@ impl Window {
         about.connect_activate(move |_, _| {
             let about = about_dialog();
             if w.updates.shown() {
-                about.add_link("_Updates", updates::UPDATES_LINK);
+                about.add_link(t("updates.checkForUpdates"), updates::UPDATES_LINK);
             }
             let there = w.clone();
             about.connect_activate_link(move |about, uri| {
@@ -3195,7 +3233,7 @@ impl Window {
                 if widget.css_name() == "tab" {
                     let preview = widget
                         .tooltip_markup()
-                        .is_some_and(|tip| tip.ends_with(PREVIEW_HINT));
+                        .is_some_and(|tip| tip.ends_with(PREVIEW_HINT.t()));
                     if preview {
                         widget.add_css_class("preview");
                     } else {
@@ -3281,7 +3319,7 @@ impl Window {
         head.append(&date);
 
         let read = gtk::Button::from_icon_name("tab-new-symbolic");
-        read.set_tooltip_text(Some("Open in New Tab"));
+        read.set_tooltip_text(Some(t("threads.actions.openInNewTab")));
         read.add_css_class("flat");
         read.add_css_class("circular");
         read.set_valign(gtk::Align::Center);
@@ -3295,7 +3333,7 @@ impl Window {
         let link = str_of(post, "link");
         if !link.is_empty() {
             let browser = gtk::Button::from_icon_name("web-browser-symbolic");
-            browser.set_tooltip_text(Some("Open in Browser"));
+            browser.set_tooltip_text(Some(t("chats.openBrowser")));
             browser.add_css_class("flat");
             browser.add_css_class("circular");
             browser.set_valign(gtk::Align::Center);
@@ -3340,7 +3378,7 @@ enum Load {
 fn placeholder() -> adw::StatusPage {
     adw::StatusPage::builder()
         .icon_name("mail-read-symbolic")
-        .title("No Conversation Selected")
+        .title(t("empty.noConversationSelected"))
         .build()
 }
 
@@ -3410,9 +3448,13 @@ fn tools(menu: &gio::Menu) -> gtk::Box {
     let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     tools.set_valign(gtk::Align::Center);
     for (icon, tooltip, panel) in [
-        ("system-users-symbolic", "Contacts", "contacts"),
-        ("x-office-calendar-symbolic", "Calendar", "calendar"),
-        ("checkbox-checked-symbolic", "Tasks", "tasks"),
+        ("system-users-symbolic", t("contacts.title"), "contacts"),
+        (
+            "x-office-calendar-symbolic",
+            t("calendar.title"),
+            "calendar",
+        ),
+        ("checkbox-checked-symbolic", t("tasks.title"), "tasks"),
     ] {
         let button = gtk::ToggleButton::builder()
             .icon_name(icon)
@@ -3426,7 +3468,7 @@ fn tools(menu: &gio::Menu) -> gtk::Box {
     }
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .tooltip_text("Main Menu")
+        .tooltip_text(t("common.more"))
         .menu_model(menu)
         .primary(true)
         .build();
@@ -3454,9 +3496,14 @@ fn resizable(split: &adw::NavigationSplitView, list: &adw::NavigationPage) -> gt
         .build();
     let overlay = gtk::Overlay::builder().child(split).build();
     overlay.add_overlay(&handle);
+    // The list is on the right where the language runs that way.
+    let edge_at = |over: &gtk::Overlay, list: &adw::NavigationPage| match over.direction() {
+        gtk::TextDirection::Rtl => over.width() - list.width(),
+        _ => list.width(),
+    };
     let edge = list.clone();
     overlay.connect_get_child_position(move |overlay, _| {
-        let x = edge.width() - GRIP / 2;
+        let x = edge_at(overlay, &edge) - GRIP / 2;
         Some(gtk::gdk::Rectangle::new(x, 0, GRIP, overlay.height()))
     });
 
@@ -3465,18 +3512,24 @@ fn resizable(split: &adw::NavigationSplitView, list: &adw::NavigationPage) -> gt
     drag.set_propagation_phase(gtk::PropagationPhase::Capture);
     let start = std::rc::Rc::new(std::cell::Cell::new(0.0));
     let (from, grip, list) = (start.clone(), handle.clone(), list.clone());
+    let over = overlay.downgrade();
     drag.connect_drag_begin(move |gesture, x, _| {
-        let edge = list.width() as f64;
+        let Some(over) = over.upgrade() else { return };
+        let edge = edge_at(&over, &list) as f64;
         if !grip.is_visible() || (x - edge).abs() > GRIP as f64 {
             gesture.set_state(gtk::EventSequenceState::Denied);
             return;
         }
         gesture.set_state(gtk::EventSequenceState::Claimed);
-        from.set(edge);
+        from.set(list.width() as f64);
     });
     let split = split.clone();
     drag.connect_drag_update(move |_, dx, _| {
         let room = split.width() as f64 - READER_MIN;
+        let dx = match split.direction() {
+            gtk::TextDirection::Rtl => -dx,
+            _ => dx,
+        };
         let width =
             (start.get() + dx).clamp(LIST_RANGE.0, LIST_RANGE.1.min(room).max(LIST_RANGE.0));
         split.set_min_sidebar_width(width);
@@ -3487,7 +3540,7 @@ fn resizable(split: &adw::NavigationSplitView, list: &adw::NavigationPage) -> gt
 }
 
 /// The last line of the following tab's tooltip.
-const PREVIEW_HINT: &str = "Follows the selection in the list";
+const PREVIEW_HINT: Msg = msg("chat.previewTabHint");
 
 /// Call `then` with the index of a row double-clicked in `list`.
 pub fn on_double_click(list: &gtk::ListBox, then: impl Fn(usize) + 'static) {
@@ -3538,29 +3591,24 @@ fn about_dialog() -> adw::AboutDialog {
         env!("CARGO_PKG_VERSION"),
         app_version()
     ));
-    if let Some(comments) = info["comments"].as_str() {
-        about.set_comments(comments);
-    }
+    about.set_comments("Messages that spark joy");
     let constants: Value = serde_json::from_str(include_str!(concat!(
         env!("MERON_DIR"),
         "/meron-core/src/app/constants.json"
     )))
     .expect("constants.json is valid JSON");
-    let labels: Value =
-        serde_json::from_str(include_str!(concat!(env!("MERON_DIR"), "/locales/en.json")))
-            .expect("en.json is valid JSON");
-    about.add_link("_Source Code", &str_of(&constants, "source_url"));
+    about.add_link(t("about.sourceCode"), &str_of(&constants, "source_url"));
     for link in constants["donate"].as_array().into_iter().flatten() {
         let id = str_of(link, "id");
-        let label = labels[format!("about.{id}")]
-            .as_str()
-            .unwrap_or(&id)
-            .to_string();
+        let label = match id.as_str() {
+            "githubSponsors" => t("about.githubSponsors"),
+            "liberapay" => t("about.liberapay"),
+            "paypal" => t("about.paypal"),
+            "stripe" => t("about.stripe"),
+            other => other,
+        };
         about.add_link(
-            &format!(
-                "{} ({label})",
-                labels["about.donate"].as_str().unwrap_or("Donate")
-            ),
+            &format!("{} ({label})", t("about.donate")),
             &str_of(link, "url"),
         );
     }
@@ -3570,22 +3618,25 @@ fn about_dialog() -> adw::AboutDialog {
 /// The app's own menu, named and ordered as Meron's.
 fn main_menu() -> gio::Menu {
     let main = gio::Menu::new();
-    main.append(Some("Command Palette"), Some("win.palette"));
-    main.append(Some("Open EML File…"), Some("win.open-eml"));
-    main.append(Some("Add Account"), Some("win.add-account"));
-    main.append(Some("Add Smart Folder"), Some("win.new-view"));
-    main.append(Some("Add Kanban Board"), Some("win.new-board"));
-    main.append(Some("Sync Mailbox"), Some("win.sync"));
-    main.append(Some("Settings"), Some("win.preferences"));
-    main.append(Some("About Meron"), Some("win.about"));
+    main.append(Some(t("palette.label")), Some("win.palette"));
+    main.append(Some(t("eml.open")), Some("win.open-eml"));
+    main.append(
+        Some(t("accounts.actions.addAccount")),
+        Some("win.add-account"),
+    );
+    main.append(Some(t("views.add")), Some("win.new-view"));
+    main.append(Some(t("kanban.actions.addBoard")), Some("win.new-board"));
+    main.append(Some(t("threads.actions.syncMailbox")), Some("win.sync"));
+    main.append(Some(t("settings.label")), Some("win.preferences"));
+    main.append(Some(t("about.title")), Some("win.about"));
     // Not in Meron's menu.
     let app = gio::Menu::new();
-    app.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+    app.append(Some(t("shortcuts.title")), Some("win.shortcuts"));
     // Left out where the app has no say in its updates (see wire_updates).
-    let updates = gio::MenuItem::new(Some("Check for Updates"), Some("win.updates"));
+    let updates = gio::MenuItem::new(Some(t("updates.checkForUpdates")), Some("win.updates"));
     updates.set_attribute_value("hidden-when", Some(&"action-missing".to_variant()));
     app.append_item(&updates);
-    app.append(Some("Quit"), Some("win.quit"));
+    app.append(Some(t("store.newer.quit")), Some("win.quit"));
     let menu = gio::Menu::new();
     menu.append_section(None, &main);
     menu.append_section(None, &app);
@@ -3612,7 +3663,7 @@ fn mailbox_row(
         tile.add_overlay(&badge);
     }
     let tooltip = if unread > 0 {
-        format!("{title} ({unread} unread)")
+        format!("{title} ({unread})")
     } else {
         title.to_string()
     };
@@ -3671,19 +3722,26 @@ fn keeping(before: &[Value], mut now: Vec<Value>, open: &str, filter: board::Fil
 /// The menu beside the list's title: which conversations it shows.
 fn list_filter_button() -> gtk::MenuButton {
     let which = gio::Menu::new();
-    for (text, name) in [("All", ""), ("Unread", "unread"), ("Starred", "starred")] {
+    for (text, name) in [
+        (t("filters.all"), ""),
+        (t("filters.unread"), "unread"),
+        (t("filters.starred"), "starred"),
+    ] {
         let item = gio::MenuItem::new(Some(text), None);
         item.set_action_and_target_value(Some("win.list-filter"), Some(&name.to_variant()));
         which.append_item(&item);
     }
     let files = gio::Menu::new();
-    files.append(Some("Has Attachment"), Some("win.list-attachments"));
+    files.append(
+        Some(t("filters.hasAttachment")),
+        Some("win.list-attachments"),
+    );
     let menu = gio::Menu::new();
     menu.append_section(None, &which);
     menu.append_section(None, &files);
     gtk::MenuButton::builder()
         .icon_name("view-more-horizontal-symbolic")
-        .tooltip_text("Filter")
+        .tooltip_text(t("crypto.peers.filter"))
         .menu_model(&menu)
         .css_classes(["flat"])
         .valign(gtk::Align::Center)
@@ -3711,7 +3769,7 @@ fn is_feed_thread(thread: &Value) -> bool {
 /// Whom a thread is with, or the feed it is.
 fn thread_name(thread: &Value) -> String {
     if thread["all_feeds"] == true {
-        return "All Articles".to_string();
+        return t("feeds.allArticles").to_string();
     }
     let name = str_of(thread, "from_name");
     if name.is_empty() {
@@ -3768,11 +3826,11 @@ fn short_date(unix: i64) -> String {
     if days == 0 {
         when.format("%H:%M").to_string()
     } else if (1..7).contains(&days) {
-        when.format("%a").to_string()
+        date(when, "%a")
     } else if when.year() == now.year() {
-        when.format("%-d %b").to_string()
+        date(when, "%-d %b")
     } else {
-        when.format("%-d %b %Y").to_string()
+        date(when, "%-d %b %Y")
     }
 }
 
@@ -3782,6 +3840,6 @@ fn long_date(unix: i64) -> String {
     Local
         .timestamp_opt(unix, 0)
         .single()
-        .map(|when| when.format("%a, %-d %b, %H:%M").to_string())
+        .map(|when| date(when, "%a, %-d %b, %H:%M"))
         .unwrap_or_default()
 }

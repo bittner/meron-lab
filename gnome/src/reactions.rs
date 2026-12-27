@@ -1,6 +1,7 @@
 //! Reactions: an emoji on a message, mailed to everyone on it. As in Meron,
 //! one goes out only once its Undo has passed, as mail can't be taken back.
 
+use super::i18n::{Msg, because, msg, t, tf};
 use super::{Window, label, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -58,11 +59,11 @@ impl Reactions {
             .map_or(&[][..], Vec::as_slice);
         shown(message, own)
             .iter()
-            .any(|(known, people)| known == emoji && people.iter().any(|name| name == YOU))
+            .any(|(known, people)| known == emoji && people.iter().any(|name| name == YOU.t()))
     }
 }
 
-const YOU: &str = "You";
+const YOU: Msg = msg("chat.you");
 
 /// The emoji on `message` with who reacted, each once, in the order they
 /// came. `own` are the user's that the message doesn't have yet.
@@ -71,7 +72,7 @@ fn shown(message: &Value, own: &[String]) -> Vec<(String, Vec<String>)> {
     let mut add = |emoji: &str, name: String| match all.iter_mut().find(|(known, _)| known == emoji)
     {
         Some((_, people)) => {
-            if name != YOU || !people.contains(&name) {
+            if name != YOU.t() || !people.contains(&name) {
                 people.push(name);
             }
         }
@@ -161,8 +162,9 @@ impl Window {
                 .label(emoji)
                 .css_classes(["flat", "circular"])
                 .build();
-            button.update_property(&[gtk::accessible::Property::Label(&format!(
-                "React with {emoji}"
+            button.update_property(&[gtk::accessible::Property::Label(&tf(
+                "chat.reactWith",
+                &[("emoji", &emoji)],
             ))]);
             let react = react.clone();
             button.connect_clicked(move |_| react(emoji));
@@ -173,7 +175,7 @@ impl Window {
         all.connect_emoji_picked(move |_, emoji| react(emoji));
         let more = gtk::MenuButton::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("More Emoji")
+            .tooltip_text(t("chat.emoji.more"))
             .popover(&all)
             .css_classes(["flat", "circular"])
             .build();
@@ -187,10 +189,7 @@ impl Window {
                 }
             }
         });
-        let note = label(
-            "Sent as an email to everyone on this message",
-            &["caption", "dim-label"],
-        );
+        let note = label(t("chat.reactNote"), &["caption", "dim-label"]);
         note.set_margin_start(8);
         note.set_margin_bottom(4);
         let picker = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -220,14 +219,18 @@ impl Window {
         // Over the window reacted in, which stays.
         let place = self.beside.front().map(|(_, toasts)| toasts);
         let place = place.unwrap_or_else(|| self.toasts.clone());
-        let toast = self.offer_undo(&place, &format!("Reacting with {emoji}"), move || {
-            if let Some(w) = undoing.upgrade()
-                && w.stop_waiting(&of, &with)
-            {
-                w.reactions.set_own(&of, &with, false);
-                w.redraw_reactions(&of);
-            }
-        });
+        let toast = self.offer_undo(
+            &place,
+            &tf("chat.reacting", &[("emoji", &emoji)]),
+            move || {
+                if let Some(w) = undoing.upgrade()
+                    && w.stop_waiting(&of, &with)
+                {
+                    w.reactions.set_own(&of, &with, false);
+                    w.redraw_reactions(&of);
+                }
+            },
+        );
         let (w, of, with) = (Rc::downgrade(self), id.clone(), emoji.to_string());
         let wait = Duration::from_secs(super::triage::UNDO_SECONDS.into());
         let timer = glib::timeout_add_local_once(wait, move || {
@@ -281,7 +284,7 @@ impl Window {
                 w.reactions.failed.set(true);
                 w.reactions.set_own(&id, &emoji, false);
                 w.redraw_reactions(&id);
-                w.say(&format!("Couldn't send your reaction: {err}"));
+                w.say(&because(t("chat.reactFailed"), &err));
             }
         });
     }

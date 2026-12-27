@@ -3,6 +3,7 @@
 //! Meron.
 
 use super::accounts::{Server, provider_name};
+use super::i18n::{because, t, tf};
 use super::settings::SettingsDialog;
 use super::{Window, feeds, str_of};
 use adw::prelude::*;
@@ -43,43 +44,37 @@ impl Window {
         group.set_title("");
         group.set_description(None);
         if let Some(name) = provider.filter(|_| !self.core.offers("oauth.authorizeUrl")) {
-            group.set_title("Signed Out");
-            group.set_description(Some(&format!(
-                "Sign in with {name} again on the server's web page."
-            )));
+            group.set_title(t("profiles.signedOutLabel"));
+            group.set_description(Some(&tf("gnome.signIn.againOnWeb", &[("name", &name)])));
             return Some(None);
         }
         let row = if lost {
             let synced = account["from_sync"] == true;
             let row = adw::ButtonRow::builder()
                 .title(match provider {
-                    Some(name) => format!("Sign In with {name}…"),
-                    None => "Sign In…".into(),
+                    Some(name) => tf("accounts.oauth.signInWith", &[("provider", &name)]),
+                    None => t("sync.account.signIn").into(),
                 })
                 .build();
             row.add_css_class("suggested-action");
             group.set_title(if synced {
-                "Finish Setting Up"
+                t("sync.account.finishSetupTitle")
             } else {
-                "Signed Out"
+                t("profiles.signedOutLabel")
             });
             group.set_description(Some(match (synced, provider) {
-                (true, Some(_)) => {
-                    "This account came from another device. Browser sign-ins are never synced, \
-                     so sign in here to get its mail."
-                }
-                (true, None) => {
-                    "This account came from another device without its password. Sign in here to \
-                     get its mail."
-                }
-                _ if self.server().is_some() => "Its password is missing from the server.",
-                _ => "Its password is missing from this computer.",
+                (true, Some(_)) => t("sync.account.signInToFinishHint"),
+                _ => t("profiles.passwordAgain"),
             }));
             row.upcast::<gtk::Widget>()
         } else {
             let row = adw::ActionRow::builder()
                 .use_markup(false)
-                .title(if set_there { "Password" } else { "Servers" })
+                .title(if set_there {
+                    t("accounts.fields.password")
+                } else {
+                    t("settings.account.serverTitle")
+                })
                 .subtitle(if set_there {
                     String::new()
                 } else {
@@ -100,7 +95,7 @@ impl Window {
                 return;
             };
             match provider {
-                Some(name) => w.sign_in_again(&id, name, on_connected.clone()),
+                Some(_) => w.sign_in_again(&id, on_connected.clone()),
                 None => w.edit_servers(&dialog, &id, on_connected.clone()),
             }
         };
@@ -118,16 +113,14 @@ impl Window {
         Some(Some(row))
     }
 
-    fn sign_in_again(self: &Rc<Self>, id: &str, name: &str, on_connected: Rc<dyn Fn()>) {
+    fn sign_in_again(self: &Rc<Self>, id: &str, on_connected: Rc<dyn Fn()>) {
         let Some(account) = self.account(id) else {
             return;
         };
-        let (w, id, name) = (self.clone(), id.to_string(), name.to_string());
+        let (w, id) = (self.clone(), id.to_string());
         glib::spawn_future_local(async move {
             let (provider, email) = (str_of(&account, "provider"), str_of(&account, "email"));
-            let signed_in = w
-                .browser_sign_in(&provider, &name, &email, &Value::Null)
-                .await;
+            let signed_in = w.browser_sign_in(&provider, &email, &Value::Null).await;
             let profile = match signed_in {
                 Ok(Some(profile)) => profile,
                 Ok(None) => return,
@@ -135,11 +128,14 @@ impl Window {
             };
             let address = str_of(&profile, "email");
             if !address.trim().eq_ignore_ascii_case(email.trim()) {
-                return w.say_in_front(&format!("You signed in as {address}, not as {email}"));
+                return w.say_in_front(&tf(
+                    "accounts.wrongAddress",
+                    &[("email", &email), ("signedIn", &address)],
+                ));
             }
             match w.connect_signed_in(&provider, &profile, &id).await {
                 Ok(()) => w.signed_in_again(&id, on_connected),
-                Err(err) => w.say_in_front(&format!("Couldn't sign in: {err}")),
+                Err(err) => w.say_in_front(&because(t("web.signIn.failed"), &err)),
             }
         });
     }
@@ -151,7 +147,7 @@ impl Window {
             .account(id)
             .map(|account| str_of(&account, "display_name"))
             .unwrap_or_default();
-        self.say_in_front(&format!("{name} is connected"));
+        self.say_in_front(&tf("connectivity.syncedAccount", &[("account", &name)]));
         let w = self.clone();
         glib::spawn_future_local(async move {
             w.read_accounts().await;
@@ -174,13 +170,13 @@ impl Window {
         let lost = account["needs_reconnect"] == true;
         let password = adw::PasswordEntryRow::builder()
             .title(if lost {
-                "Password"
+                t("accounts.fields.password")
             } else {
-                "New Password (Empty Keeps It)"
+                t("accounts.fields.passwordUnchanged")
             })
             .build();
         let user = adw::EntryRow::builder()
-            .title("Username")
+            .title(t("accounts.fields.username"))
             .text(match str_of(&account, "username") {
                 user if user.is_empty() => str_of(&account, "email"),
                 user => user,
@@ -191,8 +187,8 @@ impl Window {
             .build();
         who.add(&user);
         who.add(&password);
-        let imap = Rc::new(Server::new("Incoming Server (IMAP)", 993));
-        let smtp = Rc::new(Server::new("Outgoing Server (SMTP)", 465));
+        let imap = Rc::new(Server::new(t("accounts.fields.imapHost"), 993));
+        let smtp = Rc::new(Server::new(t("accounts.fields.smtpHost"), 465));
         let starttls = |key: &str| {
             json!(if account[key] == true {
                 "starttls"
@@ -215,7 +211,7 @@ impl Window {
             .is_some_and(|server| server.has_own_mailboxes());
         user.set_visible(!set_there);
         let servers = adw::PreferencesGroup::builder()
-            .title("Servers")
+            .title(t("settings.account.serverTitle"))
             .visible(!set_there)
             .build();
         for row in [
@@ -230,11 +226,15 @@ impl Window {
         let (typed, typed_user) = (password.clone(), user.clone());
         let (form, done) = feeds::form(
             match (lost, set_there) {
-                (true, _) => "Sign In",
-                (false, true) => "Password",
-                (false, false) => "Servers",
+                (true, _) => t("sync.account.signIn"),
+                (false, true) => t("accounts.fields.password"),
+                (false, false) => t("settings.account.serverTitle"),
             },
-            if lost { "Sign In" } else { "Save" },
+            if lost {
+                t("sync.account.signIn")
+            } else {
+                t("buttons.save")
+            },
             &[&who, &servers],
             move || {
                 let (w, id, account) = (w.clone(), id.clone(), account.clone());
@@ -277,7 +277,7 @@ impl Window {
                 async move {
                     w.connect_account(connect)
                         .await
-                        .map_err(|err| format!("Couldn't sign in: {err}"))?;
+                        .map_err(|err| because(t("web.signIn.failed"), &err))?;
                     w.signed_in_again(&id, on_connected);
                     Ok(())
                 }

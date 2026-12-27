@@ -2,6 +2,7 @@
 //! of what it opens, marking it read, and taking it off the strip.
 
 use super::boards::ColumnSpec;
+use super::i18n::{Msg, msg, t};
 use super::prefs::{CALENDAR_IN_STRIP, UNIFIED};
 use super::views::Rail;
 use super::{Window, ask, boards, str_of};
@@ -52,7 +53,7 @@ impl Window {
             Rc::new(|w, _| {
                 vec![
                     (
-                        "Manage Calendars",
+                        t("calendar.manageCalendars"),
                         w.doing(|w| w.preferences_on("calendars")),
                     ),
                     w.hiding(CALENDAR_IN_STRIP),
@@ -77,7 +78,7 @@ impl Window {
             let w = w.clone();
             glib::spawn_future_local(async move { w.change_pref(key, json!(false)).await });
         });
-        ("Hide from Side Navigation", hide)
+        (t("sidenav.actions.hideFromSideNav"), hide)
     }
 
     fn hiding_account(self: &Rc<Self>, id: &str) -> ask::Choice<'static> {
@@ -85,7 +86,7 @@ impl Window {
         let hide = self.doing(move |w| {
             glib::spawn_future_local(w.hide_from_strip(&id, true));
         });
-        ("Hide from Side Navigation", hide)
+        (t("sidenav.actions.hideFromSideNav"), hide)
     }
 
     fn settings_of(self: &Rc<Self>, page: String) -> Rc<dyn Fn()> {
@@ -117,7 +118,7 @@ impl Window {
         let mut choices = Choices::new();
         if !inboxes.is_empty() {
             let read = self.doing(move |w| w.mark_read(inboxes.clone()));
-            choices.push(("Mark All as Read", read));
+            choices.push((t("threads.actions.markAllAsRead"), read));
         }
         choices.push(self.hiding(UNIFIED));
         choices
@@ -125,24 +126,27 @@ impl Window {
 
     fn board_choices(self: &Rc<Self>, board: &Value) -> Choices {
         let id = str_of(board, "id");
-        let mut choices = vec![("Board Settings…", self.settings_of(format!("board:{id}")))];
+        let mut choices = vec![(
+            t("kanban.board.settings"),
+            self.settings_of(format!("board:{id}")),
+        )];
         let columns = boards::columns(board);
         if !columns.is_empty() {
             let read = self.doing(move |w| w.mark_read(columns.clone()));
-            choices.push(("Mark All Columns as Read", read));
+            choices.push((t("kanban.actions.markAllColumnsRead"), read));
         }
         let delete = self.doing(move |w| {
             let (w, id) = (w.clone(), id.clone());
             glib::spawn_future_local(async move { w.ask_to_delete_board(&w.window, &id).await });
         });
-        choices.push(("Delete Board", delete));
+        choices.push((t("kanban.board.delete"), delete));
         choices
     }
 
     fn account_choices(self: &Rc<Self>, account: &Value) -> Choices {
         let id = str_of(account, "id");
         let mut choices = vec![(
-            "Account Settings…",
+            t("settings.account.accountSettings"),
             self.settings_of(format!("account:{id}")),
         )];
         // Local folders have nothing to tell of or to check.
@@ -150,7 +154,7 @@ impl Window {
             if self.has_unread(&id) {
                 let inbox = ColumnSpec::new(&id, "inbox");
                 let read = self.doing(move |w| w.mark_read(vec![inbox.clone()]));
-                choices.push(("Mark All as Read", read));
+                choices.push((t("threads.actions.markAllAsRead"), read));
             }
             for (key, method, says) in [
                 ("muted", "account.setMuted", MUTING),
@@ -168,7 +172,7 @@ impl Window {
                         w.reload_quiet();
                     });
                 });
-                choices.push((says[usize::from(on)], change));
+                choices.push((says[usize::from(on)].t(), change));
             }
         }
         choices.push(self.hiding_account(&id));
@@ -177,26 +181,35 @@ impl Window {
 
     fn chat_account_choices(self: &Rc<Self>, account: &Value) -> Choices {
         let id = str_of(account, "id");
-        let mut choices = vec![("Account Settings…", self.settings_of(format!("chat:{id}")))];
+        let mut choices = vec![(
+            t("settings.account.accountSettings"),
+            self.settings_of(format!("chat:{id}")),
+        )];
         for (key, says) in [("muted", MUTING), ("paused", PAUSING)] {
             let (id, on) = (id.clone(), account[key] == true);
             let change = self.doing(move |w| {
                 let (w, id) = (w.clone(), id.clone());
                 glib::spawn_future_local(async move { w.change_chat_account(&id, key, !on).await });
             });
-            choices.push((says[usize::from(on)], change));
+            choices.push((says[usize::from(on)].t(), change));
         }
         choices.push(self.hiding_account(&id));
         let leaving = account.clone();
         let leave = self.doing(move |w| w.sign_out_of_chat(&leaving));
-        choices.push(("Sign Out", leave));
+        choices.push((t("settings.signOut.title"), leave));
         choices
     }
 }
 
 /// What turns these on, and what turns them off again.
-const MUTING: [&str; 2] = ["Mute Notifications", "Unmute Notifications"];
-const PAUSING: [&str; 2] = ["Pause Account", "Resume Checking"];
+const MUTING: [Msg; 2] = [
+    msg("settings.account.muteNotifications"),
+    msg("settings.account.unmuteNotifications"),
+];
+const PAUSING: [Msg; 2] = [
+    msg("settings.account.pauseAccount"),
+    msg("settings.account.resumeChecking"),
+];
 
 /// The accounts whose inboxes make up the unified one.
 fn in_unified(accounts: &[Value]) -> Vec<String> {

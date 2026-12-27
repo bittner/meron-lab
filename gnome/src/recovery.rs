@@ -2,6 +2,7 @@
 //! a row waits longer; after the last the user is asked.
 
 use super::Window;
+use super::i18n::t;
 use super::startup::Startup;
 use gtk::glib;
 use gtk::prelude::*;
@@ -67,7 +68,7 @@ impl Window {
             return;
         };
         if !self.recovery.down.replace(true) {
-            self.say("Meron’s mail engine stopped. Starting it again…");
+            self.say(t("connectivity.reconnectingCore"));
         }
         let (w, startup) = (Rc::downgrade(self), startup.clone());
         glib::timeout_add_local_once(wait, move || {
@@ -90,7 +91,7 @@ impl Window {
     pub fn core_recovered(self: &Rc<Self>) {
         self.board.forget_watches();
         self.clone().load_accounts();
-        self.say("The mail engine is running again");
+        self.say(t("gnome.engine.running"));
     }
 }
 

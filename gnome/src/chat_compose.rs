@@ -5,6 +5,7 @@ use super::chat_bubble::sender_of;
 use super::chat_media::{duration, pause_all};
 use super::chat_pane::{Pane, id_of};
 use super::chats::{self, Unsent, masked_text, message_text};
+use super::i18n::{Msg, msg, send_with, t, tf, with_keys};
 use super::recorder::{self, Recording, Voice};
 use super::{Window, ask, label, str_of};
 use crate::attachments::{Attached, Attachments};
@@ -35,14 +36,18 @@ enum Look {
     Quote,
 }
 
-const LOOKS: [(Look, &str); 7] = [
-    (Look::Bold, "Bold (Ctrl+B)"),
-    (Look::Italic, "Italic (Ctrl+I)"),
-    (Look::Strikethrough, "Strikethrough (Ctrl+Shift+X)"),
-    (Look::Code, "Code"),
-    (Look::Spoiler, "Spoiler"),
-    (Look::Link, "Link"),
-    (Look::Quote, "Quote"),
+const LOOKS: [(Look, Msg, &str); 7] = [
+    (Look::Bold, msg("composer.toolbar.bold"), "Ctrl+B"),
+    (Look::Italic, msg("composer.toolbar.italic"), "Ctrl+I"),
+    (
+        Look::Strikethrough,
+        msg("composer.toolbar.strikethrough"),
+        "Ctrl+Shift+X",
+    ),
+    (Look::Code, msg("chats.look_code"), ""),
+    (Look::Spoiler, msg("chats.look_spoiler"), ""),
+    (Look::Link, msg("chats.look_link"), ""),
+    (Look::Quote, msg("composer.toolbar.quote"), ""),
 ];
 
 /// What a change to the text puts where, and what is selected after it. In
@@ -258,8 +263,8 @@ impl Composer {
             .right_margin(4)
             .accepts_tab(false)
             .build();
-        text.update_property(&[gtk::accessible::Property::Label("Message")]);
-        let hint = label("Message", &["dim-label"]);
+        text.update_property(&[gtk::accessible::Property::Label(t("chats.placeholder"))]);
+        let hint = label(t("chats.placeholder"), &["dim-label"]);
         hint.set_margin_start(6);
         hint.set_margin_top(9);
         hint.set_valign(gtk::Align::Start);
@@ -281,8 +286,11 @@ impl Composer {
                 .css_classes(["flat", "circular"])
                 .build()
         };
-        let attach = button("mail-attachment-symbolic", "Attach Files");
-        let send = button("mail-send-symbolic", "Send (Enter)");
+        let attach = button(
+            "mail-attachment-symbolic",
+            t("composer.actions.attachFiles"),
+        );
+        let send = button("mail-send-symbolic", &send_with("Enter"));
         send.add_css_class("suggested-action");
         send.remove_css_class("flat");
         let looks = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -290,7 +298,7 @@ impl Composer {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         line.append(&attach);
         line.append(&looks);
-        let record = button("audio-input-microphone-symbolic", "Record a Voice Message");
+        let record = button("audio-input-microphone-symbolic", t("chats.recordVoice"));
         record.set_visible(false);
         line.append(&scroll);
         line.append(&record);
@@ -612,18 +620,18 @@ impl Composer {
             self.looks.remove(&old);
         }
         if count > 0 {
-            let choices = LOOKS[..count].iter().map(|(look, name)| {
+            let choices = LOOKS[..count].iter().map(|(look, name, _)| {
                 let (weak, look) = (Rc::downgrade(self), *look);
                 let run: Rc<dyn Fn()> = Rc::new(move || {
                     if let Some(this) = weak.upgrade() {
                         this.look(look);
                     }
                 });
-                (*name, run)
+                (name.t(), run)
             });
             let icon = "format-text-rich-symbolic";
             self.looks
-                .append(&ask::menu(icon, "Formatting", choices.collect()));
+                .append(&ask::menu(icon, t("chats.formatting"), choices.collect()));
         }
     }
 
@@ -660,10 +668,10 @@ impl Composer {
         } else {
             "mail-send-symbolic"
         });
-        self.send.set_tooltip_text(Some(if editing {
-            "Save Changes (Enter)"
+        self.send.set_tooltip_text(Some(&if editing {
+            t("chats.save").to_string()
         } else {
-            "Send (Enter)"
+            send_with("Enter")
         }));
     }
 
@@ -751,10 +759,13 @@ impl Composer {
         }
         let editing = self.editing.borrow().clone();
         let (title, message) = match editing {
-            Some(message) => ("Editing message".to_string(), message),
+            Some(message) => (t("chats.editing").to_string(), message),
             None => {
                 let reply = self.unsent().reply_to;
-                (format!("Replying to {}", sender_of(&reply)), reply)
+                (
+                    tf("chats.replyingTo", &[("name", &sender_of(&reply))]),
+                    reply,
+                )
             }
         };
         self.about.set_visible(message.is_object());
@@ -771,7 +782,7 @@ impl Composer {
         }
         let cancel = gtk::Button::builder()
             .icon_name("window-close-symbolic")
-            .tooltip_text("Cancel")
+            .tooltip_text(t("buttons.cancel"))
             .valign(gtk::Align::Center)
             .css_classes(["flat", "circular"])
             .build();
@@ -805,7 +816,7 @@ impl Composer {
                 self.keep(|unsent| unsent.reply_to = Value::Null);
                 self.show_about();
                 if let Some(w) = self.w.upgrade() {
-                    w.say("The message you were replying to is gone.");
+                    w.say(t("chats.replyGone"));
                 }
             }
         }
@@ -1240,9 +1251,12 @@ impl Composer {
                 .css_classes(["circular"])
                 .build()
         };
-        let discard = button("user-trash-symbolic", "Discard Recording (Esc)");
+        let discard = button("user-trash-symbolic", t("composer.voiceNote.discard"));
         discard.add_css_class("flat");
-        let send = button("mail-send-symbolic", "Send Voice Message (Enter)");
+        let send = button(
+            "mail-send-symbolic",
+            &with_keys("chats.mediaVoice", "Enter"),
+        );
         send.add_css_class("suggested-action");
         for (button, sends) in [(&discard, false), (&send, true)] {
             let weak = Rc::downgrade(self);

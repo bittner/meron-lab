@@ -3,6 +3,7 @@
 //! across them. Beside it, a small month to pick a day in and the calendars
 //! to show, as in Meron.
 
+use super::i18n::{date, t, tf};
 use super::panels::{clock, date_of, first_of_month, on_day};
 use super::{Window, label, str_of};
 use crate::here::CALENDAR_VIEW;
@@ -272,10 +273,14 @@ impl Window {
     pub async fn draw_full_calendar(self: &Rc<Self>) {
         let month = self.full_month();
         let (title, previous, next) = if self.panels.in_week.get() {
-            (self.full_week_title(), "Previous Week", "Next Week")
+            (
+                self.full_week_title(),
+                t("calendar.previousWeek"),
+                t("calendar.nextWeek"),
+            )
         } else {
-            let title = month.format("%B %Y").to_string();
-            (title, "Previous Month", "Next Month")
+            let title = date(month, "%B %Y");
+            (title, t("calendar.previousMonth"), t("calendar.nextMonth"))
         };
         self.panels.full_title.set_label(&title);
         self.panels.previous.set_tooltip_text(Some(previous));
@@ -445,7 +450,10 @@ impl Window {
             if more > 0 {
                 // The rest are in the day's list, in the side panel.
                 let button = gtk::Button::builder()
-                    .child(&label(&format!("+{more} more"), &["caption", "dim-label"]))
+                    .child(&label(
+                        &tf("common.moreCount", &[("count", &more)]),
+                        &["caption", "dim-label"],
+                    ))
                     .css_classes(["flat", "event-chip", "starts", "ends"])
                     .build();
                 let w = Rc::downgrade(self);

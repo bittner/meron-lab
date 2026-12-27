@@ -2,6 +2,7 @@
 //! next, from the newest one up.
 
 use super::chat_pane::Pane;
+use super::i18n::t;
 use super::{Window, label};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -52,7 +53,7 @@ fn counted(hits: &[i64], current: i64, more: bool) -> String {
 impl ChatSearch {
     pub fn new(pane: Weak<Pane>) -> Rc<ChatSearch> {
         let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Search in this chat")
+            .placeholder_text(t("chats.searchInChat"))
             .search_delay(PAUSE)
             .hexpand(true)
             .build();
@@ -65,9 +66,9 @@ impl ChatSearch {
                 .valign(gtk::Align::Center)
                 .build()
         };
-        let up = button("go-up-symbolic", "Previous Match");
-        let down = button("go-down-symbolic", "Next Match");
-        let close = button("window-close-symbolic", "Close");
+        let up = button("go-up-symbolic", t("chat.previousMatch"));
+        let down = button("go-down-symbolic", t("chat.nextMatch"));
+        let close = button("window-close-symbolic", t("buttons.close"));
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         root.add_css_class("chat-search");
         root.set_visible(false);

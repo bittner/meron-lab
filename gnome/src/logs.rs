@@ -2,6 +2,7 @@
 //! when something goes wrong, with addresses and the home folder masked, as
 //! in Meron.
 
+use super::i18n::{because, t};
 use super::{Window, ask, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -119,7 +120,7 @@ async fn read(path: PathBuf, accounts: Vec<(String, String)>) -> Result<String, 
         Err(err) => Err(err.to_string()),
     })
     .await
-    .unwrap_or_else(|_| Err("something went wrong".into()))
+    .unwrap_or_else(|_| Err(t("mcp.failed").into()))
 }
 
 impl Window {
@@ -135,10 +136,12 @@ impl Window {
                 .collect();
             let log = match read(w.core.profile.log(), accounts).await {
                 Ok(log) => log,
-                Err(err) => return w.say_in_front(&format!("Couldn't read the log: {err}")),
+                Err(err) => {
+                    return w.say_in_front(&because(t("mobile.status.loadFailed"), &err));
+                }
             };
             let save = gtk::Button::builder()
-                .label("Save As…")
+                .label(t("chats.saveFile"))
                 .sensitive(!log.is_empty())
                 .build();
             let header = adw::HeaderBar::new();
@@ -146,7 +149,7 @@ impl Window {
             let content: gtk::Widget = if log.is_empty() {
                 adw::StatusPage::builder()
                     .icon_name("text-x-generic-symbolic")
-                    .title("Nothing Logged Yet")
+                    .title(t("empty.nothingHereYet"))
                     .build()
                     .upcast()
             } else {
@@ -185,7 +188,7 @@ impl Window {
             toasts.set_child(Some(&content));
             view.set_content(Some(&toasts));
             let dialog = adw::Dialog::builder()
-                .title("Log")
+                .title(t("settings.sections.logs"))
                 .content_width(820)
                 .content_height(620)
                 .child(&view)
@@ -197,15 +200,18 @@ impl Window {
                 };
                 let toasts = toasts.clone();
                 glib::spawn_future_local(async move {
-                    let Some(path) = ask::save_as(&w.window, "Save Log", "meron-log.txt").await
+                    let Some(path) =
+                        ask::save_as(&w.window, t("contacts.notesSave"), "meron-log.txt").await
                     else {
                         return;
                     };
                     let said = match ask::write_file(&path, text.into_bytes(), false).await {
-                        Ok(()) => "Log saved".to_string(),
-                        Err(err) => format!("Couldn't save the log: {err}"),
+                        Ok(()) => t("settings.toast.logExported").to_string(),
+                        Err(err) => because(t("mobile.android.fileSaveFailed"), &err),
                     };
-                    toasts.add_toast(adw::Toast::new(&said));
+                    let toast = adw::Toast::new(&said);
+                    toast.set_use_markup(false);
+                    toasts.add_toast(toast);
                 });
             });
             dialog.present(Some(&w.front()));

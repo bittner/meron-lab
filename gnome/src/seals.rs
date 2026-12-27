@@ -3,6 +3,7 @@
 //! saying, as in Meron. Drawn by the app, never inside the message, so that
 //! a message can't fake them.
 
+use super::i18n::{t, tf};
 use super::keys::{copy_button, grouped};
 use super::{Window, label, str_of};
 use adw::prelude::*;
@@ -65,41 +66,39 @@ fn tone(crypto: &Value) -> Option<Tone> {
 fn trust(crypto: &Value, sender: &str) -> String {
     let is = |key: &str| crypto[key] == true;
     if is("own") {
-        return "Signed with your own key.".into();
+        return t("crypto.trust.own").into();
     }
     match crypto["problem"].as_str().unwrap_or_default() {
         "invalid_signature" => {
-            return "The signature doesn't match: the message may have been changed.".into();
+            return t("crypto.trust.invalid").into();
         }
-        "key_revoked" => return format!("Signed with a key {sender} has revoked."),
-        "key_expired" => return format!("Signed after the key of {sender} expired."),
+        "key_revoked" => return tf("crypto.trust.keyRevoked", &[("sender", &sender)]),
+        "key_expired" => return tf("crypto.trust.keyExpired", &[("sender", &sender)]),
         "weak_key_binding" if !is("verified_conflict") => {
-            return "The signing key uses an outdated way to say whose it is, so the sender \
-                    can't be confirmed."
-                .into();
+            return t("crypto.trust.weakKeyBinding").into();
         }
-        "signer_mismatch" => return format!("Signed with a key that isn't {sender}'s."),
+        "signer_mismatch" => return tf("crypto.trust.signerMismatch", &[("sender", &sender)]),
         "redirected" => {
-            return "This message looks redirected and may not be what it seems.".into();
+            return t("crypto.trust.redirected").into();
         }
         _ => {}
     }
     if is("verified_conflict") {
-        format!("Signed with a different key than the one you verified for {sender}.")
+        tf("crypto.trust.verifiedConflict", &[("sender", &sender)])
     } else if is("weak_hash") {
-        "Signed with an outdated method (SHA-1), which can be forged.".into()
+        t("crypto.trust.weakHash").into()
     } else if is("partial") && is("on_list") {
-        "Mailing lists often change messages, which breaks signatures.".into()
+        t("crypto.trust.listChanged").into()
     } else if is("partial") {
-        "Only part of this message is signed.".into()
+        t("crypto.trust.partial").into()
     } else if crypto["trust"] == "verified" {
-        format!("Signed by {sender}'s key, which you verified.")
+        tf("crypto.trust.verified", &[("sender", &sender)])
     } else if crypto["trust"] == "known" {
-        format!("Signed by {sender}'s key.")
+        tf("crypto.trust.known", &[("sender", &sender)])
     } else if !is("signed") {
-        "Not signed: it can't be confirmed who sent it.".into()
+        t("crypto.trust.unsigned").into()
     } else {
-        "Signed with a key Meron doesn't have.".into()
+        t("crypto.trust.unknownKey").into()
     }
 }
 
@@ -132,38 +131,18 @@ fn strip(crypto: &Value) -> Option<Strip> {
 
 fn problem_text(problem: &str, sender: &str) -> String {
     match problem {
-        "inline_in_html" => "This message has inline encryption that Meron can't open yet.".into(),
-        "integrity" => {
-            "This message was changed after it was sent, or is damaged. It isn't shown.".into()
-        }
-        "invalid_signature" => {
-            "The signature doesn't match. The message may have been changed after it was signed."
-                .into()
-        }
-        "no_key" => "This message is encrypted to a key Meron doesn't have.".into(),
-        "partly_encrypted" => "Part of this message is encrypted, mixed with unencrypted parts. \
-                               It wasn't opened: this is how some attacks try to steal encrypted \
-                               text."
-            .into(),
-        "signer_mismatch" => {
-            format!("Signed with a key that doesn't belong to {sender}. It may not be from them.")
-        }
-        "weak_key_binding" => "The sender couldn't be confirmed. Their signing key uses an \
-                               outdated security algorithm."
-            .into(),
-        "redirected" => "This encrypted message looks redirected: it was not encrypted to you, \
-                         or its sender was changed. It may be a copy of a message meant for, or \
-                         from, someone else."
-            .into(),
-        "too_large" => "This encrypted message is too large to open safely.".into(),
-        "key_revoked" => format!(
-            "Signed with a key that {sender} has revoked. The signature doesn't count: the key \
-             may have been stolen."
-        ),
-        "key_expired" => {
-            format!("Signed with {sender}'s key after it expired. The signature doesn't count.")
-        }
-        _ => "This encrypted message can't be read.".into(),
+        "inline_in_html" => t("crypto.problem.inline_in_html").into(),
+        "integrity" => t("crypto.problem.integrity").into(),
+        "invalid_signature" => t("crypto.problem.invalid_signature").into(),
+        "no_key" => t("crypto.problem.no_key").into(),
+        "partly_encrypted" => t("crypto.problem.partly_encrypted").into(),
+        "signer_mismatch" => tf("crypto.problem.signer_mismatch", &[("sender", &sender)]),
+        "weak_key_binding" => t("crypto.problem.weak_key_binding").into(),
+        "redirected" => t("crypto.problem.redirected").into(),
+        "too_large" => t("crypto.problem.too_large").into(),
+        "key_revoked" => tf("crypto.problem.key_revoked", &[("sender", &sender)]),
+        "key_expired" => tf("crypto.problem.key_expired", &[("sender", &sender)]),
+        _ => t("crypto.problem.unreadable").into(),
     }
 }
 
@@ -182,9 +161,9 @@ impl Window {
         let sender = sender_of(message);
         let encrypted = crypto["encrypted"] == true;
         let what = if encrypted {
-            "End-to-end encrypted"
+            t("crypto.badge.encrypted")
         } else {
-            "Signed, not encrypted"
+            t("crypto.badge.signed")
         };
         let who = trust(crypto, &sender);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -209,7 +188,10 @@ impl Window {
             print.set_max_width_chars(30);
             print.set_ellipsize(gtk::pango::EllipsizeMode::None);
             row.append(&print);
-            row.append(&copy_button(&grouped(&key), "Copy Fingerprint"));
+            row.append(&copy_button(
+                &grouped(&key),
+                t("crypto.account.copyFingerprint"),
+            ));
             content.append(&row);
         }
         if !signer.is_empty()
@@ -218,7 +200,7 @@ impl Window {
             && crypto["own"] != true
         {
             let verify = gtk::Button::builder()
-                .label("Verify Key…")
+                .label(t("crypto.verifyKey"))
                 .halign(gtk::Align::Start)
                 .build();
             let (w, closing) = (Rc::downgrade(self), popover.downgrade());
@@ -276,7 +258,7 @@ impl Window {
         let (text, danger) = match &strip {
             Strip::Problem(problem) => {
                 if problem == "no_key" {
-                    turn_on("Use an Existing Key…");
+                    turn_on(t("crypto.useExistingKey"));
                 }
                 let mild = matches!(problem.as_str(), "inline_in_html" | "weak_key_binding");
                 (problem_text(problem, &sender), !mild)
@@ -285,30 +267,30 @@ impl Window {
                 if !signer.is_empty() && crypto["signer_stored"] == true {
                     let (addr, sender, account) = (addr.clone(), sender.clone(), account.clone());
                     button(
-                        "Verify the New Key…",
+                        t("crypto.verifyNewKey"),
                         Box::new(move |w| w.verify_key(&addr, &sender, &signer, &account)),
                     );
                 }
                 let text = if *conflict {
-                    format!(
-                        "Signed with a different key than the one you verified for {sender}. It \
-                         may be forged, or {sender} may have a new key."
-                    )
+                    tf("crypto.keyChangedVerified", &[("sender", &sender)])
                 } else {
-                    format!("{sender}'s key changed. That happens with a new device or app.")
+                    tf("crypto.keyChanged", &[("sender", &sender)])
                 };
                 (text, *conflict)
             }
             Strip::Offer => {
-                turn_on("Turn On…");
-                for (title, about) in [("Not Now", addr.clone()), ("Don't Ask Again", "*".into())] {
+                turn_on(t("crypto.turnOn"));
+                for (title, about) in [
+                    (t("crypto.notNow"), addr.clone()),
+                    (t("crypto.dontAskAgain"), "*".into()),
+                ] {
                     let account = account.clone();
                     button(title, Box::new(move |w| w.dismiss_offer(&account, &about)));
                 }
                 (
-                    format!(
-                        "{sender} shared an OpenPGP key. Turn on encryption for this account to \
-                         send encrypted mail?"
+                    tf(
+                        "crypto.offer",
+                        &[("sender", &sender), ("account", &account)],
                     ),
                     false,
                 )

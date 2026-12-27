@@ -1,6 +1,7 @@
 //! Mail rules, as pages of Preferences: what they do with mail that matches,
 //! in which order, and what they did lately. The core keeps and runs them.
 
+use super::i18n::{Msg, because, fill_in, msg, t, tf};
 use super::settings::{SettingsDialog, WeakSettingsDialog};
 use super::{Window, ask, folders, long_date, str_of};
 use adw::prelude::*;
@@ -17,27 +18,31 @@ const RUN_POLL: Duration = Duration::from_millis(1500);
 const LONGEST_DELAY: f64 = 315_360_000.0;
 
 /// What a condition looks at: its field, and how it reads.
-const FIELDS: &[(&str, &str)] = &[
-    ("from", "From"),
-    ("to", "To"),
-    ("subject", "Subject"),
-    ("body", "Body"),
-    ("subject_or_body", "Subject or Body"),
-    ("attachment_name", "Attachment Name"),
-    ("folder", "Folder"),
-    ("tag", "Tag"),
-    ("attachment", "Has Attachment"),
-    ("unread", "Unread"),
-    ("starred", "Starred"),
+const FIELDS: &[(&str, Msg)] = &[
+    ("from", msg("composer.fields.from")),
+    ("to", msg("composer.fields.to")),
+    ("subject", msg("composer.fields.subject")),
+    ("body", msg("rules.field.body")),
+    ("subject_or_body", msg("rules.field.subjectOrBody")),
+    ("attachment_name", msg("rules.field.attachmentName")),
+    ("folder", msg("rules.field.folder")),
+    ("tag", msg("rules.field.tag")),
+    ("attachment", msg("filters.hasAttachment")),
+    ("unread", msg("filters.unread")),
+    ("starred", msg("filters.starred")),
 ];
 
-const TIMINGS: &[(&str, &str)] = &[
-    ("now", "Right Away"),
-    ("arrival", "After It Arrives"),
-    ("read", "After It’s Read"),
-    ("age", "When It’s Older Than"),
+const TIMINGS: &[(&str, Msg)] = &[
+    ("now", msg("rules.timing.now")),
+    ("arrival", msg("rules.timing.arrival")),
+    ("read", msg("rules.timing.read")),
+    ("age", msg("rules.timing.age")),
 ];
-const UNITS: &[(&str, i64)] = &[("Minutes", 60), ("Hours", 3600), ("Days", 86400)];
+const UNITS: &[(Msg, i64)] = &[
+    (msg("rules.unit.minutes"), 60),
+    (msg("rules.unit.hours"), 3600),
+    (msg("rules.unit.days"), 86400),
+];
 
 /// Whether a field is compared with something, rather than true or not.
 fn is_valued(field: &str) -> bool {
@@ -62,7 +67,7 @@ fn field_name(field: &str) -> &str {
         .iter()
         .find(|(known, _)| *known == field)
         // Search text, which only a rule from before rows has.
-        .map_or("Search", |(_, name)| name)
+        .map_or(t("kanban.actions.search"), |(_, name)| name.t())
 }
 
 /// Whether a condition says something: a row left blank is none.
@@ -87,8 +92,8 @@ fn condition_text(condition: &Value) -> String {
         }
     }
     let options: Vec<&str> = [
-        ("ignore_accents", "ignoring accents"),
-        ("skip_quoted", "skipping quoted text"),
+        ("ignore_accents", t("rules.ignoreAccents")),
+        ("skip_quoted", t("rules.skipQuoted")),
     ]
     .iter()
     .filter(|(key, _)| condition[*key] == true)
@@ -98,7 +103,7 @@ fn condition_text(condition: &Value) -> String {
         text.push_str(&format!(" ({})", options.join(", ")));
     }
     if condition["negate"] == true {
-        text = format!("Not {text}");
+        text = tf("rules.summary.not", &[("condition", &text)]);
     }
     text
 }
@@ -111,9 +116,11 @@ fn conditions_text(rule: &Value) -> String {
         .map(condition_text)
         .collect();
     match parts.len() {
-        0 => "All mail".into(),
+        0 => t("rules.allMail").into(),
         1 => parts[0].clone(),
-        _ if rule["match_any"] == true => format!("Any of: {}", parts.join(" · ")),
+        _ if rule["match_any"] == true => {
+            tf("rules.summaryAny", &[("conditions", &parts.join(" · "))])
+        }
         _ => parts.join(" · "),
     }
 }
@@ -147,16 +154,18 @@ fn timing_of(rule: &Value) -> &str {
 
 fn timing_text(rule: &Value) -> Option<String> {
     let (amount, unit) = split_delay(rule["delay_seconds"].as_i64().unwrap_or(0));
-    let unit = UNITS[unit].0.to_lowercase();
-    let unit = if amount == 1 {
-        unit.trim_end_matches('s')
-    } else {
-        &unit
-    };
+    let duration = tf(
+        [
+            "rules.duration.minutes",
+            "rules.duration.hours",
+            "rules.duration.days",
+        ][unit],
+        &[("count", &amount)],
+    );
     match timing_of(rule) {
-        "arrival" => Some(format!("{amount} {unit} after it arrives")),
-        "read" => Some(format!("{amount} {unit} after it’s read")),
-        "age" => Some(format!("Older than {amount} {unit}")),
+        "arrival" => Some(tf("rules.summary.arrival", &[("duration", &duration)])),
+        "read" => Some(tf("rules.summary.read", &[("duration", &duration)])),
+        "age" => Some(tf("rules.summary.age", &[("duration", &duration)])),
         _ => None,
     }
 }
@@ -210,10 +219,10 @@ fn for_sent(rule: &mut Value) {
 }
 
 /// Why a rule can't be saved as it is.
-fn problem(rule: &Value, scoped: bool) -> Option<&'static str> {
+fn problem(rule: &Value, scoped: bool) -> Option<String> {
     let accounts = texts(&rule["accounts"]);
     if scoped && accounts.is_empty() {
-        return Some("Choose the accounts this rule runs on.");
+        return Some(fill_in("rules.selectedAccounts"));
     }
     let target = str_of(rule, "folder_account");
     if rule["sent"] == true
@@ -221,7 +230,7 @@ fn problem(rule: &Value, scoped: bool) -> Option<&'static str> {
         && target != "local"
         && (accounts.is_empty() || accounts.contains(&target))
     {
-        return Some("Choose the accounts this rule runs on, leaving out the one it moves to.");
+        return Some(t("rules.sentMoveScope").to_string());
     }
     None
 }
@@ -248,7 +257,7 @@ impl Window {
     // feature: rules.edit
     pub fn rules_page(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Rules")
+            .title(t("rules.title"))
             .name("rules")
             .icon_name("meron-rules-symbolic")
             .build();
@@ -274,7 +283,7 @@ impl Window {
 
     fn account_name(&self, id: &str) -> Option<String> {
         if id == "local" {
-            return Some("Local Folders".into());
+            return Some(t("accounts.local.name").into());
         }
         self.account(id)
             .map(|account| str_of(&account, "display_name"))
@@ -290,8 +299,8 @@ impl Window {
 
     fn move_text(&self, rule: &Value) -> String {
         match str_of(rule, "move_to").as_str() {
-            "archive" => "Archive".into(),
-            "trash" => "Trash".into(),
+            "archive" => t("notification.actionArchive").into(),
+            "trash" => t("folders.roles.trash").into(),
             _ => self.target_text(&str_of(rule, "folder_account"), &str_of(rule, "folder")),
         }
     }
@@ -300,32 +309,38 @@ impl Window {
     fn actions_text(&self, rule: &Value) -> String {
         let mut parts = Vec::new();
         if rule["sent"] == true {
-            parts.push("Sent mail".to_string());
+            parts.push(t("rules.sentMail").to_string());
         }
         parts.extend(timing_text(rule));
         let tags = texts(&rule["tags"]);
         if !tags.is_empty() {
-            parts.push(format!("Tag {}", tags.join(", ")));
+            parts.push(tf("rules.summaryTags", &[("tags", &tags.join(", "))]));
         }
         if rule["mark_read"] == true {
-            parts.push("Mark as read".into());
+            parts.push(t("notification.actionMarkRead").into());
         }
         if rule["star"] == true {
-            parts.push("Star".into());
+            parts.push(t("chat.star").into());
         }
         let copy = str_of(rule, "copy_folder");
         if !copy.is_empty() {
-            parts.push(format!(
-                "Copy to {}",
-                self.target_text(&str_of(rule, "copy_account"), &copy)
+            parts.push(tf(
+                "rules.summaryCopy",
+                &[(
+                    "folder",
+                    &self.target_text(&str_of(rule, "copy_account"), &copy),
+                )],
             ));
         }
         let forward = str_of(rule, "forward_to");
         if !forward.is_empty() {
-            parts.push(format!("Forward to {forward}"));
+            parts.push(tf("rules.summaryForward", &[("addresses", &forward)]));
         }
         if !str_of(rule, "move_to").is_empty() {
-            parts.push(format!("Move to {}", self.move_text(rule)));
+            parts.push(tf(
+                "rules.summaryMove",
+                &[("folder", &self.move_text(rule))],
+            ));
         }
         parts.join(" · ")
     }
@@ -344,10 +359,10 @@ impl Window {
             ask::choose(
                 &self.front(),
                 title,
-                "In which account?",
+                t("settings.account.account"),
                 &names,
                 None,
-                "Next",
+                t("chats.next"),
             )
             .await?
         } else {
@@ -358,7 +373,7 @@ impl Window {
         let listed = match self.core.call("folders.list", params).await {
             Ok(result) => list(&result["folders"]),
             Err(err) => {
-                self.say_in_front(&format!("Couldn't read the folders: {err}"));
+                self.say_in_front(&because(t("mobile.status.loadFoldersFailed"), &err));
                 return None;
             }
         };
@@ -371,7 +386,7 @@ impl Window {
             })
             .collect();
         let names: Vec<String> = rows.iter().map(|(_, name)| name.clone()).collect();
-        let at = ask::choose(&self.front(), title, "", &names, None, "Choose").await?;
+        let at = ask::choose(&self.front(), title, "", &names, None, t("buttons.select")).await?;
         Some((account, rows.get(at)?.0.clone()))
     }
 }
@@ -384,7 +399,9 @@ impl Page {
             Ok(result) => {
                 self.rules.replace(list(&result["rules"]));
             }
-            Err(err) => return w.say_in_front(&format!("Couldn't read the rules: {err}")),
+            Err(err) => {
+                return w.say_in_front(&because(t("mobile.status.loadFailed"), &err));
+            }
         }
         self.read_status().await;
         self.fill();
@@ -436,7 +453,7 @@ impl Page {
             Ok(saved) => {
                 self.rules.replace(list(&saved["rules"]));
                 if saved["conflict"] == true {
-                    w.say_in_front("Rules changed elsewhere. The list has been refreshed.");
+                    w.say_in_front(t("rules.changedElsewhere"));
                     Ok(false)
                 } else {
                     Ok(true)
@@ -455,7 +472,7 @@ impl Page {
             if let Err(err) = this.save(next).await
                 && let Some(w) = this.w.upgrade()
             {
-                w.say_in_front(&format!("Couldn't change the rules: {err}"));
+                w.say_in_front(&because(t("rules.importSaveFailed"), &err));
             }
         });
     }
@@ -469,27 +486,27 @@ impl Page {
         let status = self.status.borrow().clone();
         let group = adw::PreferencesGroup::builder()
             .description(if rules.is_empty() {
-                "No rules yet. A rule sorts mail as it comes in: it can tag, move, copy or forward what matches."
+                t("rules.empty")
             } else {
-                "The first rule to move a message decides where it goes. Drag rules to change their order."
+                t("rules.orderHint")
             })
             .build();
         for rule in &rules {
             group.add(&self.rule_row(&w, rule, &status));
         }
         let add = adw::ButtonRow::builder()
-            .title("Add Rule…")
+            .title(t("rules.add"))
             .start_icon_name("list-add-symbolic")
             .build();
         let this = Rc::downgrade(self);
         add.connect_activated(move |_| {
             if let Some(this) = this.upgrade() {
-                this.edit(new_rule(), "Add Rule");
+                this.edit(new_rule(), t("rules.add"));
             }
         });
         group.add(&add);
         let import = adw::ButtonRow::builder()
-            .title("Import Rule…")
+            .title(t("rules.import"))
             .start_icon_name("document-open-symbolic")
             .build();
         let this = Rc::downgrade(self);
@@ -505,14 +522,14 @@ impl Page {
         let log = list(&status["log"]);
         if !log.is_empty() {
             let activity = adw::PreferencesGroup::builder()
-                .title("Recent Activity")
+                .title(t("rules.activity"))
                 .build();
             for entry in log.iter().take(ACTIVITY_SHOWN) {
                 let subject = str_of(entry, "subject");
                 let title = if subject.is_empty() {
-                    format!(
-                        "Existing mail. Messages: {}",
-                        entry["count"].as_i64().unwrap_or(0)
+                    tf(
+                        "rules.activityRun",
+                        &[("count", &entry["count"].as_i64().unwrap_or(0))],
                     )
                 } else {
                     subject
@@ -543,7 +560,7 @@ impl Page {
         let left = status["running"][&id].as_i64();
         let mut lines = vec![w.actions_text(rule)];
         if let Some(left) = left {
-            lines.push(format!("Running. Messages left: {left}"));
+            lines.push(tf("rules.runLeft", &[("count", &left)]));
         }
         // Kept until edited, so it says what is wrong instead of becoming a
         // different rule.
@@ -552,23 +569,25 @@ impl Page {
             .chain([str_of(rule, "copy_account"), str_of(rule, "folder_account")])
             .any(|id| !id.is_empty() && w.account_name(&id).is_none());
         if lost {
-            lines.push(
-                "An account this rule uses was removed. Edit it, then turn it back on.".into(),
-            );
+            lines.push(t("rules.accountGone").into());
         }
         let failed = list(&status["log"])
             .into_iter()
             .find(|entry| entry["rule_id"] == rule["id"])
             .filter(|entry| entry["failed"] == true);
         if let Some(failed) = &failed {
-            lines.push(format!("Last run failed. {}", str_of(failed, "detail")));
+            lines.push(because(t("rules.lastFailed"), &str_of(failed, "detail")));
         }
         let accounts: Vec<String> = texts(&rule["accounts"])
             .iter()
             .filter_map(|id| w.account_name(id))
             .collect();
         if !accounts.is_empty() {
-            lines.push(format!("Only for {}", accounts.join(", ")));
+            lines.push(format!(
+                "{}: {}",
+                t("rules.selectedAccounts"),
+                accounts.join(", ")
+            ));
         }
         let row = adw::ActionRow::builder()
             .use_markup(false)
@@ -587,7 +606,7 @@ impl Page {
         let on = gtk::Switch::builder()
             .active(rule["disabled"] != true)
             .valign(gtk::Align::Center)
-            .tooltip_text("Rule On")
+            .tooltip_text(t("rules.enabled"))
             // One that lost its account can only be turned off.
             .sensitive(!(lost && rule["disabled"] == true))
             .build();
@@ -610,20 +629,20 @@ impl Page {
         };
         let mut choices: Vec<ask::Choice> = Vec::new();
         if left.is_some() {
-            choices.push(("Stop", run(Page::stop)));
+            choices.push((t("rules.stop"), run(Page::stop)));
         } else if rule["disabled"] != true {
-            choices.push(("Run on Existing Mail…", run(Page::run)));
+            choices.push((t("rules.run"), run(Page::run)));
         }
         choices.push((
-            "Edit…",
-            run(|this, rule| this.edit(rule.clone(), "Edit Rule")),
+            t("buttons.edit"),
+            run(|this, rule| this.edit(rule.clone(), t("rules.edit"))),
         ));
-        choices.push(("Move Up", run(|this, rule| this.shift(rule, -1))));
-        choices.push(("Move Down", run(|this, rule| this.shift(rule, 1))));
-        choices.push(("Copy to Share", run(Page::share)));
-        choices.push(("Delete…", run(Page::delete)));
-        row.add_suffix(&ask::menu("view-more-symbolic", "Rule Actions", choices));
-        let editing = run(|this, rule| this.edit(rule.clone(), "Edit Rule"));
+        choices.push((t("rules.moveUp"), run(|this, rule| this.shift(rule, -1))));
+        choices.push((t("rules.moveDown"), run(|this, rule| this.shift(rule, 1))));
+        choices.push((t("common.share"), run(Page::share)));
+        choices.push((t("buttons.delete"), run(Page::delete)));
+        row.add_suffix(&ask::menu("view-more-symbolic", t("common.more"), choices));
+        let editing = run(|this, rule| this.edit(rule.clone(), t("rules.edit")));
         row.connect_activated(move |_| editing());
 
         let drag = gtk::DragSource::builder()
@@ -702,9 +721,9 @@ impl Page {
             match w.core.call("mail.ruleSource", params).await {
                 Ok(result) => {
                     w.window.clipboard().set_text(&str_of(&result, "source"));
-                    w.say_in_front("Rule copied to clipboard");
+                    w.say_in_front(t("rules.shareCopied"));
                 }
-                Err(err) => w.say_in_front(&format!("Couldn't copy the rule: {err}")),
+                Err(err) => w.say_in_front(&because(t("rules.shareFailed"), &err)),
             }
         });
     }
@@ -714,11 +733,16 @@ impl Page {
         let (this, rule) = (self.clone(), rule.clone());
         glib::spawn_future_local(async move {
             let Some(w) = this.w.upgrade() else { return };
-            let body = format!(
-                "{}\n\nThis rule will stop running. Mail it already handled stays as it is.",
-                conditions_text(&rule)
-            );
-            if !ask::confirm(&w.front(), "Delete Rule?", &body, "Delete", true).await {
+            let body = format!("{}\n\n{}", conditions_text(&rule), t("rules.deleteConfirm"));
+            if !ask::confirm(
+                &w.front(),
+                t("rules.delete"),
+                &body,
+                t("buttons.delete"),
+                true,
+            )
+            .await
+            {
                 return;
             }
             let id = str_of(&rule, "id");
@@ -736,7 +760,7 @@ impl Page {
         glib::spawn_future_local(async move {
             let Some(w) = this.w.upgrade() else { return };
             if let Err(err) = w.core.call("mail.stopRule", json!({ "id": id })).await {
-                w.say_in_front(&format!("Couldn't stop the rule: {err}"));
+                w.say_in_front(&err);
             }
             this.read_status().await;
             this.fill();
@@ -755,13 +779,12 @@ impl Page {
                 Ok(found) => found,
                 Err(err) => {
                     this.load().await;
-                    return w.say_in_front(&format!("Couldn't run the rule: {err}"));
+                    return w.say_in_front(&because(t("rules.runFailed"), &err));
                 }
             };
             let count = found["count"].as_u64().unwrap_or(0);
             let without = found["without_body"].as_u64().unwrap_or(0);
-            let skipped = (without > 0)
-                .then(|| format!("Mail not downloaded yet is skipped. Messages: {without}."));
+            let skipped = (without > 0).then(|| tf("rules.runWithoutBody", &[("count", &without)]));
             let (question, serious) = run_question(&rule, count);
             if count == 0 {
                 let nothing = question.to_string();
@@ -775,19 +798,27 @@ impl Page {
             let mut lines = vec![question];
             let folders = run_folders(&rule);
             if !folders.is_empty() {
-                lines.push(format!("Also includes mail in: {}.", folders.join(", ")));
+                lines.push(tf("rules.runFolders", &[("folders", &folders.join(", "))]));
             }
             lines.extend(skipped);
-            let title = "Run on Existing Mail?";
-            if !ask::confirm(&w.front(), title, &lines.join("\n"), "Run", serious).await {
+            let title = t("mcp.approveRunRuleTitle");
+            if !ask::confirm(
+                &w.front(),
+                title,
+                &lines.join("\n"),
+                t("rules.runAction"),
+                serious,
+            )
+            .await
+            {
                 return;
             }
             match w.core.call("mail.runRule", params).await {
-                Ok(started) => w.say_in_front(&format!(
-                    "Applying in the background. Messages: {}",
-                    started["count"].as_u64().unwrap_or(count)
+                Ok(started) => w.say_in_front(&tf(
+                    "rules.runStarted",
+                    &[("count", &started["count"].as_u64().unwrap_or(count))],
                 )),
-                Err(err) => w.say_in_front(&format!("Couldn't run the rule: {err}")),
+                Err(err) => w.say_in_front(&because(t("rules.runFailed"), &err)),
             }
             this.read_status().await;
             this.fill();
@@ -810,29 +841,30 @@ impl Page {
             .css_classes(["card"])
             .build();
         let group = adw::PreferencesGroup::builder()
-            .description("Paste a shared rule")
+            .description(t("rules.importPlaceholder"))
             .build();
         group.add(&scroll);
         let (this, buffer) = (self.clone(), source.buffer());
-        let (dialog, _) = super::feeds::form("Import Rule", "Next", &[&group], move || {
-            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-            let this = this.clone();
-            async move {
-                let Some(w) = this.w.upgrade() else {
-                    return Ok(());
-                };
-                let params = json!({ "source": text.as_str() });
-                let parsed = w.core.call("mail.parseRule", params).await;
-                let rule = parsed
-                    .ok()
-                    .and_then(|parsed| parsed["rules"].get(0).cloned());
-                let Some(rule) = rule else {
-                    return Err("Enter a valid Meron rule to continue.".into());
-                };
-                this.edit(rule, "Import Rule");
-                Ok(())
-            }
-        });
+        let (dialog, _) =
+            super::feeds::form(t("rules.import"), t("chats.next"), &[&group], move || {
+                let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+                let this = this.clone();
+                async move {
+                    let Some(w) = this.w.upgrade() else {
+                        return Ok(());
+                    };
+                    let params = json!({ "source": text.as_str() });
+                    let parsed = w.core.call("mail.parseRule", params).await;
+                    let rule = parsed
+                        .ok()
+                        .and_then(|parsed| parsed["rules"].get(0).cloned());
+                    let Some(rule) = rule else {
+                        return Err(t("rules.importInvalid").into());
+                    };
+                    this.edit(rule, t("rules.import"));
+                    Ok(())
+                }
+            });
         let over = self.dialog.upgrade();
         dialog.present(over.as_ref().map(|d| d.as_dialog()));
     }
@@ -849,25 +881,30 @@ impl Page {
 /// whether it does what can't be taken back.
 fn run_question(rule: &Value, count: u64) -> (String, bool) {
     let sent = rule["sent"] == true;
-    let place = if sent { "Sent" } else { "the Inbox" };
     if count == 0 {
-        return (format!("No matching mail in {place}."), false);
+        let none = if sent {
+            t("rules.runSentNothing")
+        } else {
+            t("rules.runNothing")
+        };
+        return (none.to_string(), false);
     }
-    let only = "Only mail stored on this device is included.";
     let forward = str_of(rule, "forward_to");
     let removes = rule["move_to"] == "trash"
         || (rule["move_to"] == "folder" && !str_of(rule, "folder_account").is_empty());
     let question = if !sent && !forward.is_empty() {
-        format!("Forward matching mail in {place} to {forward}?")
-    } else if rule["move_to"] == "trash" {
-        format!("Move matching mail in {place} to Trash?")
+        tf(
+            "rules.runForwardConfirm",
+            &[("addresses", &forward), ("count", &count)],
+        )
+    } else if !sent && rule["move_to"] == "trash" {
+        tf("rules.runTrashConfirm", &[("count", &count)])
+    } else if sent {
+        tf("rules.runSentConfirm", &[("count", &count)])
     } else {
-        format!("Apply this rule to mail already in {place}?")
+        tf("rules.runConfirm", &[("count", &count)])
     };
-    (
-        format!("{question} Matching messages: {count}. {only}"),
-        removes || (!sent && !forward.is_empty()),
-    )
+    (question, removes || (!sent && !forward.is_empty()))
 }
 
 /// The folders besides the Inbox that a run looks in: those its conditions
@@ -914,13 +951,13 @@ struct Editor {
 }
 
 /// Every action, in the order the rows show them.
-const ACTIONS: &[(&str, &str)] = &[
-    ("tags", "Add Tags"),
-    ("mark_read", "Mark as Read"),
-    ("star", "Star"),
-    ("copy", "Copy To"),
-    ("forward", "Forward To"),
-    ("move", "Move To"),
+const ACTIONS: &[(&str, Msg)] = &[
+    ("tags", msg("rules.addTags")),
+    ("mark_read", msg("notification.actionMarkRead")),
+    ("star", msg("chat.star")),
+    ("copy", msg("rules.copyTo")),
+    ("forward", msg("rules.forwardTo")),
+    ("move", msg("rules.moveTo")),
 ];
 
 fn has_action(rule: &Value, action: &str) -> bool {
@@ -975,13 +1012,15 @@ impl Editor {
             timing: RefCell::new(timing),
             unit: Cell::new(unit),
             conditions: adw::PreferencesGroup::builder()
-                .title("When Mail Matches")
-                .description("With no conditions, a rule takes all mail. In From, To and Subject, separate several values with commas to match any of them. A rule that checks the body waits until the message is downloaded.")
+                .title(t("rules.when"))
+                .description(t("rules.queryHint"))
                 .build(),
-            actions: adw::PreferencesGroup::builder().title("Then").build(),
+            actions: adw::PreferencesGroup::builder()
+                .title(t("rules.then"))
+                .build(),
             timing_group: adw::PreferencesGroup::builder()
-                .title("When to Run")
-                .description("Rules run during sync, so actions can come a little after their time. A read rule’s wait starts when this device sees the mail become read. Age rules also cover older mail already in the Inbox. Running a rule on existing mail applies it at once.")
+                .title(t("rules.timing"))
+                .description(t("rules.timingHint"))
                 .build(),
             shown: RefCell::default(),
             acting: RefCell::new(
@@ -993,7 +1032,7 @@ impl Editor {
             ),
             banner: adw::Banner::new(""),
             save: gtk::Button::builder()
-                .label("Save")
+                .label(t("buttons.save"))
                 .css_classes(["suggested-action"])
                 .build(),
             rule: RefCell::new(rule),
@@ -1055,10 +1094,10 @@ impl Editor {
 
     fn check(&self) {
         let wrong = problem(&self.rule.borrow(), self.scoped.get());
-        let wrong = wrong.or(self.delay().is_none().then_some("Enter how long to wait."));
+        let wrong = wrong.or(self.delay().is_none().then(|| fill_in("rules.wait")));
         self.save.set_sensitive(wrong.is_none());
-        self.banner.set_title(wrong.unwrap_or_default());
         self.banner.set_revealed(wrong.is_some());
+        self.banner.set_title(&wrong.unwrap_or_default());
     }
 
     /// A row to choose among `names`, starting at `at`.
@@ -1087,23 +1126,28 @@ impl Editor {
     fn scope_group(self: &Rc<Self>) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::new();
         let sent = self.rule.borrow()["sent"] == true;
-        let hint = "Runs when mail you send shows up in Sent, whether you sent it from Meron or another app. It can’t be marked read, and can only be moved to another account or Local Folders.";
-        let names = ["Mail I Receive", "Mail I Send"];
-        let direction = self.choice("Run On", &names, sent as usize, |this, picked| {
-            if picked == 1 {
-                for_sent(&mut this.rule.borrow_mut());
-                let rule = this.rule.borrow().clone();
-                this.acting.borrow_mut().retain(|action| {
-                    has_action(&rule, action) || matches!(*action, "tags" | "copy")
-                });
-            } else {
-                this.rule.borrow_mut()["sent"] = json!(false);
-            }
-            this.timing_group.set_visible(picked == 0);
-            this.fill_conditions();
-            this.fill_actions();
-            this.check();
-        });
+        let hint = t("rules.sentHint");
+        let names = [t("rules.direction.received"), t("rules.direction.sent")];
+        let direction = self.choice(
+            t("rules.direction"),
+            &names,
+            sent as usize,
+            |this, picked| {
+                if picked == 1 {
+                    for_sent(&mut this.rule.borrow_mut());
+                    let rule = this.rule.borrow().clone();
+                    this.acting.borrow_mut().retain(|action| {
+                        has_action(&rule, action) || matches!(*action, "tags" | "copy")
+                    });
+                } else {
+                    this.rule.borrow_mut()["sent"] = json!(false);
+                }
+                this.timing_group.set_visible(picked == 0);
+                this.fill_conditions();
+                this.fill_actions();
+                this.check();
+            },
+        );
         direction.set_subtitle(if sent { hint } else { "" });
         direction.connect_selected_notify(move |row| {
             row.set_subtitle(if row.selected() == 1 { hint } else { "" });
@@ -1122,7 +1166,7 @@ impl Editor {
             return group;
         }
         let scope = adw::ExpanderRow::builder()
-            .title("Only Some Accounts")
+            .title(t("rules.selectedAccounts"))
             .show_enable_switch(true)
             .enable_expansion(self.scoped.get())
             .expanded(self.scoped.get())
@@ -1170,14 +1214,14 @@ impl Editor {
             .iter()
             .position(|(timing, _)| *timing == *self.timing.borrow())
             .unwrap_or(0);
-        let names: Vec<&str> = TIMINGS.iter().map(|(_, name)| *name).collect();
+        let names: Vec<&str> = TIMINGS.iter().map(|(_, name)| name.t()).collect();
         let amount = adw::EntryRow::builder()
-            .title("How Long")
+            .title(t("rules.wait"))
             .input_purpose(gtk::InputPurpose::Number)
             .text(self.amount.borrow().as_str())
             .visible(at > 0)
             .build();
-        let units: Vec<&str> = UNITS.iter().map(|(name, _)| *name).collect();
+        let units: Vec<&str> = UNITS.iter().map(|(name, _)| name.t()).collect();
         let unit = gtk::DropDown::from_strings(&units);
         unit.set_selected(self.unit.get() as u32);
         unit.set_valign(gtk::Align::Center);
@@ -1197,7 +1241,7 @@ impl Editor {
                 this.check();
             }
         });
-        let when = self.choice("Run", &names, at, move |this, picked| {
+        let when = self.choice(t("rules.runAction"), &names, at, move |this, picked| {
             let timing = TIMINGS.get(picked).map_or("now", |(timing, _)| timing);
             this.timing.replace(timing.to_string());
             entry.set_visible(timing != "now");
@@ -1234,8 +1278,8 @@ impl Editor {
         };
         let mut shown: Vec<gtk::Widget> = Vec::new();
         if conditions.len() > 1 {
-            let names = ["All Conditions", "Any Condition"];
-            let row = self.choice("Match", &names, any as usize, |this, picked| {
+            let names = [t("rules.match.all"), t("rules.match.any")];
+            let row = self.choice(t("rules.match"), &names, any as usize, |this, picked| {
                 this.set("match_any", json!(picked == 1));
             });
             shown.push(row.upcast());
@@ -1244,7 +1288,7 @@ impl Editor {
             shown.push(self.condition_row(at, condition, sent).upcast());
         }
         let add = adw::ButtonRow::builder()
-            .title("Add Condition")
+            .title(t("rules.addCondition"))
             .start_icon_name("list-add-symbolic")
             .build();
         let this = Rc::downgrade(self);
@@ -1267,15 +1311,15 @@ impl Editor {
         let field = str_of(condition, "field");
         let mut fields: Vec<(&str, &str)> = FIELDS
             .iter()
-            .copied()
+            .map(|(field, name)| (*field, name.t()))
             .filter(|(field, _)| !sent || !(reads_body(field) || *field == "folder"))
             .collect();
         if field == "words" {
-            fields.push(("words", "Search"));
+            fields.push(("words", t("kanban.actions.search")));
         }
         let names: Vec<&str> = fields.iter().map(|(_, name)| *name).collect();
         let what = gtk::DropDown::from_strings(&names);
-        what.set_tooltip_text(Some("Condition"));
+        what.set_tooltip_text(Some(t("rules.field")));
         let picked = fields.iter().position(|(known, _)| *known == field);
         what.set_selected(picked.unwrap_or(0) as u32);
         let known: Vec<String> = fields.iter().map(|(field, _)| field.to_string()).collect();
@@ -1306,20 +1350,20 @@ impl Editor {
 
         let comparisons: &[&str] = if is_text(&field) {
             &[
-                "contains",
-                "doesn’t contain",
-                "matches pattern",
-                "doesn’t match pattern",
+                t("rules.op.contains"),
+                t("rules.op.notContains"),
+                t("rules.op.matches"),
+                t("rules.op.notMatches"),
             ]
         } else if field == "words" {
-            &["matches", "doesn’t match"]
+            &[t("rules.op.matches"), t("rules.op.notMatches")]
         } else if is_valued(&field) {
-            &["is", "isn’t"]
+            &[t("rules.op.is"), t("rules.op.isNot")]
         } else {
-            &["yes", "no"]
+            &[t("rules.op.yes"), t("rules.op.no")]
         };
         let how = gtk::DropDown::from_strings(comparisons);
-        how.set_tooltip_text(Some("Comparison"));
+        how.set_tooltip_text(Some(t("rules.op")));
         let regex = condition["regex"] == true && is_text(&field);
         how.set_selected(u32::from(regex) * 2 + u32::from(condition["negate"] == true));
         let this = Rc::downgrade(self);
@@ -1334,7 +1378,7 @@ impl Editor {
 
         let remove = gtk::Button::builder()
             .icon_name("window-close-symbolic")
-            .tooltip_text("Remove Condition")
+            .tooltip_text(t("rules.removeCondition"))
             .css_classes(["flat", "circular"])
             .build();
         let this = Rc::downgrade(self);
@@ -1362,10 +1406,10 @@ impl Editor {
             let value = gtk::Entry::builder()
                 .text(str_of(condition, "value"))
                 .placeholder_text(match field.as_str() {
-                    "folder" => "Folder name",
-                    "tag" => "Tag",
-                    "from" | "to" => "Name or address",
-                    _ => "Text",
+                    "folder" => t("folders.namePlaceholder"),
+                    "tag" => t("rules.field.tag"),
+                    "from" | "to" => t("composer.placeholders.recipient"),
+                    _ => t("composer.link.text"),
                 })
                 .hexpand(true)
                 .build();
@@ -1382,8 +1426,8 @@ impl Editor {
         }
         let options = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         for (key, name, fits) in [
-            ("ignore_accents", "Ignore Accents", is_text(&field)),
-            ("skip_quoted", "Skip Quoted Text", reads_body(&field)),
+            ("ignore_accents", t("rules.ignoreAccents"), is_text(&field)),
+            ("skip_quoted", t("rules.skipQuoted"), reads_body(&field)),
         ] {
             if !fits {
                 continue;
@@ -1419,7 +1463,7 @@ impl Editor {
         let sent = self.rule.borrow()["sent"] == true;
         let possible: Vec<(&'static str, &'static str)> = ACTIONS
             .iter()
-            .copied()
+            .map(|(action, name)| (*action, name.t()))
             .filter(|(action, _)| !sent || !matches!(*action, "mark_read" | "forward"))
             .collect();
         let acting = self.acting.borrow().clone();
@@ -1443,8 +1487,10 @@ impl Editor {
             })
             .collect();
         if !addable.is_empty() {
-            let row = adw::ActionRow::builder().title("Add Action").build();
-            let menu = ask::menu("list-add-symbolic", "Add Action", addable);
+            let row = adw::ActionRow::builder()
+                .title(t("rules.addAction"))
+                .build();
+            let menu = ask::menu("list-add-symbolic", t("rules.addAction"), addable);
             row.add_suffix(&menu);
             row.set_activatable_widget(Some(&menu));
             shown.push(row.upcast());
@@ -1471,7 +1517,7 @@ impl Editor {
         let rule = self.rule.borrow().clone();
         let remove = gtk::Button::builder()
             .icon_name("window-close-symbolic")
-            .tooltip_text("Remove Action")
+            .tooltip_text(t("rules.removeAction"))
             .valign(gtk::Align::Center)
             .css_classes(["flat", "circular"])
             .build();
@@ -1491,7 +1537,7 @@ impl Editor {
             };
             let entry = adw::EntryRow::builder()
                 .title(if action == "tags" {
-                    "Add Tags, Separated by Commas"
+                    t("rules.tags")
                 } else {
                     name
                 })
@@ -1499,7 +1545,7 @@ impl Editor {
                 .build();
             entry.add_suffix(&remove);
             if action == "forward" {
-                entry.set_tooltip_text(Some("Sent from the account the mail arrived in, with the original attached. Meron forwards only while it syncs on this device."));
+                entry.set_tooltip_text(Some(t("rules.forwardHint")));
                 self.w.suggest_recipients(&entry, String::new);
             }
             let this = Rc::downgrade(self);
@@ -1526,7 +1572,7 @@ impl Editor {
             .build();
         if matches!(action, "copy" | "move") {
             let target = if !has_action(&rule, action) {
-                "Choose a Folder".to_string()
+                t("rules.chooseFolder").to_string()
             } else if action == "copy" {
                 self.w.target_text(
                     &str_of(&rule, "copy_account"),
@@ -1539,14 +1585,14 @@ impl Editor {
                 let local = rule["folder_account"] == "local";
                 row.set_subtitle(if rule["move_to"] == "trash" {
                     if list(&rule["conditions"]).iter().any(is_set) {
-                        "Matching mail goes to Trash without asking."
+                        t("rules.trashHint")
                     } else {
-                        "All matching mail goes to Trash without asking."
+                        t("rules.trashAllHint")
                     }
                 } else if rule["move_to"] == "folder" && local {
-                    "Meron saves the mail on this computer, then moves the server original to Trash."
+                    t("rules.localMoveHint")
                 } else if rule["sent"] == true && rule["move_to"] == "folder" {
-                    "Meron copies the mail to that account and checks the copy is there before moving the original to Trash."
+                    t("rules.sentMoveHint")
                 } else {
                     ""
                 });
@@ -1570,13 +1616,26 @@ impl Editor {
         let this = self.clone();
         glib::spawn_future_local(async move {
             let title = if action == "copy" {
-                "Copy To"
+                t("rules.copyTo")
             } else {
-                "Move To"
+                t("rules.moveTo")
             };
             if action == "move" && this.rule.borrow()["sent"] != true {
-                let names = ["Archive", "Trash", "Another Folder…"].map(String::from);
-                let picked = ask::choose(&this.w.front(), title, "", &names, None, "Choose").await;
+                let names = [
+                    t("notification.actionArchive"),
+                    t("folders.roles.trash"),
+                    t("sync.folder.choose"),
+                ]
+                .map(String::from);
+                let picked = ask::choose(
+                    &this.w.front(),
+                    title,
+                    "",
+                    &names,
+                    None,
+                    t("buttons.select"),
+                )
+                .await;
                 match picked {
                     Some(at @ (0 | 1)) => {
                         {
@@ -1627,8 +1686,7 @@ impl Editor {
             .filter(|id| self.scoped.get() && self.w.account(id).is_some())
             .collect();
         if self.scoped.get() && accounts.is_empty() {
-            self.banner
-                .set_title("Choose the accounts this rule runs on.");
+            self.banner.set_title(&fill_in("rules.selectedAccounts"));
             self.banner.set_revealed(true);
             return;
         }
@@ -1664,16 +1722,14 @@ impl Editor {
                     }
                 }
                 Ok(false) => {
-                    this.banner.set_title("This rule may have changed while you were editing it. Saving again replaces the newer version.");
+                    this.banner.set_title(t("rules.editConflict"));
                     this.banner.set_revealed(true);
                 }
                 Err(err) => {
                     // The core says what is wrong with a pattern.
                     let text = match err.split_once("pattern is invalid: ") {
-                        Some((_, why)) => {
-                            format!("This pattern isn’t a valid regular expression: {}", why.trim())
-                        }
-                        None => "A rule needs at least one action, and its tags and forwarding addresses must be valid.".into(),
+                        Some((_, why)) => because(t("rules.invalidPattern"), &why.trim()),
+                        None => t("rules.invalid").into(),
                     };
                     this.banner.set_title(&text);
                     this.banner.set_revealed(true);
@@ -1710,7 +1766,7 @@ mod tests {
         ]);
         assert_eq!(
             conditions_text(&rule),
-            "From: bob@example.org · Not Subject: /^re/ · Has Attachment"
+            "From: bob@example.org · not Subject: /^re/ · Has attachment"
         );
         rule["match_any"] = json!(true);
         assert!(conditions_text(&rule).starts_with("Any of: "));

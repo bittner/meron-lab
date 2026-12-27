@@ -19,4 +19,9 @@ fn main() {
         "data/wallpapers.gresource.xml",
         "wallpapers.gresource",
     );
+    glib_build_tools::compile_resources(
+        &[root.join("locales")],
+        "data/locales.gresource.xml",
+        "locales.gresource",
+    );
 }

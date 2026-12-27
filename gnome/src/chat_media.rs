@@ -3,6 +3,7 @@
 
 use super::chat_pane::Pane;
 use super::chats::{kind_text, service_name};
+use super::i18n::{because, t, tf};
 use super::{Window, label, str_of};
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -196,7 +197,7 @@ impl MediaView {
                 .child(
                     &adw::ButtonContent::builder()
                         .icon_name("view-conceal-symbolic")
-                        .label("Hidden. Click to show it.")
+                        .label(t("chats.coveredMedia"))
                         .build(),
                 )
                 .build();
@@ -298,9 +299,9 @@ impl MediaView {
                 "dialog-error-symbolic"
             });
             button.set_tooltip_text(Some(if failed.is_empty() {
-                "Download"
+                t("chats.download")
             } else {
-                "Couldn’t be downloaded. Click to try again."
+                t("chats.downloadFailed")
             }));
         }
         let this = Rc::downgrade(self);
@@ -325,7 +326,7 @@ impl MediaView {
         let file = self.file.borrow().clone();
         let mime = str_of(media, "mime");
         let kind = match kind_text(&str_of(media, "kind")) {
-            "" => "File",
+            "" => t("chats.mediaFile"),
             kind => kind,
         };
         let name = match str_of(media, "name") {
@@ -344,7 +345,7 @@ impl MediaView {
         let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
         words.append(&label(&name, &[]));
         if !failed.is_empty() {
-            let says = "Couldn’t be downloaded. Click to try again.";
+            let says = t("chats.downloadFailed");
             words.append(&label(says, &["caption", "error"]));
         } else if !details.is_empty() {
             words.append(&label(&details.join(" · "), &["caption", "dim-label"]));
@@ -377,11 +378,11 @@ impl MediaView {
                 .map(|pane| pane.service())
                 .unwrap_or_default();
             button.set_tooltip_text(Some(&if paused {
-                "This account is paused. Resume it to download this.".to_string()
+                t("chats.pausedMedia").to_string()
             } else {
-                format!(
-                    "Open it in {}: Meron can’t show its attachments yet.",
-                    service_name(&service)
+                tf(
+                    "chats.mediaElsewhere",
+                    &[("service", &service_name(&service))],
                 )
             }));
         }
@@ -460,7 +461,7 @@ impl Window {
         });
         let got = self.core.call("chat.download", params).await?;
         match str_of(&got, "file") {
-            file if file.is_empty() => Err("it isn't there".to_string()),
+            file if file.is_empty() => Err(t("mobile.status.attachmentNotCached").to_string()),
             file => Ok(file),
         }
     }
@@ -482,7 +483,7 @@ impl Window {
             };
             match key {
                 Ok(key) => w.save_attachment(&key, &name_of(&media, message, &key)),
-                Err(err) => w.say(&format!("Couldn't download it: {err}")),
+                Err(err) => w.say(&because(t("common.downloadFailed"), &err)),
             }
         });
     }

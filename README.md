@@ -86,8 +86,8 @@ MERON_PROFILE=meron-gnome ./meron-gnome-linux-amd64.AppImage
   instead of this computer: sign in under Advanced › Meron Servers in Settings
 
 It has nearly everything Meron's desktop app has; see the
-[full comparison](docs/features.md). Not there yet: languages other than
-English.
+[full comparison](docs/features.md). It takes its text from Meron's
+translations, in the system's language or the one chosen in Settings.
 
 With a server open, the app offers what the server does. Feeds, encryption,
 sync between devices, CalDAV and CardDAV accounts, local folders and access for

@@ -4,6 +4,7 @@
 
 use super::calendars::dot;
 use super::contacts::Book;
+use super::i18n::{date, t};
 use super::{Window, label, scrolled, str_of};
 use crate::here::SIDE_PANEL;
 use crate::task_editor::{self, Fields};
@@ -125,7 +126,7 @@ impl Panels {
         // Contacts: a search over everyone Meron knows, from address books
         // and from mail.
         let contacts_search = gtk::SearchEntry::builder()
-            .placeholder_text("Search contacts")
+            .placeholder_text(t("contacts.search"))
             .build();
         contacts_search.add_css_class("panel-search");
         let contacts_list = gtk::ListBox::new();
@@ -133,21 +134,21 @@ impl Panels {
         let contacts_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         contacts_box.append(&contacts_search);
         let contacts_books = gtk::DropDown::builder()
-            .model(&gtk::StringList::new(&["All Contacts"]))
-            .tooltip_text("Address Book")
+            .model(&gtk::StringList::new(&[t("contacts.allContacts")]))
+            .tooltip_text(t("contacts.addressBooks"))
             .factory(&super::contacts::short_names())
             .css_classes(["panel-choice"])
             .build();
         contacts_box.append(&contacts_books);
         contacts_box.append(&scrolled(&contacts_list));
-        let new_contact = icon_button("list-add-symbolic", "New Contact");
+        let new_contact = icon_button("list-add-symbolic", t("contacts.newContact"));
         new_contact.set_visible(contacts_kept);
         new_contact.set_action_name(Some("win.new-contact"));
-        let manage = icon_button("emblem-system-symbolic", "Address Books");
+        let manage = icon_button("emblem-system-symbolic", t("contacts.addressBooks"));
         manage.set_action_name(Some("win.address-books"));
         let contacts = panel_page(
             "system-users-symbolic",
-            &label("Contacts", &["heading"]),
+            &label(t("contacts.title"), &["heading"]),
             &[new_contact.upcast(), manage.upcast()],
             &contacts_box,
         );
@@ -162,14 +163,14 @@ impl Panels {
         calendar_box.append(&mini);
         calendar_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         calendar_box.append(&scrolled(&agenda));
-        let new_event = icon_button("list-add-symbolic", "New Event");
+        let new_event = icon_button("list-add-symbolic", t("calendar.newEvent"));
         new_event.set_action_name(Some("win.new-event"));
         let calendar_actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let expand = icon_button("view-fullscreen-symbolic", "Open Full Calendar");
+        let expand = icon_button("view-fullscreen-symbolic", t("calendar.openFullCalendar"));
         expand.set_action_name(Some("win.calendar-full"));
         let calendar = panel_page(
             "x-office-calendar-symbolic",
-            &label("Calendar", &["heading"]),
+            &label(t("calendar.title"), &["heading"]),
             &[
                 new_event.upcast(),
                 calendar_actions.clone().upcast(),
@@ -181,7 +182,7 @@ impl Panels {
         // Tasks: the default list, a field to add to it, and the done ones
         // folded away at the bottom.
         let tasks_entry = gtk::Entry::builder()
-            .placeholder_text("Add a task")
+            .placeholder_text(t("tasks.addTask"))
             .primary_icon_name("list-add-symbolic")
             .build();
         tasks_entry.add_css_class("panel-search");
@@ -200,7 +201,7 @@ impl Panels {
             .child(&done_list)
             .build();
         let done_expander = gtk::Expander::builder()
-            .label("Completed")
+            .label(t("tasks.completed"))
             .child(&done_scroll)
             .build();
         done_expander.add_css_class("task-done-section");
@@ -242,26 +243,26 @@ impl Panels {
             .connect_page_size_notify(move |_| on_resize());
         done_expander.connect_expanded_notify(move |_| later());
         let list_menu = gio::Menu::new();
-        list_menu.append(Some("Rename List…"), Some("win.task-list-rename"));
-        list_menu.append(Some("Move List Up"), Some("win.task-list-up"));
-        list_menu.append(Some("Move List Down"), Some("win.task-list-down"));
-        list_menu.append(Some("Clear Completed"), Some("win.task-list-clear"));
-        list_menu.append(Some("Delete List"), Some("win.task-list-delete"));
+        list_menu.append(Some(t("tasks.renameList")), Some("win.task-list-rename"));
+        list_menu.append(Some(t("rules.moveUp")), Some("win.task-list-up"));
+        list_menu.append(Some(t("tasks.moveDown")), Some("win.task-list-down"));
+        list_menu.append(Some(t("tasks.clearCompleted")), Some("win.task-list-clear"));
+        list_menu.append(Some(t("tasks.deleteList")), Some("win.task-list-delete"));
         let list_button = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
-            .tooltip_text("List Actions")
+            .tooltip_text(t("common.more"))
             .menu_model(&list_menu)
             .build();
         list_button.add_css_class("flat");
         let tasks_toasts = adw::ToastOverlay::new();
         tasks_toasts.set_child(Some(&tasks_box));
-        let tasks_title = label("Tasks", &["heading"]);
+        let tasks_title = label(t("tasks.title"), &["heading"]);
         let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         title_line.append(&tasks_title);
         title_line.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
         let tasks_switch = gtk::MenuButton::builder()
             .child(&title_line)
-            .tooltip_text("Switch List")
+            .tooltip_text(t("tasks.title"))
             .css_classes(["flat"])
             .build();
         let tasks = panel_page(
@@ -281,18 +282,18 @@ impl Panels {
 
         // The full calendar. Its header has the month and the way back to the
         // panel.
-        let today = gtk::Button::with_label("Today");
-        let previous = icon_button("go-previous-symbolic", "Previous Month");
-        let next = icon_button("go-next-symbolic", "Next Month");
-        let restore = icon_button("view-restore-symbolic", "Show in Side Panel");
+        let today = gtk::Button::with_label(t("calendar.today"));
+        let previous = icon_button("go-previous-symbolic", t("calendar.previousMonth"));
+        let next = icon_button("go-next-symbolic", t("calendar.nextMonth"));
+        let restore = icon_button("view-restore-symbolic", t("calendar.openInSidePanel"));
         restore.set_action_name(Some("win.calendar-panel"));
         let add_label = adw::ButtonContent::builder()
             .icon_name("list-add-symbolic")
-            .label("New Event")
+            .label(t("calendar.newEvent"))
             .build();
         let add = gtk::Button::builder()
             .child(&add_label)
-            .tooltip_text("New Event")
+            .tooltip_text(t("calendar.newEvent"))
             .action_name("win.new-event")
             .css_classes(["suggested-action"])
             .build();
@@ -318,7 +319,7 @@ impl Panels {
         let view = adw::ToggleGroup::builder()
             .valign(gtk::Align::Center)
             .build();
-        for (name, title) in [("month", "Month"), ("week", "Week")] {
+        for (name, title) in [("month", t("calendar.month")), ("week", t("calendar.week"))] {
             view.add(adw::Toggle::builder().name(name).label(title).build());
         }
         let weekdays = gtk::Box::builder().homogeneous(true).build();
@@ -326,7 +327,7 @@ impl Panels {
         let monday = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
         for offset in 0..7 {
             let name = label(
-                &(monday + Duration::days(offset)).format("%a").to_string(),
+                &date(monday + Duration::days(offset), "%a"),
                 &["caption-heading", "dim-label"],
             );
             weekdays.append(&name);
@@ -804,10 +805,10 @@ impl Window {
                 if offset > 0 && on.is_empty() {
                     continue;
                 }
-                let name = day.format("%A, %-d %b").to_string();
+                let name = date(day, "%A, %-d %b");
                 let heading = label(
                     &if day == today {
-                        format!("Today · {name}")
+                        format!("{} · {name}", t("calendar.today"))
                     } else {
                         name
                     },
@@ -819,7 +820,7 @@ impl Window {
                 heading.add_css_class("agenda-day");
                 agenda.append(&heading);
                 if on.is_empty() {
-                    let free = label("Nothing scheduled", &["caption", "dim-label"]);
+                    let free = label(t("calendar.nothingScheduled"), &["caption", "dim-label"]);
                     free.add_css_class("agenda-row");
                     agenda.append(&free);
                 }
@@ -879,7 +880,7 @@ impl Window {
                 .and_then(|lists| lists.iter().find(|list| str_of(list, "id") == list_id));
             let title = list
                 .map(|list| str_of(list, "title"))
-                .unwrap_or("Tasks".into());
+                .unwrap_or(t("tasks.title").into());
             self.panels
                 .date_only
                 .set(list.is_some_and(|list| str_of(list, "provider") == "google"));
@@ -948,7 +949,7 @@ impl Window {
             );
             self.panels
                 .done_expander
-                .set_label(Some(&format!("Completed ({done})")));
+                .set_label(Some(&format!("{} ({done})", t("tasks.completed"))));
             self.panels.done_expander.set_visible(done > 0);
             if let Some((_, _, editor)) = self.panels.editor.borrow().as_ref() {
                 editor.moving.set(false);
@@ -974,15 +975,18 @@ impl Window {
         } else {
             &self.toasts
         };
-        toasts.add_toast(adw::Toast::new(err));
+        let toast = adw::Toast::new(err);
+        toast.set_use_markup(false);
+        toasts.add_toast(toast);
     }
 
     /// Shows a notice over My Tasks, with an Undo when the change can be
     /// taken back. Undone, the core's "tasks.changed" redraws the list.
     pub fn notify(self: &Rc<Self>, notice: Notice) {
-        let toast = adw::Toast::new(notice.text);
+        let toast = adw::Toast::new(&notice.text);
+        toast.set_use_markup(false);
         if let Some((method, params)) = notice.undo {
-            toast.set_button_label(Some("Undo"));
+            toast.set_button_label(Some(t("buttons.undo")));
             let w = self.clone();
             toast.connect_button_clicked(move |_| {
                 let w = w.clone();
@@ -1027,10 +1031,12 @@ impl Window {
                 day < today
             };
             let (mut text_due, class) = match day {
-                day if overdue => (day.format("%a, %-d %b").to_string(), "error"),
-                day if day == today => ("Today".to_string(), "accent"),
-                day if day == today + Duration::days(1) => ("Tomorrow".to_string(), "dim-label"),
-                day => (day.format("%a, %-d %b").to_string(), "dim-label"),
+                day if overdue => (date(day, "%a, %-d %b"), "error"),
+                day if day == today => (t("calendar.today").to_string(), "accent"),
+                day if day == today + Duration::days(1) => {
+                    (t("scheduled.tomorrow").to_string(), "dim-label")
+                }
+                day => (date(day, "%a, %-d %b"), "dim-label"),
             };
             if let Some(time) = task_editor::due_time(due, has_time) {
                 text_due.push_str(&time.format(", %H:%M").to_string());
@@ -1159,7 +1165,7 @@ impl Window {
         // the end of its title rather than taking a column of its own.
         let delete = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
-            .tooltip_text("Delete Task")
+            .tooltip_text(t("tasks.deleteTask"))
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
             .build();
@@ -1287,7 +1293,7 @@ fn agenda_row(item: &Value, day: NaiveDate, color: Option<String>) -> gtk::Box {
     let end = item["end"].as_i64().unwrap_or(0);
     let task = item["source"].as_str() == Some("task");
     let when = if item["all_day"].as_bool().unwrap_or(false) {
-        "All day".to_string()
+        t("invite.allDay").to_string()
     } else if task || end <= start {
         clock(start)
     } else {
@@ -1394,7 +1400,7 @@ fn short_day(unix: i64) -> String {
     Local
         .timestamp_opt(unix, 0)
         .single()
-        .map(|when| when.format("%-d %b").to_string())
+        .map(|when| date(when, "%-d %b"))
         .unwrap_or_default()
 }
 

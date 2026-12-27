@@ -1,6 +1,7 @@
 //! How accounts connect: through a proxy of their own or the app's, and to a
 //! server whose certificate the user looked at and accepted.
 
+use super::i18n::{because, t, tf};
 use super::{Window, ask, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -76,8 +77,8 @@ impl Window {
     pub fn app_proxy_group(self: &Rc<Self>, current: &Value) -> adw::PreferencesGroup {
         let w = Rc::downgrade(self);
         proxy_group(
-            "Accounts can choose otherwise in their own settings",
-            &["No Proxy", "HTTP", "SOCKS5"],
+            "",
+            &[t("settings.network.modeDirect"), "HTTP", "SOCKS5"],
             &APP_WAYS,
             current,
             Rc::new(move |proxy| {
@@ -93,7 +94,12 @@ impl Window {
         let (w, id) = (Rc::downgrade(self), str_of(account, "id"));
         proxy_group(
             "",
-            &["Same as the App", "No Proxy", "HTTP", "SOCKS5"],
+            &[
+                t("mobile.android.widgetColorsApp"),
+                t("settings.network.modeDirect"),
+                "HTTP",
+                "SOCKS5",
+            ],
             &WAYS,
             &account["proxy"],
             Rc::new(move |proxy| {
@@ -116,22 +122,22 @@ impl Window {
     ) -> Vec<gtk::Widget> {
         let mut rows = Vec::new();
         for (title, protocol, pin) in [
-            ("Incoming Mail", "imap", "cert_pin"),
-            ("Outgoing Mail", "smtp", "smtp_cert_pin"),
+            (t("accounts.fields.imapHost"), "imap", "cert_pin"),
+            (t("accounts.fields.smtpHost"), "smtp", "smtp_cert_pin"),
         ] {
             let host = str_of(account, &format!("{protocol}_host"));
             let pinned = !str_of(account, pin).is_empty();
             let row = adw::ActionRow::builder()
                 .title(title)
                 .subtitle(if pinned {
-                    format!("{host} — accepted by you")
+                    tf("settings.account.certificateAccepted", &[("host", &host)])
                 } else {
                     host
                 })
                 .use_markup(false)
                 .build();
             let check = gtk::Button::builder()
-                .label("Check…")
+                .label(t("accounts.certificate.show"))
                 .valign(gtk::Align::Center)
                 .build();
             let (w, id, line) = (Rc::downgrade(self), str_of(account, "id"), row.downgrade());
@@ -150,7 +156,10 @@ impl Window {
                             && let Some(line) = line.upgrade()
                         {
                             let host = servers.host(protocol);
-                            line.set_subtitle(&format!("{host} — accepted by you"));
+                            line.set_subtitle(&tf(
+                                "settings.account.certificateAccepted",
+                                &[("host", &host)],
+                            ));
                         }
                     }
                     button.set_sensitive(true);
@@ -179,7 +188,7 @@ impl Window {
             } else {
                 "cert_pin"
             };
-            let refused = || "the server's certificate isn't trusted".to_string();
+            let refused = || t("accounts.certificate.title").to_string();
             // Refused even as accepted: it changed under us.
             if connect[pin].is_string() {
                 return Err(refused());
@@ -198,7 +207,7 @@ impl Window {
         let found = match self.core.call("account.probeCert", probe).await {
             Ok(found) => found["certificate"].clone(),
             Err(err) => {
-                self.say_in_front(&format!("Couldn't read the certificate: {err}"));
+                self.say_in_front(&because(t("mobile.status.certificateReadFailed"), &err));
                 return None;
             }
         };
@@ -214,9 +223,9 @@ impl Window {
         );
         ask::confirm(
             &self.front(),
-            "Accept This Certificate?",
+            t("accounts.certificate.title"),
             &body,
-            "_Accept",
+            t("invite.accept"),
             false,
         )
         .await
@@ -280,22 +289,22 @@ fn proxy_group(
     save: Rc<dyn Fn(Value)>,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .title("Proxy")
+        .title(t("settings.network.proxy"))
         .description(description)
         .build();
     let mode = str_of(current, "mode");
     let at = ways.iter().position(|way| *way == mode).unwrap_or(0);
     let choice = adw::ComboRow::builder()
-        .title("Connect Through")
+        .title(t("settings.network.proxy"))
         .model(&gtk::StringList::new(names))
         .selected(at as u32)
         .build();
     let host = adw::EntryRow::builder()
-        .title("Server")
+        .title(t("settings.calendars.server"))
         .text(str_of(current, "host"))
         .build();
     let port = adw::SpinRow::with_range(1.0, 65535.0, 1.0);
-    port.set_title("Port");
+    port.set_title(t("accounts.fields.port"));
     port.set_value(
         current["port"]
             .as_f64()
@@ -303,15 +312,15 @@ fn proxy_group(
             .unwrap_or(1080.0),
     );
     let user = adw::EntryRow::builder()
-        .title("Username (Optional)")
+        .title(t("accounts.fields.username"))
         .text(str_of(current, "username"))
         .build();
     let password = adw::PasswordEntryRow::builder()
-        .title("Password (Optional)")
+        .title(t("profiles.password"))
         .text(str_of(current, "password"))
         .build();
     let apply = adw::ButtonRow::builder()
-        .title("Use This Proxy")
+        .title(t("buttons.save"))
         .sensitive(false)
         .build();
     group.add(&choice);

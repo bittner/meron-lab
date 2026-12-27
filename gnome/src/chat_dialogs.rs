@@ -2,6 +2,7 @@
 //! verified, beginning a chat, who is in one, and where a message goes on to.
 
 use super::chats::{self, ChatKey, can_compare, key_of, or_unknown, service_name};
+use super::i18n::{t, tf};
 use super::{Window, ask, label, scrolled, str_of};
 use crate::sync_setup::qr_code;
 use adw::prelude::*;
@@ -120,21 +121,13 @@ fn answer_form(
 fn field_of(step: &Value) -> Option<(&'static str, &'static str)> {
     Some(match step["kind"].as_str()? {
         // Asked for as a code, which it isn't to the user.
-        "code" if step["detail"] == "recovery" => {
-            ("Recovery Key", "That recovery key isn’t right.")
-        }
-        "server" => (
-            "Homeserver or Matrix ID",
-            "There is no Matrix server by that name.",
-        ),
-        "username" => ("Username", "Enter your username."),
-        "browser" => (
-            "Address of the Last Page",
-            "That address isn’t from the end of signing in.",
-        ),
-        "phone" => ("Phone Number", "That isn’t a valid phone number."),
-        "code" => ("Code", "That code isn’t right."),
-        "password" => ("Password", "That password isn’t right."),
+        "code" if step["detail"] == "recovery" => (t("chats.recovery"), t("chats.wrongRecovery")),
+        "server" => (t("chats.server"), t("chats.wrongServer")),
+        "username" => (t("accounts.fields.username"), t("chats.wrongUsername")),
+        "browser" => (t("chats.callback"), t("chats.wrongCallback")),
+        "phone" => (t("chats.phone"), t("chats.wrongPhone")),
+        "code" => (t("chats.code"), t("chats.wrongCode")),
+        "password" => (t("accounts.fields.password"), t("chats.wrongPassword")),
         _ => return None,
     })
 }
@@ -143,36 +136,30 @@ fn field_of(step: &Value) -> Option<(&'static str, &'static str)> {
 fn step_note(service: &str, step: &Value) -> String {
     let (name, detail) = (service_name(service), str_of(step, "detail"));
     match step["kind"].as_str().unwrap_or_default() {
-        "phone" => "With the country code, as in +1 555 0100.".to_string(),
-        "server" => "Where your account is, as in matrix.org, or your full ID, as in \
-                     @you:example.org."
-            .to_string(),
-        "username" => "Your name on this server.".to_string(),
-        "browser" => "If that page ends in an error, paste its address here.".to_string(),
+        "phone" => t("chats.phoneHint").to_string(),
+        "server" => t("chats.serverHint").to_string(),
+        "username" => t("chats.usernameHint").to_string(),
+        "browser" => t("chats.callbackHint").to_string(),
         "code" => match detail.as_str() {
-            "app" => "Telegram sent a code to your other devices.",
-            "sms" => "A code was sent to your phone in a text message.",
-            "call" => "You will get a call with the code.",
-            "email" => "A code was sent to your email address.",
-            "recovery" => {
-                "Your account keeps older messages locked. Enter its recovery key, or the \
-                 passphrase for it, to read them here and to have others trust Meron with new \
-                 ones. In Element it is under Settings → Encryption."
-            }
-            _ => "Enter the code you were sent.",
+            "app" => t("chats.codeApp"),
+            "sms" => t("chats.codeSms"),
+            "call" => t("chats.codeCall"),
+            "email" => t("chats.codeEmail"),
+            "recovery" => t("chats.recoveryHint"),
+            _ => t("chats.codeOther"),
         }
         .to_string(),
         "password" => {
             let mut says = if service == "matrix" {
-                format!("The password of your {name} account.")
+                tf("chats.plainPassword", &[("service", &name)])
             } else {
-                format!(
-                    "Almost done. Enter your {name} two-step verification password: the one you \
-                     set in {name}, not a login code."
-                )
+                tf("chats.passwordNote", &[("service", &name)])
             };
             if !detail.is_empty() {
-                says.push_str(&format!(" Hint: {detail}"));
+                says.push_str(&format!(
+                    "\n{}",
+                    tf("chats.passwordHint", &[("hint", &detail)])
+                ));
             }
             says
         }
@@ -182,24 +169,18 @@ fn step_note(service: &str, step: &Value) -> String {
 
 fn resend_text(left: u64) -> String {
     match left {
-        0 => "Send Another Code".to_string(),
-        left => format!("Send Another Code in {left} s"),
+        0 => t("chats.resendCode").to_string(),
+        left => tf("chats.resendCodeIn", &[("seconds", &left)]),
     }
 }
 
 /// What a service's names for the failures people meet here mean.
 fn failure_text(error: &str) -> String {
     let known = [
-        (
-            "CODE_EXPIRED",
-            "That code has expired. Ask for another one.",
-        ),
-        (
-            "SEND_CODE_UNAVAILABLE",
-            "There is no other way left to send you a code. Try again later.",
-        ),
-        ("FLOOD", "Too many tries. Wait a while, then try again."),
-        ("NUMBER_BANNED", "The service has banned this phone number."),
+        ("CODE_EXPIRED", t("sync.addDevice.expired")),
+        ("SEND_CODE_UNAVAILABLE", t("chats.noOtherCode")),
+        ("FLOOD", t("chats.tooManyTries")),
+        ("NUMBER_BANNED", t("chats.numberBanned")),
     ];
     let known = known.iter().find(|(name, _)| error.contains(name));
     known.map_or(error, |(_, says)| says).to_string()
@@ -285,12 +266,14 @@ impl SignIn {
             // Cancelled meanwhile: the account is there, but the dialog may
             // be on to something else.
             if self.turn.get() != turn {
-                self.w.say_in_front("Chat account connected");
+                self.w
+                    .say_in_front(t("mobile.status.accountConnectedUnnamed"));
                 return;
             }
             (self.on_done)();
             if self.w.settings_open() {
-                self.w.say_in_front("Chat account connected");
+                self.w
+                    .say_in_front(t("mobile.status.accountConnectedUnnamed"));
             } else {
                 self.w.show_chats_of(&str_of(&next, "attempt"));
             }
@@ -374,7 +357,7 @@ impl SignIn {
                     let same =
                         next["kind"] == this.step.borrow()["kind"] && field_of(&next) == asked;
                     if same && !resent {
-                        let unknown = "This way of signing in isn’t supported yet.";
+                        let unknown = t("chats.unsupportedStep");
                         let wrong = asked.map_or(unknown, |(_, wrong)| wrong);
                         this.error.replace(wrong.to_string());
                     }
@@ -437,7 +420,10 @@ impl SignIn {
             let spinner = adw::Spinner::new();
             spinner.set_size_request(32, 32);
             self.body.append(&spinner);
-            let says = format!("Connecting to {}…", service_name(&self.service));
+            let says = tf(
+                "chats.connecting",
+                &[("service", &service_name(&self.service))],
+            );
             let says = label(&says, &["dim-label"]);
             says.set_halign(gtk::Align::Center);
             self.body.append(&says);
@@ -445,26 +431,24 @@ impl SignIn {
         if kind == "qr" {
             self.body.append(&note(
                 if self.service == "signal" {
-                    "On your phone, open Signal, then Settings → Linked devices → Link new \
-                     device, and scan this."
+                    t("chats.qrSignal")
                 } else {
-                    "On your phone, open Telegram, then Settings → Devices → Add Device, and \
-                     scan this."
+                    t("chats.qrTelegram")
                 },
                 &[],
             ));
-            match qr_code(&str_of(&step, "detail"), "Sign-in code as a QR code") {
+            match qr_code(&str_of(&step, "detail"), t("chats.useQr")) {
                 Some(code) => self.body.append(&code),
                 None => self
                     .body
-                    .append(&note("The code is too long to show.", &["error"])),
+                    .append(&note(t("sync.addDevice.qrUnavailable"), &["error"])),
             }
         }
         if kind == "browser" {
-            let says = "Sign in on the page that opens in your browser, then come back here.";
+            let says = t("chats.browserNote");
             self.body.append(&note(says, &[]));
             let page = str_of(&step, "detail");
-            self.other("Open the Page", move |this| {
+            self.other(t("chats.openBrowser"), move |this| {
                 super::open_uri(&this.w.window, &page)
             });
         }
@@ -475,17 +459,22 @@ impl SignIn {
             let secret = recovery || kind == "password";
             let input = if kind == "browser" { "callback" } else { &kind }.to_string();
             let weak = Rc::downgrade(self);
-            self.body
-                .append(&answer_form(title, secret, "Next", false, move |value| {
+            self.body.append(&answer_form(
+                title,
+                secret,
+                t("chats.next"),
+                false,
+                move |value| {
                     if let Some(this) = weak.upgrade() {
                         this.answer(&input, &value);
                     }
-                }));
+                },
+            ));
             if recovery {
-                self.other("Go On Without It", |this| this.answer("code", ""));
+                self.other(t("chats.skipRecovery"), |this| this.answer("code", ""));
             }
         } else if step.is_object() && kind != "qr" {
-            let says = "This way of signing in isn’t supported yet.";
+            let says = t("chats.unsupportedStep");
             self.body.append(&note(says, &["dim-label"]));
         }
         if !error.is_empty() {
@@ -495,20 +484,18 @@ impl SignIn {
             self.offer_another_code(at);
         }
         if step["browser"] == true {
-            self.other("Sign In with the Browser", |this| {
-                this.answer("browser", "")
-            });
+            self.other(t("chats.useBrowser"), |this| this.answer("browser", ""));
         }
         if kind == "phone" {
-            self.other("Use a QR Code", |this| this.answer("qr", ""));
+            self.other(t("chats.useQr"), |this| this.answer("qr", ""));
         }
         if kind == "qr" && self.service == "telegram" && error.is_empty() {
-            self.other("Use a Phone Number", |this| this.start());
+            self.other(t("chats.usePhone"), |this| this.start());
         }
         if !error.is_empty() && (step.is_null() || kind == "qr") {
-            self.other("Try Again", |this| this.start());
+            self.other(t("updates.retry"), |this| this.start());
         } else if self.broken.get() {
-            self.other("Start Over", |this| this.start());
+            self.other(t("chats.startOver"), |this| this.start());
         }
     }
 }
@@ -590,10 +577,10 @@ impl Verify {
         let step = self.step.borrow().clone();
         let says = |text: &str| self.body.append(&note(text, &[]));
         match step["kind"].as_str().unwrap_or_default() {
-            "waiting" => says("Waiting for the other device. Accept the request there."),
-            "confirming" => says("Now confirm on the other device."),
+            "waiting" => says(t("chats.verifyWaiting")),
+            "confirming" => says(t("chats.verifyConfirming")),
             "compare" => {
-                says("Does the other device show the same, in the same order?");
+                says(t("chats.verifyCompare"));
                 let line = adw::WrapBox::builder()
                     .child_spacing(12)
                     .line_spacing(12)
@@ -613,17 +600,18 @@ impl Verify {
                 self.body.append(&line);
                 let answers = gtk::Box::new(gtk::Orientation::Horizontal, 12);
                 answers.set_halign(gtk::Align::Center);
-                answers.append(&self.button("They Don’t Match", false, |this| {
-                    this.send("different", "")
-                }));
-                answers.append(&self.button("They Match", true, |this| this.send("same", "")));
+                answers.append(
+                    &self.button(t("chats.noMatch"), false, |this| this.send("different", "")),
+                );
+                answers.append(&self.button(t("chats.match"), true, |this| this.send("same", "")));
                 self.body.append(&answers);
             }
             "done" => {
-                says("This device is verified. Older messages open as their keys arrive.");
-                self.body.append(&self.button("Close", true, |this| {
-                    this.dialog.close();
-                }));
+                says(t("chats.verifyDone"));
+                self.body
+                    .append(&self.button(t("buttons.close"), true, |this| {
+                        this.dialog.close();
+                    }));
             }
             kind => self.draw_choices(kind, &str_of(&step, "detail")),
         }
@@ -636,49 +624,47 @@ impl Verify {
     fn draw_choices(self: &Rc<Self>, kind: &str, detail: &str) {
         let says = |text: &str, classes: &[&str]| self.body.append(&note(text, classes));
         if kind == "cancelled" {
-            says(&format!("Verification was cancelled. {detail}"), &["error"]);
-        } else if kind == "unlocked" {
             says(
-                "Older messages open as their keys arrive. This device is still not verified: \
-                 the recovery key has nothing to verify it with.",
-                &[],
+                &tf("chats.verifyCancelled", &[("reason", &detail)]),
+                &["error"],
             );
+        } else if kind == "unlocked" {
+            says(t("chats.verifyUnlocked"), &[]);
         }
         if self.comparing {
             says(
                 if self.asked {
-                    "Another device you are signed in on asks to compare emoji. If that isn’t \
-                     you, decline."
+                    t("chats.verifyAnswer")
                 } else {
-                    "Compare emoji with another device you are signed in on, such as Element on \
-                     your phone."
+                    t("chats.verifyStart")
                 },
                 &[],
             );
-            let compare = self.button("Compare Emoji", true, |this| this.send("start", ""));
+            let compare = self.button(t("chats.compare"), true, |this| this.send("start", ""));
             self.body.append(&compare);
             if self.asked {
-                self.body.append(&self.button("Decline", false, |this| {
-                    this.decline();
-                    this.dialog.close();
-                }));
+                self.body
+                    .append(&self.button(t("chats.decline"), false, |this| {
+                        this.decline();
+                        this.dialog.close();
+                    }));
             }
             self.body
                 .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
         says(
             if self.comparing {
-                "Or enter the recovery key of your account, or the passphrase for it."
+                t("chats.orRecovery")
             } else {
-                "Enter the recovery key of your account, or the passphrase for it."
+                t("chats.unlockHint")
             },
             &[],
         );
         let weak = Rc::downgrade(self);
         self.body.append(&answer_form(
-            "Recovery Key",
+            t("chats.recovery"),
             true,
-            "Use Recovery Key",
+            t("chats.useRecovery"),
             false,
             move |key| {
                 if let Some(this) = weak.upgrade() {
@@ -687,7 +673,7 @@ impl Verify {
             },
         ));
         if kind == "wrong_key" {
-            says("That recovery key isn’t right.", &["error"]);
+            says(t("chats.wrongRecovery"), &["error"]);
         }
     }
 
@@ -708,7 +694,7 @@ fn picking_list() -> (gtk::SearchEntry, gtk::ListBox, gtk::Label) {
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["thread-list"])
         .build();
-    let state = note("Loading…", &["dim-label"]);
+    let state = note(t("common.loading"), &["dim-label"]);
     (search, list, state)
 }
 
@@ -804,8 +790,8 @@ impl Window {
     // feature: chat.accounts
     /// Sign in to an account on `service`.
     pub fn add_chat_account(self: &Rc<Self>, service: &str) {
-        let title = format!("Add {} Account", service_name(service));
-        let (dialog, body) = shell(&title);
+        let title = t("accounts.actions.addAccount");
+        let (dialog, body) = shell(title);
         let closing = dialog.downgrade();
         let handle = self.mount_chat_sign_in(service, &body, move || {
             if let Some(dialog) = closing.upgrade() {
@@ -828,9 +814,9 @@ impl Window {
         };
         let comparing = can_compare(&account);
         let (dialog, body) = shell(if comparing {
-            "Verify This Device"
+            t("chats.verify")
         } else {
-            "Unlock Older Messages"
+            t("chats.unlock")
         });
         let this = Rc::new(Verify {
             w: self.clone(),
@@ -871,13 +857,9 @@ impl Window {
             return;
         }
         let hint = |account: &Value| match account["service"].as_str() {
-            Some("telegram") => {
-                "A @username, a phone number with its country code, or a t.me link."
-            }
-            Some("signal") => "A username with its number, as in ada.42.",
-            Some("matrix") => {
-                "A person, as in @ada:example.org, a room, as in #room:example.org, or a link."
-            }
+            Some("telegram") => t("chats.hintTelegram"),
+            Some("signal") => t("chats.hintSignal"),
+            Some("matrix") => t("chats.hintMatrix"),
             _ => "",
         };
         let listed = self.chats.listed_account();
@@ -894,46 +876,48 @@ impl Window {
             .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let account = adw::ComboRow::builder()
-            .title("Account")
+            .title(t("chats.account"))
             .model(&gtk::StringList::new(&names))
             .selected(at as u32)
             .visible(accounts.len() > 1)
             .build();
-        let address = adw::EntryRow::builder().title("Address or Link").build();
+        let address = adw::EntryRow::builder().title(t("chats.address")).build();
         let group = adw::PreferencesGroup::builder()
-            .description(format!(
-                "Write to somebody, or join a group. {}",
-                hint(&accounts[at])
-            ))
+            .description(format!("{} {}", t("chats.joinHint"), hint(&accounts[at])))
             .build();
         group.add(&account);
         group.add(&address);
         let (about, all) = (group.downgrade(), accounts.clone());
         account.connect_selected_notify(move |row| {
             if let (Some(group), Some(one)) = (about.upgrade(), all.get(row.selected() as usize)) {
-                let says = format!("Write to somebody, or join a group. {}", hint(one));
+                let says = format!("{} {}", t("chats.joinHint"), hint(one));
                 group.set_description(Some(&says));
             }
         });
         let (w, typed, picked) = (self.clone(), address.downgrade(), account.downgrade());
-        let (dialog, done) = crate::feeds::form("New Chat", "Continue", &[&group], move || {
-            let at = picked.upgrade().map_or(0, |row| row.selected()) as usize;
-            let account = accounts.get(at).map(|one| str_of(one, "id"));
-            let address = typed.upgrade().map(|entry| entry.text().to_string());
-            let w = w.clone();
-            async move {
-                let account = account.unwrap_or_default();
-                let params =
-                    json!({ "account_id": account, "address": address.unwrap_or_default() });
-                let joined = w.core.call("chat.join", params).await?;
-                w.reload_chats().await;
-                match joined["chat_id"].as_i64().unwrap_or_default() {
-                    0 => w.say("Joined. Its chats that you are in are listed under it."),
-                    chat => w.open_chat(&(account, chat), 0),
+        let (dialog, done) = crate::feeds::form(
+            t("chats.joinChat"),
+            t("profiles.continue"),
+            &[&group],
+            move || {
+                let at = picked.upgrade().map_or(0, |row| row.selected()) as usize;
+                let account = accounts.get(at).map(|one| str_of(one, "id"));
+                let address = typed.upgrade().map(|entry| entry.text().to_string());
+                let w = w.clone();
+                async move {
+                    let account = account.unwrap_or_default();
+                    let params =
+                        json!({ "account_id": account, "address": address.unwrap_or_default() });
+                    let joined = w.core.call("chat.join", params).await?;
+                    w.reload_chats().await;
+                    match joined["chat_id"].as_i64().unwrap_or_default() {
+                        0 => w.say(t("chats.joinedSpace")),
+                        chat => w.open_chat(&(account, chat), 0),
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-        });
+            },
+        );
         done.set_sensitive(false);
         let ready = done.clone();
         address.connect_changed(move |entry| {
@@ -951,8 +935,8 @@ impl Window {
     /// Who is in a chat.
     pub fn show_members(self: &Rc<Self>, chat: &Value) {
         let (search, list, state) = picking_list();
-        search.set_placeholder_text(Some("Search members"));
-        let dialog = picking_dialog("Members", &search, &list, &state);
+        search.set_placeholder_text(Some(t("chats.searchMembers")));
+        let dialog = picking_dialog(t("chats.members"), &search, &list, &state);
         let key = key_of(chat);
         let members: Rc<RefCell<Vec<Value>>> = Rc::default();
         // Everybody, once the service has said who that is.
@@ -1017,9 +1001,9 @@ impl Window {
                         list.append(&w.member_row(member));
                     }
                     state.set_label(if found.is_empty() {
-                        "Nothing found"
+                        t("chats.noResults")
                     } else {
-                        "Not everyone is listed. Search to find others."
+                        t("chats.membersPartial")
                     });
                     state.set_visible(found.is_empty() || (!complete && words.is_empty()));
                     shown.replace(found);
@@ -1045,7 +1029,7 @@ impl Window {
         let is_self = member["is_self"] == true;
         let avatar = self.chat_avatar(&name, &str_of(member, "avatar"), 32);
         let shown = if is_self {
-            format!("{name} (You)")
+            format!("{name} ({})", t("chats.you"))
         } else {
             name.clone()
         };
@@ -1085,7 +1069,7 @@ impl Window {
             && known["paused"] != true
             && chats::can_write_to(&service, &actor);
         if can_write {
-            let write = pill("Send a Message", true);
+            let write = pill(t("chats.messagePerson"), true);
             let (w, closing) = (self.clone(), dialog.downgrade());
             let over = over.as_ref().map(|over| over.downgrade());
             write.connect_clicked(move |write| {
@@ -1123,8 +1107,8 @@ impl Window {
     /// Pick the chat that a message goes on to.
     pub fn forward_chat(self: &Rc<Self>, account: &str, message: &Value) {
         let (search, list, state) = picking_list();
-        search.set_placeholder_text(Some("Search chats"));
-        let dialog = picking_dialog("Forward To", &search, &list, &state);
+        search.set_placeholder_text(Some(t("chats.searchForward")));
+        let dialog = picking_dialog(t("chats.forwardTo"), &search, &list, &state);
         let titles: Rc<RefCell<Vec<(ChatKey, String)>>> = Rc::default();
         let (filtering, typed) = (titles.clone(), search.downgrade());
         list.set_filter_func(move |row| {
@@ -1182,7 +1166,7 @@ impl Window {
                 let avatar = w.chat_avatar(&title, &str_of(&chat, "avatar"), 32);
                 list.append(&w.picking_row(&avatar, &title, &below));
             }
-            says.set_label("Nothing found");
+            says.set_label(t("chats.noResults"));
             says.set_visible(shown.borrow().is_empty());
         });
         let (w, closing) = (self.clone(), dialog.downgrade());
@@ -1191,7 +1175,7 @@ impl Window {
             let to = titles.borrow().get(row.index() as usize).cloned();
             let Some((to, title)) = to else { return };
             list.set_sensitive(false);
-            state.set_label("Forwarding…");
+            state.set_label(t("composer.status.sending"));
             state.set_visible(true);
             let params = json!({
                 "account_id": account, "message_id": id,
@@ -1202,7 +1186,7 @@ impl Window {
             glib::spawn_future_local(async move {
                 match w.core.call("chat.forward", params).await {
                     Ok(_) => {
-                        w.say(&format!("Forwarded to {title}"));
+                        w.say(&tf("chats.forwardedTo", &[("name", &title)]));
                         if let Some(dialog) = closing.upgrade() {
                             dialog.close();
                         }
@@ -1235,16 +1219,14 @@ impl Window {
         let signed_out = account["signed_out"] == true;
         let problem = str_of(&account, "problem");
         let state = if signed_out {
-            "Signed out on another device. Sign in again to go on where you left off.".to_string()
+            t("chats.signedOut").to_string()
         } else if !problem.is_empty() {
             problem
         } else {
             match account["trust"].as_str() {
-                Some("verified") => "Verified".to_string(),
-                Some("unverified") => {
-                    "Not verified: others can’t tell that this device is yours.".to_string()
-                }
-                Some("asked") => "Another device wants to verify this one.".to_string(),
+                Some("verified") => t("chats.verified").to_string(),
+                Some("unverified") => t("chats.unverified").to_string(),
+                Some("asked") => t("chats.verify").to_string(),
                 _ => String::new(),
             }
         };
@@ -1278,7 +1260,7 @@ impl Window {
             let service = service.clone();
             add_button(
                 &header,
-                "Sign In Again…",
+                t("chats.signInAgain"),
                 Rc::new(move |w| {
                     w.add_chat_account(&service);
                 }),
@@ -1286,9 +1268,9 @@ impl Window {
         }
         if !signed_out && (can_compare(&account) || account["locked"] == true) {
             let title = if can_compare(&account) {
-                "Verify This Device…"
+                t("chats.verify")
             } else {
-                "Unlock Older Messages…"
+                t("chats.unlock")
             };
             let id = id.clone();
             add_button(&header, title, Rc::new(move |w| w.verify_chat_account(&id)));
@@ -1298,7 +1280,7 @@ impl Window {
         let prefs_group = adw::PreferencesGroup::new();
         let (w, of) = (Rc::downgrade(self), id.clone());
         prefs_group.add(&self.wallpaper_choice(
-            "Chat Background",
+            t("settings.account.chatBackground"),
             &id,
             &account["wallpaper"],
             move |wallpaper| {
@@ -1327,24 +1309,23 @@ impl Window {
             switch
         };
         let shown = switch(
-            "Show in Sidebar",
-            "A hidden account stays among all chats",
+            t("settings.account.showInSideNav"),
+            t("settings.account.showInSideNavHint"),
             !self.prefs.hides(&id),
         );
         self.shows_in_strip(&shown, &id);
         let pause = if service == "signal" {
-            "Stops checking for new messages; existing ones stay readable. Signal may unlink this \
-             device if it stays paused for weeks."
+            t("chats.pauseHintSignal")
         } else {
-            "Stops checking for new messages; existing ones stay readable."
+            t("settings.account.pauseAccountHint")
         };
         for (change, title, hint) in [
             (
                 "muted",
-                "Mute Notifications",
-                "Messages still arrive and sync, without a notification",
+                t("settings.account.muteNotifications"),
+                t("settings.account.muteNotificationsHint"),
             ),
-            ("paused", "Pause Account", pause),
+            ("paused", t("settings.account.pauseAccount"), pause),
         ] {
             let switch = switch(title, hint, account[change] == true);
             let (w, id) = (Rc::downgrade(self), id.clone());
@@ -1366,11 +1347,11 @@ impl Window {
         }
 
         let place = adw::ActionRow::builder()
-            .title("Place Among Accounts")
+            .title(t("settings.account.position"))
             .build();
         for (icon, tooltip, step) in [
-            ("go-up-symbolic", "Move Up", -1),
-            ("go-down-symbolic", "Move Down", 1),
+            ("go-up-symbolic", t("rules.moveUp"), -1),
+            ("go-down-symbolic", t("rules.moveDown"), 1),
         ] {
             let button = gtk::Button::builder()
                 .icon_name(icon)
@@ -1393,7 +1374,7 @@ impl Window {
         let leaving = account.clone();
         let out = add_button(
             &end,
-            "Sign Out…",
+            t("settings.signOut.title"),
             Rc::new(move |w| {
                 w.sign_out_of_chat(&leaving);
             }),
@@ -1409,9 +1390,12 @@ impl Window {
             let (id, name) = (str_of(&account, "id"), str_of(&account, "name"));
             let service = str_of(&account, "service");
             let service = service_name(&service);
-            let body = format!("Its messages are removed from Meron, and stay in {service}.");
-            let title = format!("Sign Out of {name}?");
-            if !ask::confirm(&w.front(), &title, &body, "Sign Out", true).await {
+            let body = tf(
+                "chats.confirmSignOut",
+                &[("name", &name), ("service", &service)],
+            );
+            let out = t("settings.signOut.title");
+            if !ask::confirm(&w.front(), out, &body, out, true).await {
                 return;
             }
             let leave = |anyway: bool| {
@@ -1420,11 +1404,12 @@ impl Window {
             };
             if let Err(err) = leave(false).await {
                 // Leaving a session open there is for the user to decide.
-                let body = format!(
-                    "{service} couldn’t be told: {err}. Remove the account from Meron anyway?"
+                let body = tf(
+                    "chats.signOutFailed",
+                    &[("service", &service), ("error", &err)],
                 );
-                let title = "Couldn’t Sign Out";
-                if !ask::confirm(&w.front(), title, &body, "Remove Anyway", true).await {
+                let title = t("settings.signOut.failed");
+                if !ask::confirm(&w.front(), title, &body, t("chats.removeAnyway"), true).await {
                     return;
                 }
                 if let Err(err) = leave(true).await {
@@ -1464,7 +1449,7 @@ mod tests {
         let code = json!({ "kind": "code", "detail": "sms" });
         let recovery = json!({ "kind": "code", "detail": "recovery" });
         assert_eq!(field_of(&code).unwrap().0, "Code");
-        assert_eq!(field_of(&recovery).unwrap().0, "Recovery Key");
+        assert_eq!(field_of(&recovery).unwrap().0, "Recovery key");
         assert_ne!(field_of(&code), field_of(&recovery));
         assert_eq!(field_of(&json!({ "kind": "qr" })), None);
         assert_eq!(field_of(&Value::Null), None);

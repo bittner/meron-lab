@@ -3,6 +3,7 @@
 
 use super::Window;
 use super::compose::Draft;
+use super::i18n::t;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::rc::Rc;
@@ -66,7 +67,7 @@ impl Window {
         }
         match file.path() {
             Some(path) => self.open_eml(path),
-            None => self.say("Only files on this computer can be opened"),
+            None => self.say(t("gnome.files.localOnly")),
         }
     }
 }

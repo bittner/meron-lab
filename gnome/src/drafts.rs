@@ -6,6 +6,7 @@
 
 use super::compose::{Draft, Opening};
 use super::core::Core;
+use super::i18n::{because, t};
 use super::lock::{Guard, Secrecy};
 use super::{Window, ask, str_of};
 use adw::prelude::*;
@@ -451,7 +452,8 @@ impl Window {
             let go = match settle_all(&writings).await {
                 Ok(kept) => {
                     if kept {
-                        w.toasts.add_toast(adw::Toast::new("Saved to Drafts"));
+                        w.toasts
+                            .add_toast(adw::Toast::new(t("composer.status.savedToDrafts")));
                         w.clone().mail_changed();
                     }
                     true
@@ -459,9 +461,9 @@ impl Window {
                 Err(err) => {
                     w.lose_drafts(
                         &w.window,
-                        "Close Without Saving?",
+                        t("contacts.notesUnsaved"),
                         &err,
-                        "Close _Without Saving",
+                        t("buttons.discard"),
                     )
                     .await
                 }
@@ -495,7 +497,8 @@ impl Window {
             let go = match settle_all(&writings).await {
                 Ok(kept) => {
                     if kept {
-                        w.toasts.add_toast(adw::Toast::new("Reply saved to Drafts"));
+                        w.toasts
+                            .add_toast(adw::Toast::new(t("composer.status.savedToDrafts")));
                         w.clone().mail_changed();
                     }
                     true
@@ -504,9 +507,9 @@ impl Window {
                     window.present();
                     w.lose_drafts(
                         &window,
-                        "Close Without Saving?",
+                        t("contacts.notesUnsaved"),
                         &err,
-                        "Close _Without Saving",
+                        t("buttons.discard"),
                     )
                     .await
                 }
@@ -535,7 +538,8 @@ impl Window {
                 match writing.settle().await {
                     Ok(false) => {}
                     Ok(true) => {
-                        w.toasts.add_toast(adw::Toast::new("Reply saved to Drafts"));
+                        w.toasts
+                            .add_toast(adw::Toast::new(t("composer.status.savedToDrafts")));
                         w.clone().mail_changed();
                     }
                     Err(err) => {
@@ -544,7 +548,7 @@ impl Window {
                             continue;
                         };
                         let toast =
-                            adw::Toast::new(&format!("Couldn't save your reply to Drafts: {err}"));
+                            adw::Toast::new(&because(t("mobile.status.draftSaveFailed"), &err));
                         toast.set_use_markup(false);
                         w.toasts.add_toast(toast);
                         // The editor carries on with the same keeper.
@@ -576,7 +580,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let failed = w.chats.unsendable.get();
             if !w.chats.sending.borrow().is_empty() {
-                w.say("Sending your message…");
+                w.say(t("composer.status.sending"));
             }
             let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !w.chats.sending.borrow().is_empty() && std::time::Instant::now() < limit {
@@ -590,9 +594,15 @@ impl Window {
                 w.window.present();
             }
             if stuck {
-                let body = "A message in a chat is still being sent. It may not go out, and its \
-                            files would have to be attached again.";
-                go = ask::confirm(&w.window, "Quit While Sending?", body, "_Quit", true).await;
+                let body = t("gnome.quit.chatSending");
+                go = ask::confirm(
+                    &w.window,
+                    t("gnome.quit.whileSending"),
+                    body,
+                    t("store.newer.quit"),
+                    true,
+                )
+                .await;
             }
             if !go {
                 w.saving.set(false);
@@ -634,9 +644,9 @@ impl Window {
             return false;
         }
         self.toasts.add_toast(adw::Toast::new(if writing {
-            "Saving drafts…"
+            t("composer.status.savingDraft")
         } else {
-            "Sending your reaction…"
+            t("composer.status.sending")
         }));
         // Nothing more is written while it saves.
         let held = self.toasts.child();
@@ -655,9 +665,9 @@ impl Window {
                     w.window.present();
                     w.lose_drafts(
                         &w.window,
-                        "Quit Without Saving?",
+                        t("contacts.notesUnsaved"),
                         &err,
-                        "Quit _Without Saving",
+                        t("store.newer.quit"),
                     )
                     .await
                 }
@@ -698,11 +708,9 @@ impl Window {
     ) -> bool {
         let ask = adw::AlertDialog::new(
             Some(title),
-            Some(&format!(
-                "What you wrote couldn't be saved to Drafts, and will be lost.\n\n{err}"
-            )),
+            Some(&format!("{}\n\n{err}", t("gnome.quit.draftNotSaved"))),
         );
-        ask.add_responses(&[("keep", "_Keep Editing"), ("lose", lose)]);
+        ask.add_responses(&[("keep", t("mobile.compose.keepEditing")), ("lose", lose)]);
         ask.set_response_appearance("lose", adw::ResponseAppearance::Destructive);
         ask.set_default_response(Some("keep"));
         ask.set_close_response("keep");

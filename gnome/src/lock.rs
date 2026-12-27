@@ -4,6 +4,7 @@
 //! a key or the user takes it off. Others are locked when everyone has a key.
 
 use super::compose::{bare_address, split_addresses};
+use super::i18n::{t, tf};
 use super::{Window, ask, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -175,11 +176,8 @@ impl State {
         }
         match secrecy.guard {
             Guard::Forward => Press::Nothing,
-            Guard::Reply => Press::Ask("The message you're answering was encrypted."),
-            Guard::Draft => Press::Ask(
-                "This draft was saved encrypted and may have text from encrypted mail, which \
-                 would then go out unencrypted.",
-            ),
+            Guard::Reply => Press::Ask(t("crypto.toggle.offMessage")),
+            Guard::Draft => Press::Ask(t("crypto.toggle.offDraftMessage")),
             Guard::Nothing => Press::Off,
         }
     }
@@ -190,17 +188,17 @@ impl State {
             return None;
         }
         let Some(keys) = &self.keys else {
-            return Some("The keys to encrypt it couldn't be checked".into());
+            return Some(t("crypto.keysUnchecked").into());
         };
         if !keys.enabled {
             return Some(if self.secrecy.guard == Guard::Forward {
-                "It has text from an encrypted message, and this account can't encrypt".into()
+                t("crypto.toggle.forwardLocked").into()
             } else {
-                "It was saved encrypted, and this account can't encrypt".into()
+                t("crypto.draftNeedsKey").into()
             });
         }
         if keys.own_unusable {
-            return Some("Your encryption key can't be used: replace it in Settings".into());
+            return Some(t("crypto.toggle.ownKeyUnusable").into());
         }
         (!keys.missing.is_empty()).then(|| no_key(&keys.missing))
     }
@@ -208,14 +206,14 @@ impl State {
     fn title(&self) -> String {
         let secrecy = &self.secrecy;
         let Some(keys) = &self.keys else {
-            return "Encryption".into();
+            return t("crypto.account.title").into();
         };
         if !keys.enabled && !secrecy.on {
-            return "Not encrypted: turn on encryption for this account to answer encrypted".into();
+            return t("crypto.toggle.accountOff").into();
         }
         if let Some(why) = self.held_up() {
             return if self.press() == Press::LookUp {
-                format!("{why}. Click to look up keys.")
+                format!("{why}. {}", t("crypto.toggle.clickToLookUp"))
             } else {
                 why
             };
@@ -223,25 +221,32 @@ impl State {
         if secrecy.on {
             if !keys.changed.is_empty() {
                 let who: Vec<&str> = keys.changed.iter().map(|(who, _)| who.as_str()).collect();
-                return format!("The key of {} changed since you last wrote", who.join(", "));
+                return tf(
+                    "crypto.toggle.keyChanged",
+                    &[("addresses", &who.join(", "))],
+                );
             }
             return match secrecy.guard {
-                Guard::Forward => "Encrypted: a forwarded encrypted message has to be".into(),
-                _ => "Encrypted and signed".into(),
+                Guard::Forward => t("crypto.toggle.forwardLocked").into(),
+                _ => t("crypto.toggle.on").into(),
             };
         }
         if keys.own_unusable {
-            return "Your encryption key can't be used: replace it in Settings".into();
+            return t("crypto.toggle.ownKeyUnusable").into();
         }
         if !keys.missing.is_empty() {
-            return format!("{}. Click to look up keys.", no_key(&keys.missing));
+            return format!(
+                "{}. {}",
+                no_key(&keys.missing),
+                t("crypto.toggle.clickToLookUp")
+            );
         }
-        "Not encrypted. Click to encrypt.".into()
+        t("crypto.toggle.off").into()
     }
 }
 
 fn no_key(who: &[String]) -> String {
-    format!("No key to encrypt to {}", who.join(", "))
+    tf("crypto.toggle.noKey", &[("addresses", &who.join(", "))])
 }
 
 /// Whom a message goes to, and from where.
@@ -507,9 +512,9 @@ impl Lock {
         // Encrypted mail is always signed.
         self.sign.set_sensitive(!on);
         let title = match (on, signs) {
-            (true, _) => "Encrypted mail is always signed",
-            (_, true) => "Signed with your key. Click to send it without a signature.",
-            _ => "Not signed. Click to sign it with your key.",
+            (true, _) => t("crypto.sign.encrypted"),
+            (_, true) => t("crypto.sign.on"),
+            _ => t("crypto.sign.off"),
         };
         self.sign.set_tooltip_text(Some(title));
         self.sign
@@ -531,10 +536,7 @@ impl Lock {
     fn changed_note(&self, who: &str, key: &str) -> gtk::Box {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let text = super::label(
-            &format!(
-                "The key of {who} changed since you last wrote. That happens with a new device \
-                 or app, but it could also be someone else's."
-            ),
+            &tf("crypto.keyChange.note", &[("address", &who)]),
             &["caption", "warning"],
         );
         text.set_wrap(true);
@@ -542,7 +544,7 @@ impl Lock {
         text.set_hexpand(true);
         line.append(&text);
         let verify = gtk::Button::builder()
-            .label("Verify…")
+            .label(t("crypto.verifyKey"))
             .css_classes(["flat"])
             .valign(gtk::Align::Center)
             .build();
@@ -587,9 +589,9 @@ impl Lock {
                     if let Press::Ask(why) = press
                         && !ask::confirm(
                             &w.front(),
-                            "Send Without Encryption?",
+                            t("crypto.toggle.offTitle"),
                             why,
-                            "Send _Unencrypted",
+                            t("crypto.toggle.offConfirm"),
                             true,
                         )
                         .await
@@ -619,11 +621,13 @@ impl Lock {
             // Shown locked as Send was pressed: it doesn't go out open. The
             // lock shows so now, for the next try.
             let why = if keys.missing.is_empty() {
-                "This account can't encrypt".to_string()
+                t("crypto.toggle.accountOff")
+                    .trim_end_matches(['.', '。'])
+                    .to_string()
             } else {
                 no_key(&keys.missing)
             };
-            return Err(format!("{why}. Send again to send it unencrypted."));
+            return Err(format!("{why}. {}", t("crypto.sendAgain")));
         }
         if let Some(why) = state.held_up() {
             return Err(match asked {
@@ -653,17 +657,15 @@ impl Lock {
             && !changed.is_empty()
             && let Some(w) = self.w.upgrade()
         {
-            let body = format!(
-                "The key of {} changed since you last wrote. That happens with a new device or \
-                 app, but it could also be someone else's key. To be sure, cancel and verify the \
-                 key first.",
-                changed.join(", ")
+            let body = tf(
+                "crypto.keyChange.confirmMessage",
+                &[("addresses", &changed.join(", "))],
             );
             if !ask::confirm(
                 &w.front(),
-                "Send to a Changed Key?",
+                t("crypto.keyChange.confirmTitle"),
                 &body,
-                "_Send Anyway",
+                t("crypto.keyChange.sendAnyway"),
                 true,
             )
             .await

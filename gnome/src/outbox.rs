@@ -2,6 +2,7 @@
 //! held up, or went out with a problem.
 
 use super::compose::Draft;
+use super::i18n::{Msg, because, date, msg, t, tf};
 use super::when::{When, local_of, next_slot, on_day, unix_of};
 use super::{Window, ask, frame, label, long_date, scrolled, str_of};
 use adw::prelude::*;
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-const TIMING: &str = "Meron sends at the scheduled time if it’s running and online. Otherwise, it sends the next time it’s running and online.";
+const TIMING: Msg = msg("scheduled.timing");
 
 /// The strip's button for scheduled mail, there while any is.
 pub struct Outbox {
@@ -48,13 +49,13 @@ impl Default for Outbox {
 pub fn presets(now: NaiveDateTime) -> Vec<(&'static str, NaiveDateTime)> {
     let today = now.date();
     let mut presets = vec![
-        ("Tomorrow Morning", on_day(today, 1, 8)),
-        ("Tomorrow Afternoon", on_day(today, 1, 13)),
+        (t("scheduled.tomorrowMorning"), on_day(today, 1, 8)),
+        (t("scheduled.tomorrowAfternoon"), on_day(today, 1, 13)),
     ];
     // A week on from a Monday itself.
     let to_monday = 7 - i64::from(today.weekday().num_days_from_monday());
     if to_monday != 1 {
-        presets.push(("Monday Morning", on_day(today, to_monday, 8)));
+        presets.push((t("scheduled.mondayMorning"), on_day(today, to_monday, 8)));
     }
     presets
 }
@@ -72,16 +73,16 @@ fn needs_attention(item: &Value) -> bool {
 fn status_line(item: &Value) -> String {
     let at = long_date(item["send_at"].as_i64().unwrap_or(0));
     match item["status"].as_str().unwrap_or_default() {
-        "queued" if needs_attention(item) => "Waiting to retry".into(),
-        "queued" => format!("Sends {at}"),
-        "sending" => "Sending…".into(),
-        "failed" => "Couldn't send".into(),
-        "uncertain" => "Delivery unconfirmed".into(),
-        "partial" => "Sent, with problems for some recipients".into(),
-        "cancelling" => "Restoring draft…".into(),
-        "cancelled" => "Send cancelled. Draft still needs to be restored.".into(),
-        "orphaned" => "Sending account removed".into(),
-        "unsaved" => "Sent, but not saved to Sent".into(),
+        "queued" if needs_attention(item) => t("scheduled.retrying").into(),
+        "queued" => tf("scheduled.sendsAt", &[("time", &at)]),
+        "sending" => t("scheduled.sending").into(),
+        "failed" => t("compose.toast.sendFailed").into(),
+        "uncertain" => t("scheduled.uncertain").into(),
+        "partial" => t("scheduled.partial").into(),
+        "cancelling" => t("scheduled.cancelling").into(),
+        "cancelled" => t("scheduled.cancelled").into(),
+        "orphaned" => t("scheduled.orphaned").into(),
+        "unsaved" => t("scheduled.unsaved").into(),
         other => other.to_string(),
     }
 }
@@ -130,8 +131,8 @@ async fn pick_time(
 ) -> Option<i64> {
     ask_time(
         parent,
-        (title, TIMING),
-        ("Send At", action),
+        (title, TIMING.t()),
+        (t("scheduled.sendLater"), action),
         Vec::new(),
         from,
     )
@@ -163,7 +164,7 @@ pub async fn ask_time(
             .title(name)
             .activatable(true)
             .build();
-        let hint = at.format("%a, %-d %b, %H:%M").to_string();
+        let hint = date(at, "%a, %-d %b, %H:%M");
         line.add_suffix(&label(&hint, &["dim-label"]));
         let (asking, at_once) = (ask.downgrade(), at_once.clone());
         line.connect_activated(move |_| {
@@ -176,7 +177,7 @@ pub async fn ask_time(
     }
     rows.append(when.row());
     ask.set_extra_child(Some(&rows));
-    ask.add_responses(&[("cancel", "_Cancel"), ("done", action)]);
+    ask.add_responses(&[("cancel", t("buttons.cancel")), ("done", action)]);
     ask.set_response_appearance("done", adw::ResponseAppearance::Suggested);
     ask.set_default_response(Some("done"));
     ask.set_close_response("cancel");
@@ -205,7 +206,7 @@ pub fn send_later_button(w: &Rc<Window>, then: impl Fn(i64) + 'static) -> gtk::M
     let popover = gtk::Popover::builder().child(&choices).build();
     let button = gtk::MenuButton::builder()
         .icon_name("alarm-symbolic")
-        .tooltip_text("Send Later")
+        .tooltip_text(t("scheduled.sendLater"))
         .popover(&popover)
         .css_classes(["flat"])
         // A server that does nothing on its own can't send later.
@@ -238,18 +239,25 @@ pub fn send_later_button(w: &Rc<Window>, then: impl Fn(i64) + 'static) -> gtk::M
         };
         for (name, at) in presets(Local::now().naive_local()) {
             let then = then.clone();
-            item(name, &at.format("%-d %b, %H:%M").to_string()).connect_clicked(move |_| {
+            item(name, &date(at, "%-d %b, %H:%M")).connect_clicked(move |_| {
                 if let Some(at) = unix_of(at) {
                     then(at);
                 }
             });
         }
         let (w, then) = (w.clone(), then.clone());
-        item("Pick Date and Time…", "").connect_clicked(move |_| {
+        item(t("scheduled.pickTime"), "").connect_clicked(move |_| {
             let Some(w) = w.upgrade() else { return };
             let then = then.clone();
             glib::spawn_future_local(async move {
-                if let Some(at) = pick_time(&w.front(), "Send Later", "Schedule", None).await {
+                if let Some(at) = pick_time(
+                    &w.front(),
+                    t("scheduled.sendLater"),
+                    t("scheduled.sendLater"),
+                    None,
+                )
+                .await
+                {
                     then(at);
                 }
             });
@@ -283,9 +291,9 @@ impl Window {
     pub async fn sure_without_subject(&self) -> bool {
         ask::confirm(
             &self.front(),
-            "Schedule Without a Subject?",
-            "The message goes out as it is.",
-            "Schedule",
+            t("scheduled.noSubject"),
+            "",
+            t("scheduled.sendLater"),
             false,
         )
         .await
@@ -295,9 +303,9 @@ impl Window {
     pub fn scheduled_sent(self: &Rc<Self>, detail: &Value) {
         let to = str_of(detail, "to");
         self.say(&if to.trim().is_empty() {
-            "Scheduled message sent".to_string()
+            t("mobile.status.messageSent").to_string()
         } else {
-            format!("Scheduled message sent to {}", to.trim())
+            tf("scheduled.sent", &[("to", &to.trim())])
         });
         self.warn_undelivered(detail);
         self.outbox_changed();
@@ -316,9 +324,9 @@ impl Window {
             let outbox = &w.outbox;
             outbox.button.set_visible(!items.is_empty());
             outbox.button.set_tooltip_text(Some(if stuck {
-                "Scheduled Messages Need Attention"
+                t("scheduled.attention")
             } else {
-                "Scheduled"
+                t("scheduled.title")
             }));
             outbox.count.set_label(&if stuck {
                 "!".to_string()
@@ -335,7 +343,7 @@ impl Window {
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&page));
         let dialog = adw::Dialog::builder()
-            .title("Scheduled")
+            .title(t("scheduled.title"))
             .content_width(560)
             .content_height(520)
             .child(&view)
@@ -359,9 +367,9 @@ impl Window {
         }
         let group = adw::PreferencesGroup::builder()
             .description(if items.is_empty() {
-                "No scheduled messages"
+                t("scheduled.empty")
             } else {
-                TIMING
+                TIMING.t()
             })
             .build();
         for item in items {
@@ -375,9 +383,12 @@ impl Window {
         let subject = str_of(item, "subject");
         let detail = str_of(item, "detail");
         let status = str_of(item, "status");
-        let mut lines = vec![format!("To {}", str_of(item, "to")), status_line(item)];
+        let mut lines = vec![
+            tf("chat.toRecipients", &[("recipients", &str_of(item, "to"))]),
+            status_line(item),
+        ];
         if status == "unsaved" {
-            lines.push("Its copy is missing from your Sent folder. This is the only record of it in Meron.".into());
+            lines.push(t("scheduled.unsavedHint").into());
         }
         if !detail.is_empty() {
             lines.push(detail);
@@ -385,7 +396,7 @@ impl Window {
         let row = adw::ActionRow::builder()
             .use_markup(false)
             .title(if subject.is_empty() {
-                "(No Subject)"
+                t("threads.noSubject")
             } else {
                 &subject
             })
@@ -406,18 +417,22 @@ impl Window {
                     }
                 });
                 let name = match act {
-                    Act::SendNow => "Send Now",
-                    Act::Reschedule => "Reschedule…",
-                    Act::Restore if status == "cancelled" => "Restore Draft",
-                    Act::Restore => "Cancel and Return to Drafts",
-                    Act::Dismiss => "Remove From List",
-                    Act::Discard => "Discard Message…",
+                    Act::SendNow => t("scheduled.sendNow"),
+                    Act::Reschedule => t("scheduled.reschedule"),
+                    Act::Restore if status == "cancelled" => t("scheduled.restoreDraft"),
+                    Act::Restore => t("scheduled.cancelToDraft"),
+                    Act::Dismiss => t("scheduled.dismiss"),
+                    Act::Discard => t("scheduled.discardMessage"),
                 };
                 (name, run)
             })
             .collect();
         if !choices.is_empty() {
-            row.add_suffix(&ask::menu("view-more-symbolic", "More Actions", choices));
+            row.add_suffix(&ask::menu(
+                "view-more-symbolic",
+                t("chat.moreActions"),
+                choices,
+            ));
         }
         let (w, item) = (Rc::downgrade(self), item.clone());
         row.connect_activated(move |_| {
@@ -434,11 +449,18 @@ impl Window {
         glib::spawn_future_local(async move {
             let message = match w.core.call("scheduled.read", json!({ "id": id })).await {
                 Ok(message) => message,
-                Err(err) => return w.say_in_front(&format!("Couldn't open it: {err}")),
+                Err(err) => {
+                    return w.say_in_front(&because(t("mobile.status.openMessageFailed"), &err));
+                }
             };
             let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
             content.add_css_class("scheduled-message");
-            for (name, key) in [("From", "from"), ("To", "to"), ("Cc", "cc"), ("Bcc", "bcc")] {
+            for (name, key) in [
+                (t("composer.fields.from"), "from"),
+                (t("composer.fields.to"), "to"),
+                (t("composer.fields.cc"), "cc"),
+                (t("composer.fields.bcc"), "bcc"),
+            ] {
                 let value = str_of(&message, key);
                 if !value.is_empty() {
                     let line = label(&format!("{name}: {value}"), &["dim-label"]);
@@ -453,7 +475,10 @@ impl Window {
                 .map(|file| str_of(file, "filename"))
                 .collect();
             if !files.is_empty() {
-                let line = label(&format!("Attached: {}", files.join(", ")), &["dim-label"]);
+                let line = label(
+                    &format!("{}: {}", t("chat.attachments"), files.join(", ")),
+                    &["dim-label"],
+                );
                 line.set_wrap(true);
                 content.append(&line);
             }
@@ -479,7 +504,7 @@ impl Window {
             let subject = str_of(&message, "subject");
             adw::Dialog::builder()
                 .title(if subject.is_empty() {
-                    "(No Subject)"
+                    t("threads.noSubject")
                 } else {
                     &subject
                 })
@@ -498,10 +523,18 @@ impl Window {
             // It may have gone out after all: sending again is the user's to
             // decide.
             let uncertain = item["status"] == "uncertain";
-            let twice = "The mail server may have already received this message. Sending it again may deliver a duplicate.";
+            let twice = t("scheduled.confirmDuplicate");
             let mut params = json!({ "id": item["id"] });
             if uncertain && matches!(act, Act::SendNow | Act::Reschedule) {
-                if !ask::confirm(&front, "Send Again?", twice, "Send Again", true).await {
+                if !ask::confirm(
+                    &front,
+                    t("scheduled.uncertain"),
+                    twice,
+                    t("scheduled.sendNow"),
+                    true,
+                )
+                .await
+                {
                     return;
                 }
                 params["confirm_uncertain"] = json!(true);
@@ -510,25 +543,35 @@ impl Window {
                 Act::SendNow => ("scheduled.sendNow", ""),
                 Act::Reschedule => {
                     let from = item["send_at"].as_i64();
-                    let Some(at) = pick_time(&front, "Reschedule", "Reschedule", from).await else {
+                    let Some(at) = pick_time(
+                        &front,
+                        t("scheduled.reschedule"),
+                        t("scheduled.reschedule"),
+                        from,
+                    )
+                    .await
+                    else {
                         return;
                     };
                     params["send_at"] = json!(at);
-                    ("scheduled.reschedule", "Message scheduled")
+                    ("scheduled.reschedule", t("scheduled.saved"))
                 }
-                Act::Restore => ("scheduled.cancel", "Message returned to Drafts"),
+                Act::Restore => ("scheduled.cancel", t("scheduled.restored")),
                 Act::Dismiss => {
-                    let title = "Remove This Message?";
-                    let body = "It may not have been delivered, and this is its only copy.";
-                    if uncertain && !ask::confirm(&front, title, body, "Remove", true).await {
+                    let title = t("scheduled.dismiss");
+                    let body = t("scheduled.onlyCopy");
+                    if uncertain
+                        && !ask::confirm(&front, title, body, t("sync.removeDevice.action"), true)
+                            .await
+                    {
                         return;
                     }
                     ("scheduled.dismiss", "")
                 }
                 Act::Discard => {
-                    let title = "Discard This Message?";
-                    let body = "It was never sent, and this is its only copy.";
-                    if !ask::confirm(&front, title, body, "Discard", true).await {
+                    let title = t("scheduled.discardMessage");
+                    let body = t("scheduled.confirmDiscard");
+                    if !ask::confirm(&front, title, body, t("buttons.discard"), true).await {
                         return;
                     }
                     ("scheduled.dismiss", "")
@@ -564,14 +607,14 @@ mod tests {
         assert_eq!(
             names("2026-03-04 15:00"),
             [
-                "Tomorrow Morning 03-05 08",
-                "Tomorrow Afternoon 03-05 13",
-                "Monday Morning 03-09 08"
+                "Tomorrow morning 03-05 08",
+                "Tomorrow afternoon 03-05 13",
+                "Monday morning 03-09 08"
             ]
         );
         // A Sunday, and a Monday.
         assert_eq!(names("2026-03-08 09:00").len(), 2);
-        assert_eq!(names("2026-03-09 09:00")[2], "Monday Morning 03-16 08");
+        assert_eq!(names("2026-03-09 09:00")[2], "Monday morning 03-16 08");
     }
 
     #[test]

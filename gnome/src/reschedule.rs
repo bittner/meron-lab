@@ -3,6 +3,7 @@
 //! or for all.
 
 use super::events::{DAY, moment, only_this_date};
+use super::i18n::{Msg, because, msg, t};
 use super::when::local_of;
 use super::{Window, str_of};
 use adw::prelude::*;
@@ -439,21 +440,22 @@ impl Window {
             let to = moved_days(&item, (day - from).num_days());
             let length = item["end"].as_i64().unwrap_or(0) - item["start"].as_i64().unwrap_or(0);
             glib::spawn_future_local(async move {
-                w.reschedule(&item, to, to + length, "Move").await;
+                w.reschedule(&item, to, to + length, msg("calendar.scope.move"))
+                    .await;
             });
             true
         });
         row.add_controller(target);
     }
 
-    /// Gives an event new times, as asked by dragging it: `action` is
-    /// "Move" or "Change". Whether it was saved.
+    /// Gives an event new times, as asked by dragging it: `asked` is what
+    /// a repeating one asks first. Whether it was saved.
     pub async fn reschedule(
         self: &Rc<Self>,
         item: &Value,
         start: i64,
         end: i64,
-        action: &str,
+        asked: Msg,
     ) -> bool {
         if item["start"] == json!(start) && item["end"] == json!(end) {
             return false;
@@ -461,10 +463,10 @@ impl Window {
         if self.panels.saving_move.replace(true) {
             return false;
         }
-        let saved = match self.save_times(item, start, end, action).await {
+        let saved = match self.save_times(item, start, end, asked).await {
             Ok(saved) => saved,
             Err(err) => {
-                self.say(&format!("Couldn't change the event: {err}"));
+                self.say(&because(t("calendar.saveFailed"), &err));
                 false
             }
         };
@@ -484,7 +486,7 @@ impl Window {
         item: &Value,
         start: i64,
         end: i64,
-        action: &str,
+        asked: Msg,
     ) -> Result<bool, String> {
         // A date already moved on its own moves as itself: the series would
         // leave it behind.
@@ -495,7 +497,7 @@ impl Window {
         let one = if alone {
             true
         } else {
-            match only_this_date(&self.window, item, action).await {
+            match only_this_date(&self.window, item, asked).await {
                 Some(one) => one,
                 None => return Ok(false),
             }

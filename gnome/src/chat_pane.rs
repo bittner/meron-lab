@@ -6,6 +6,7 @@ use super::chat_compose::Composer;
 use super::chat_media::MediaView;
 use super::chat_search::ChatSearch;
 use super::chats::{self, ChatKey, Unsent};
+use super::i18n::{t, tf};
 use super::{Target, Window, ask, label, str_of};
 use adw::prelude::*;
 use chrono::{Datelike, Local, TimeZone};
@@ -179,7 +180,7 @@ impl Pane {
         head.append(&names);
         let find = gtk::Button::builder()
             .icon_name("system-search-symbolic")
-            .tooltip_text("Search in This Chat")
+            .tooltip_text(t("chats.searchInChat"))
             .css_classes(["flat", "circular"])
             .valign(gtk::Align::Center)
             .visible(false)
@@ -513,7 +514,7 @@ impl Pane {
             if !self.reach(target).await?
                 && let Some(w) = self.window()
             {
-                w.say("That message is no longer here, or too far back.");
+                w.say(t("chats.notFound"));
             }
             return Ok(());
         }
@@ -798,7 +799,7 @@ impl Pane {
                 }
                 if !this.reach(id).await? {
                     let w = this.window().ok_or_default()?;
-                    w.say("That message is no longer here, or too far back.");
+                    w.say(t("chats.notFound"));
                 }
                 Ok(())
             };
@@ -857,11 +858,11 @@ impl Pane {
     pub fn show_state(&self) {
         let Some(w) = self.window() else { return };
         self.state.set_label(&if !self.thread.is_empty() {
-            "Thread".to_string()
+            t("chats.thread").to_string()
         } else {
             match w.chats.typing_in(&self.key) {
-                Some(name) if name.is_empty() => "Typing…".to_string(),
-                Some(name) => format!("{name} is typing…"),
+                Some(name) if name.is_empty() => t("chats.someoneTyping").to_string(),
+                Some(name) => tf("chats.typing", &[("name", &name)]),
                 None => chats::service_name(&self.service()).to_string(),
             }
         });
@@ -926,7 +927,7 @@ impl Pane {
         }
         if !self.thread.is_empty() {
             let back = gtk::Button::builder()
-                .label("Whole Chat")
+                .label(t("chats.title"))
                 .css_classes(["flat"])
                 .valign(gtk::Align::Center)
                 .build();
@@ -941,7 +942,7 @@ impl Pane {
             self.menu.append(&back);
         } else if !choices.is_empty() {
             self.menu
-                .append(&ask::menu("view-more-symbolic", "Chat Actions", choices));
+                .append(&ask::menu("view-more-symbolic", t("common.more"), choices));
         }
     }
 
@@ -1018,7 +1019,7 @@ impl Pane {
                 self.composer.replace(Some(composer));
             }
             "read-only" => {
-                let says = label("You can’t write in this chat.", &["dim-label", "chat-foot"]);
+                let says = label(t("chats.readOnly"), &["dim-label", "chat-foot"]);
                 says.set_xalign(0.5);
                 self.foot.append(&says);
             }
@@ -1026,8 +1027,8 @@ impl Pane {
                 let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
                 bar.add_css_class("chat-foot");
                 bar.set_halign(gtk::Align::Center);
-                bar.append(&label("This account is paused", &["dim-label"]));
-                let resume = gtk::Button::with_label("Resume");
+                bar.append(&label(t("chats.paused"), &["dim-label"]));
+                let resume = gtk::Button::with_label(t("chats.resume"));
                 let (w, account) = (Rc::downgrade(w), self.key.0.clone());
                 resume.connect_clicked(move |resume| {
                     if let Some(w) = w.upgrade() {
@@ -1046,29 +1047,29 @@ impl Pane {
             // feature: chat.requests
             "invited" => {
                 let who = chats::or_unknown(&str_of(chat, "invited_by"));
-                let text = format!("{who} invited you to this chat.");
+                let text = tf("chats.invitation", &[("name", &who)]);
                 let choices = [
-                    ("Decline", false, false, false),
-                    ("Join", true, false, true),
+                    (t("chats.decline"), false, false, false),
+                    (t("chats.accept"), true, false, true),
                 ];
                 self.foot.append(&answers(&text, &choices));
             }
             _ => {
                 let group = chat["kind"] != "direct";
                 let text = if group {
-                    "Somebody you don’t know added you to this group.".to_string()
+                    t("chats.requestGroup").to_string()
                 } else {
-                    format!(
-                        "{} wants to write to you. They won’t know you have read this until \
-                         you accept.",
-                        w.chats.title(chat)
-                    )
+                    tf("chats.requestDirect", &[("name", &w.chats.title(chat))])
                 };
-                let delete = if group { "Leave" } else { "Delete" };
+                let delete = if group {
+                    t("chats.leaveRequest")
+                } else {
+                    t("buttons.delete")
+                };
                 let choices = [
-                    ("Block", false, true, false),
+                    (t("chats.blockRequest"), false, true, false),
                     (delete, false, false, false),
-                    ("Accept", true, false, true),
+                    (t("chats.acceptRequest"), true, false, true),
                 ];
                 self.foot.append(&answers(&text, &choices));
             }
@@ -1077,7 +1078,7 @@ impl Pane {
 
     fn gap(self: &Rc<Self>, before: i64) -> gtk::Button {
         let button = gtk::Button::builder()
-            .label("Load Missing Messages")
+            .label(t("chats.loadMissing"))
             .halign(gtk::Align::Center)
             .css_classes(["pill", "chat-gap"])
             .build();
@@ -1167,7 +1168,7 @@ impl Pane {
             self.column.append(&self.gap(0));
         }
         if messages.is_empty() && self.loaded.get() && !loading && chat["invited"] != true {
-            let none = label("No messages here yet", &["dim-label", "chat-foot"]);
+            let none = label(t("chats.noMessages"), &["dim-label", "chat-foot"]);
             none.set_halign(gtk::Align::Center);
             self.column.append(&none);
         }

@@ -2,13 +2,14 @@
 //! notice's Undo takes the change back. Meron's spec/tasks.json describes this
 //! for every frontend; the tests below replay it.
 
+use super::i18n::t;
 use serde_json::{Value, json};
 
 /// A notice over My Tasks: what it says and, when the change can be taken
 /// back, the core call its Undo makes.
 #[derive(Debug, PartialEq)]
 pub struct Notice {
-    pub text: &'static str,
+    pub text: String,
     pub undo: Option<(&'static str, Value)>,
 }
 
@@ -17,7 +18,7 @@ pub struct Notice {
 /// says where it went and offers it back.
 pub fn after_tick(task_id: &str, done: bool) -> Option<Notice> {
     done.then(|| Notice {
-        text: "Task completed",
+        text: t("tasks.taskCompleted").to_string(),
         undo: Some((
             "tasks.setDone",
             json!({ "task_id": task_id, "done": false }),
@@ -30,7 +31,7 @@ pub fn after_tick(task_id: &str, done: bool) -> Option<Notice> {
 pub fn after_delete(answer: &Value) -> Notice {
     let restore = &answer["restore"];
     Notice {
-        text: "Task deleted",
+        text: t("tasks.taskDeleted").to_string(),
         undo: (!restore.is_null()).then(|| ("tasks.restore", json!({ "restore": restore }))),
     }
 }
@@ -190,7 +191,11 @@ mod tests {
                 match &shown {
                     None => assert!(want.is_null(), "{at}: no notice, but {want} expected"),
                     Some(notice) => {
-                        assert_eq!(Some(notice.text), want["text"].as_str(), "{at}: notice");
+                        assert_eq!(
+                            Some(notice.text.as_str()),
+                            want["text"].as_str(),
+                            "{at}: notice"
+                        );
                         assert_eq!(
                             Some(notice.undo.is_some()),
                             want["undo"].as_bool(),

@@ -2,6 +2,7 @@
 //! deleted; and checking that someone else's key is theirs, or finding it
 //! online, as in Meron. Passphrases pass through and are never kept.
 
+use super::i18n::{because, t, tf};
 use super::{Window, ask, str_of};
 use adw::prelude::*;
 use base64::Engine as _;
@@ -51,11 +52,11 @@ pub fn owner(key: &Value) -> String {
 /// Why a key can't be used.
 pub fn unusable(key: &Value) -> Option<&'static str> {
     Some(match key["unusable"].as_str()? {
-        "revoked" => "This key was revoked",
-        "expired" => "This key has expired",
-        "no_encryption_key" => "This key can't encrypt",
-        "secret_on_card" => "This key is on a security key",
-        _ => "This key isn't valid",
+        "revoked" => t("crypto.account.unusable.revoked"),
+        "expired" => t("crypto.account.unusable.expired"),
+        "no_encryption_key" => t("crypto.account.unusable.no_encryption_key"),
+        "secret_on_card" => t("crypto.account.unusable.secret_on_card"),
+        _ => t("crypto.account.unusable.invalid_bindings"),
     })
 }
 
@@ -102,7 +103,10 @@ pub fn print_row(title: &str, fingerprint: &str) -> adw::ActionRow {
         .use_markup(false)
         .css_classes(["property"])
         .build();
-    row.add_suffix(&copy_button(&grouped(fingerprint), "Copy Fingerprint"));
+    row.add_suffix(&copy_button(
+        &grouped(fingerprint),
+        t("crypto.account.copyFingerprint"),
+    ));
     row
 }
 
@@ -177,22 +181,22 @@ impl Window {
                 .map(|alias| str_of(alias, "email"))
                 .collect();
             let mut body = format!(
-                "Do you already have an OpenPGP key for {email}?\n\nEncrypted mail can only be \
-                 read where this key is. Your phone, webmail or other apps can't read it until \
-                 you add the key there. If another app has a key for this address already, use \
-                 that one."
+                "{}\n\n{}",
+                tf("crypto.enable.question", &[("address", &email)]),
+                t("crypto.enable.otherDevices")
             );
             if !aliases.is_empty() {
-                body.push_str(&format!(
-                    "\n\nA new key also lists {}, for everyone who gets it to see.",
-                    aliases.join(", ")
+                body.push_str("\n\n");
+                body.push_str(&tf(
+                    "crypto.enable.aliases",
+                    &[("addresses", &aliases.join(", "))],
                 ));
             }
-            let ask = adw::AlertDialog::new(Some("Turn On Encryption"), Some(&body));
+            let ask = adw::AlertDialog::new(Some(t("crypto.enable.title")), Some(&body));
             ask.add_responses(&[
-                ("new", "Create a _New Key"),
-                ("own", "_Use My Existing Key…"),
-                ("cancel", "_Cancel"),
+                ("new", t("crypto.enable.create")),
+                ("own", t("crypto.enable.useExisting")),
+                ("cancel", t("buttons.cancel")),
             ]);
             ask.set_response_appearance("new", adw::ResponseAppearance::Suggested);
             ask.set_close_response("cancel");
@@ -203,9 +207,9 @@ impl Window {
                     match w.core.call("pgp.account.create", params).await {
                         Ok(_) => {
                             w.keys_changed();
-                            w.say_in_front("Encryption is on");
+                            w.say_in_front(t("crypto.enable.done"));
                         }
-                        Err(err) => w.say_in_front(&format!("Couldn't create a key: {err}")),
+                        Err(err) => w.say_in_front(&because(t("crypto.keyFailed"), &err)),
                     }
                 }
                 "own" => w.import_own_key(&id, false).await,
@@ -218,13 +222,15 @@ impl Window {
     /// Use a key from a file for `account`; with `add`, beside the one it
     /// has, for another of its addresses.
     async fn import_own_key(self: &Rc<Self>, account: &str, add: bool) {
-        let Some(path) = ask::open_file(&self.window, "Choose Your OpenPGP Key", "", &[]).await
+        let Some(path) = ask::open_file(&self.window, t("crypto.enable.pickTitle"), "", &[]).await
         else {
             return;
         };
         let data = match ask::read_bytes(&path).await {
             Ok(data) => base64::engine::general_purpose::STANDARD.encode(data),
-            Err(err) => return self.say_in_front(&format!("Couldn't read the file: {err}")),
+            Err(err) => {
+                return self.say_in_front(&because(t("mobile.status.loadFailed"), &err));
+            }
         };
         let mut params = json!({ "account": account, "data_b64": data, "add": add });
         let mut tried = false;
@@ -235,20 +241,20 @@ impl Window {
                 .await
             {
                 Ok(answer) => answer["result"].clone(),
-                Err(err) => return self.say_in_front(&format!("Couldn't use the key: {err}")),
+                Err(err) => {
+                    return self.say_in_front(&because(t("crypto.keyFailed"), &err));
+                }
             };
             let front = self.front();
             let said = match answer["status"].as_str().unwrap_or_default() {
                 "imported" => {
                     self.keys_changed();
                     if add {
-                        "Key added".to_string()
+                        t("crypto.enable.added").to_string()
                     } else if answer["address_matches"] == false {
-                        "Encryption is on, but the key doesn't list this address: others may \
-                         not find it"
-                            .to_string()
+                        t("crypto.addressNotInKey").to_string()
                     } else {
-                        "Encryption is on".to_string()
+                        t("crypto.enable.done").to_string()
                     }
                 }
                 "choose" => {
@@ -256,11 +262,11 @@ impl Window {
                     let names: Vec<String> = keys.iter().map(owner).collect();
                     let picked = ask::choose(
                         &front,
-                        "Which Key Is Yours?",
-                        "This file has more than one.",
+                        t("crypto.enable.pickTitle"),
+                        t("crypto.enable.pickKey"),
                         &names,
                         None,
-                        "Use Key",
+                        t("crypto.enable.unlock"),
                     )
                     .await;
                     let Some(key) = picked.and_then(|at| keys.get(at)) else {
@@ -271,20 +277,16 @@ impl Window {
                 }
                 "needs_passphrase" => {
                     let hint = if tried {
-                        "That passphrase didn't open the key.".to_string()
+                        t("crypto.enable.wrongPassphrase").to_string()
                     } else {
-                        format!(
-                            "For {}. It is asked only now: afterwards the key is kept in Meron's \
-                             encrypted storage.",
-                            owner(&answer["key"])
-                        )
+                        t("crypto.enable.passphraseOnce").to_string()
                     };
                     let given = ask::secret(
                         &front,
-                        "The Key's Passphrase",
+                        t("crypto.enable.passphrase"),
                         &hint,
-                        "Passphrase",
-                        "Use Key",
+                        t("crypto.enable.passphrase"),
+                        t("crypto.enable.unlock"),
                         false,
                     )
                     .await;
@@ -295,26 +297,28 @@ impl Window {
                 }
                 "needs_backup_code" => {
                     let hint = if answer["wrong"] == true {
-                        "That code didn't open the backup."
+                        t("crypto.enable.wrongBackupCode")
                     } else {
-                        "This file is a backup protected by the code shown when it was made."
+                        t("crypto.enable.backupCodeFor")
                     };
-                    let given = ask::text(&front, "Backup Code", hint, "Code", "", "Use Key").await;
+                    let given = ask::text(
+                        &front,
+                        t("crypto.enable.backupCode"),
+                        hint,
+                        t("crypto.enable.backupCode"),
+                        "",
+                        t("crypto.enable.unlock"),
+                    )
+                    .await;
                     let Some(given) = given else { return };
                     params["backup_code"] = json!(given);
                     continue;
                 }
-                "on_card" => "This key is on a security key, which can't be used here".into(),
-                "no_secret_key" => {
-                    "That file has no secret key. Export your key with its secret part.".into()
-                }
-                "no_matching_address" => {
-                    "This key lists none of this account's addresses. Add its address as an \
-                     alias first."
-                        .into()
-                }
-                "in_other_account" => "Another account uses this key already".into(),
-                other => format!("Couldn't use the key: {other}"),
+                "on_card" => t("crypto.account.unusable.secret_on_card").into(),
+                "no_secret_key" => t("crypto.enable.noSecretKey").into(),
+                "no_matching_address" => t("crypto.enable.noMatchingAddress").into(),
+                "in_other_account" => t("crypto.enable.inOtherAccount").into(),
+                other => because(t("crypto.keyFailed"), &other),
             };
             return self.say_in_front(&said);
         }
@@ -322,8 +326,8 @@ impl Window {
 
     pub fn encryption_group(self: &Rc<Self>, account: &Value) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Encryption")
-            .description("Mail with people who also use OpenPGP can only be read by them and you")
+            .title(t("crypto.account.title"))
+            .description(t("crypto.account.switchHint"))
             .build();
         let own = Rc::new(OwnKey {
             w: Rc::downgrade(self),
@@ -354,17 +358,15 @@ impl Window {
     async fn export_key(self: &Rc<Self>, account: &Value, secret: bool) {
         let mut params = json!({ "account": account["id"] });
         let method = if secret {
-            let hint = "Anyone who has the file and its passphrase can read your encrypted mail \
-                        and sign as you. Keep both safe, and don't send them by email.";
-            let title = "Export Your Secret Key";
-            let Some(given) = ask::new_passphrase(&self.front(), title, hint, "Export…").await
+            let hint = t("crypto.account.exportSecretWarning");
+            let title = t("crypto.account.exportSecret");
+            let Some(given) =
+                ask::new_passphrase(&self.front(), title, hint, t("common.export")).await
             else {
                 return;
             };
             if given.chars().count() < SHORTEST {
-                return self.say_in_front(&format!(
-                    "Use a passphrase of at least {SHORTEST} characters"
-                ));
+                return self.say_in_front(t("crypto.account.passphraseTooShort"));
             }
             params["passphrase"] = json!(given);
             "pgp.account.exportSecret"
@@ -373,16 +375,18 @@ impl Window {
         };
         let armored = match self.core.call(method, params).await {
             Ok(answer) => str_of(&answer, "armored"),
-            Err(err) => return self.say_in_front(&format!("Couldn't export the key: {err}")),
+            Err(err) => {
+                return self.say_in_front(&because(t("mail.toast.exportFailed"), &err));
+            }
         };
         let kind = if secret { "secret" } else { "public" };
         let name = ask::file_name(&format!("{}-{kind}", str_of(account, "email")), "asc");
-        let Some(path) = ask::save_as(&self.window, "Export Key", &name).await else {
+        let Some(path) = ask::save_as(&self.window, t("common.export"), &name).await else {
             return;
         };
         match ask::write_file(&path, armored.into_bytes(), secret).await {
-            Ok(()) => self.say_in_front("Key exported"),
-            Err(err) => self.say_in_front(&format!("Couldn't save the file: {err}")),
+            Ok(()) => self.say_in_front(t("crypto.account.exported")),
+            Err(err) => self.say_in_front(&because(t("mail.toast.exportFailed"), &err)),
         }
     }
 
@@ -403,21 +407,24 @@ impl Window {
                     .unwrap_or_default()
             };
             let prints = adw::PreferencesGroup::builder()
-                .description(glib::markup_escape_text(&format!(
-                    "Compare these with {name} in person, on a call, or over a messenger you \
-                     already trust. Don't use a reply to this mail: if the mail is forged, so is \
-                     the reply."
+                .description(glib::markup_escape_text(&tf(
+                    "crypto.verify.howTo",
+                    &[("sender", &name)],
                 )))
                 .build();
-            prints.add(&print_row(&format!("{name}'s Fingerprint"), &fingerprint));
+            prints.add(&print_row(
+                &tf("crypto.verify.theirs", &[("sender", &name)]),
+                &fingerprint,
+            ));
             if !own.is_empty() {
-                prints.add(&print_row("Your Fingerprint", &own));
+                prints.add(&print_row(t("crypto.verify.yours"), &own));
             }
             let compared = adw::SwitchRow::builder()
-                .title("I Compared Them, and They Match")
+                .title(t("crypto.verify.compared"))
                 .build();
             let pasted = adw::EntryRow::builder()
-                .title("Or Paste the Fingerprint They Sent You")
+                .title(tf("crypto.verify.paste", &[("sender", &name)]))
+                .use_markup(false)
                 .build();
             let how = adw::PreferencesGroup::new();
             how.add(&compared);
@@ -429,38 +436,45 @@ impl Window {
                 pasted.clone(),
             );
             let (dialog, done) = crate::feeds::form(
-                "Verify Key",
-                "Mark as Verified",
+                t("crypto.verifyKey"),
+                t("crypto.verify.confirm"),
                 &[&prints, &how],
-                move || {
-                    let given = entry.text().to_string();
-                    let confirm = if given.trim().is_empty() {
-                        wanted.clone()
-                    } else {
-                        given
-                    };
-                    let agreed = switch.is_active() || matches(&confirm, &wanted);
-                    let (w, addr, name, wanted) =
-                        (sending.clone(), addr.clone(), name.clone(), wanted.clone());
-                    async move {
-                        if !agreed {
-                            return Err(String::new());
+                {
+                    let name = name.clone();
+                    move || {
+                        let given = entry.text().to_string();
+                        let confirm = if given.trim().is_empty() {
+                            wanted.clone()
+                        } else {
+                            given
+                        };
+                        let agreed = switch.is_active() || matches(&confirm, &wanted);
+                        let (w, addr, name, wanted) =
+                            (sending.clone(), addr.clone(), name.clone(), wanted.clone());
+                        async move {
+                            if !agreed {
+                                return Err(String::new());
+                            }
+                            let params = json!({
+                                "addr": addr,
+                                "fingerprint": wanted,
+                                "confirm": confirm,
+                                "verified": true,
+                            });
+                            w.core.call("pgp.peers.setVerified", params).await?;
+                            w.keys_changed();
+                            w.say_in_front(&tf("crypto.verify.done", &[("sender", &name)]));
+                            Ok(())
                         }
-                        let params = json!({
-                            "addr": addr,
-                            "fingerprint": wanted,
-                            "confirm": confirm,
-                            "verified": true,
-                        });
-                        w.core.call("pgp.peers.setVerified", params).await?;
-                        w.keys_changed();
-                        w.say_in_front(&format!("{name}'s key is verified"));
-                        Ok(())
                     }
                 },
             );
             crate::forms::submit_on_shortcut(&dialog, &done);
             let check = {
+                let (ask, own_one) = (
+                    tf("crypto.verify.paste", &[("sender", &name)]),
+                    tf("crypto.verify.pastedOwn", &[("sender", &name)]),
+                );
                 let (switch, entry, done) =
                     (compared.downgrade(), pasted.downgrade(), done.downgrade());
                 move || {
@@ -477,15 +491,15 @@ impl Window {
                     entry.remove_css_class("success");
                     let title = if right {
                         entry.add_css_class("success");
-                        "It Matches"
+                        t("crypto.verify.matches")
                     } else if wrong && !own.is_empty() && matches(&given, &own) {
                         entry.add_css_class("error");
-                        "That's Your Own Fingerprint"
+                        &own_one
                     } else if wrong {
                         entry.add_css_class("error");
-                        "It Doesn't Match: Don't Verify This Key"
+                        t("crypto.verify.mismatch")
                     } else {
-                        "Or Paste the Fingerprint They Sent You"
+                        &ask
                     };
                     entry.set_title(title);
                     switch.set_sensitive(!wrong);
@@ -506,16 +520,15 @@ impl Window {
     /// asked: the servers learn whom they write to.
     pub fn look_up_keys(self: &Rc<Self>, addresses: &[String]) {
         let page = adw::PreferencesPage::builder()
-            .description(
-                "Looking up a key tells these servers which address you're writing to. Keys \
-                 added here still have to be verified with their owner.",
-            )
+            .description(t("crypto.lookup.note"))
             .build();
         for address in addresses {
             let group = adw::PreferencesGroup::builder()
                 .title(glib::markup_escape_text(address))
                 .build();
-            let wait = adw::ActionRow::builder().title("Searching…").build();
+            let wait = adw::ActionRow::builder()
+                .title(t("crypto.lookup.searching"))
+                .build();
             wait.add_prefix(&adw::Spinner::new());
             group.add(&wait);
             page.add(&group);
@@ -526,7 +539,7 @@ impl Window {
                 group.remove(&wait);
                 match answer {
                     Ok(answer) => w.show_found(&group, &address, &answer),
-                    Err(err) => group.add(&said("Couldn't look it up", &err)),
+                    Err(err) => group.add(&said(t("mobile.status.loadFailed"), &err)),
                 }
             });
         }
@@ -534,7 +547,7 @@ impl Window {
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&page));
         adw::Dialog::builder()
-            .title("Find Keys")
+            .title(t("crypto.lookup.title"))
             .content_width(480)
             .content_height(420)
             .child(&view)
@@ -555,22 +568,28 @@ impl Window {
         };
         let found = answer["found"].as_array().cloned().unwrap_or_default();
         if found.is_empty() {
-            group.add(&said("No key found", &names("searched", "")));
+            group.add(&said(
+                &tf(
+                    "crypto.lookup.nothing",
+                    &[("sources", &names("searched", ""))],
+                ),
+                "",
+            ));
         }
         let added = Rc::new(Cell::new(false));
         for one in &found {
             let source = &one["source"];
             let from = if source["kind"] == "wkd" {
-                "From their own mail domain".to_string()
+                t("crypto.lookup.fromWkd").to_string()
             } else if one["verified"] == true {
-                format!(
-                    "From {}, which checked that the address belongs to this key",
-                    source_name(source)
+                tf(
+                    "crypto.lookup.fromVerified",
+                    &[("server", &source_name(source))],
                 )
             } else {
-                format!(
-                    "From {}, which doesn't check addresses: anyone could have uploaded it",
-                    source_name(source)
+                tf(
+                    "crypto.lookup.fromUnverified",
+                    &[("server", &source_name(source))],
                 )
             };
             let fingerprint = str_of(&one["info"], "fingerprint");
@@ -580,7 +599,7 @@ impl Window {
                 .use_markup(false)
                 .build();
             let take = gtk::Button::builder()
-                .label("Use This Key")
+                .label(t("crypto.lookup.use"))
                 .valign(gtk::Align::Center)
                 .build();
             let (w, address, one, added) = (
@@ -603,7 +622,7 @@ impl Window {
                 glib::spawn_future_local(async move {
                     match w.core.call("pgp.lookup.add", params).await {
                         Ok(_) => {
-                            take.set_label("Added");
+                            take.set_label(t("crypto.lookup.used"));
                             w.keys_changed();
                         }
                         Err(err) => {
@@ -622,11 +641,11 @@ impl Window {
         for key in &updated {
             group.add(&if key["unusable"] == "revoked" {
                 said(
-                    "Its owner revoked the key known so far",
-                    "It is no longer used.",
+                    t("crypto.account.unusable.revoked"),
+                    t("crypto.lookup.updatedRevoked"),
                 )
             } else {
-                said("The key known so far was renewed or changed", &owner(key))
+                said(t("crypto.lookup.updatedRenewed"), &owner(key))
             });
         }
         if !updated.is_empty() {
@@ -634,7 +653,7 @@ impl Window {
         }
         let failed = names("failed", "source");
         if !failed.is_empty() {
-            group.add(&said("Couldn't be reached", &failed));
+            group.add(&said(t("profiles.failed"), &failed));
         }
     }
 }
@@ -642,7 +661,7 @@ impl Window {
 /// Where a key was looked for, by name.
 pub fn source_name(source: &Value) -> String {
     if source["kind"] == "wkd" {
-        return "Their Mail Domain".into();
+        return t("crypto.sources.kind.wkd").into();
     }
     str_of(source, "url")
         .trim_start_matches("https://")
@@ -671,7 +690,7 @@ impl OwnKey {
             };
             let rows = match &state {
                 Ok(state) => this.draw(&account, state),
-                Err(err) => vec![said("Couldn't be read", err).upcast()],
+                Err(err) => vec![said(t("mobile.status.loadFailed"), err).upcast()],
             };
             swap_rows(&group, this.rows.take(), &rows);
             this.rows.replace(rows);
@@ -695,7 +714,7 @@ impl OwnKey {
         let key = &state["key"];
         let has_key = key.is_object();
         let switch = adw::SwitchRow::builder()
-            .title("Encrypt Mail")
+            .title(t("crypto.account.switch"))
             .active(enabled)
             .build();
         let this = Rc::downgrade(self);
@@ -707,11 +726,8 @@ impl OwnKey {
         rows.push(switch.upcast());
         if has_key && enabled {
             let sign = adw::SwitchRow::builder()
-                .title("Sign Unencrypted Mail")
-                .subtitle(
-                    "So recipients can check that it comes from you. You can switch it per \
-                     message. Some mail apps show the signature as an attachment.",
-                )
+                .title(t("crypto.account.signPlain"))
+                .subtitle(t("crypto.account.signPlainHint"))
                 .active(state["sign_plain"] == true)
                 .build();
             let this = Rc::downgrade(self);
@@ -723,7 +739,7 @@ impl OwnKey {
                     // feature: pgp.sign-plain
                     let params = json!({ "account": this.account, "sign": on });
                     let result = w.core.call("pgp.account.setSignPlain", params).await;
-                    w.say_failed("Couldn't change it", result);
+                    w.say_failed(t("accounts.toast.failedToUpdateSetting"), result);
                     w.keys_changed();
                 });
             });
@@ -731,24 +747,24 @@ impl OwnKey {
         }
         if has_key {
             let more = adw::ExpanderRow::builder()
-                .title("Your Key")
+                .title(t("crypto.account.yourKey"))
                 .subtitle(grouped(&str_of(key, "fingerprint")))
                 .build();
             more.add_suffix(&copy_button(
                 &grouped(&str_of(key, "fingerprint")),
-                "Copy Fingerprint",
+                t("crypto.account.copyFingerprint"),
             ));
             if let Some(why) = unusable(key) {
-                more.add_row(&said(why, "Replace it to go on encrypting."));
+                more.add_row(&said(why, t("crypto.account.replaceHint")));
             }
             let missing = uncovered(account, state);
             if !missing.is_empty() {
                 more.add_row(&said(
-                    "Addresses It Doesn't List",
-                    &format!(
-                        "{}. Some mail apps may not find the key for them.",
-                        missing.join(", ")
+                    &tf(
+                        "crypto.account.missingAddresses",
+                        &[("addresses", &missing.join(", "))],
                     ),
+                    "",
                 ));
             }
             let button = |title: &str| {
@@ -756,8 +772,10 @@ impl OwnKey {
                 more.add_row(&row);
                 row
             };
-            for (title, secret) in [("Export Public Key…", false), ("Export Secret Key…", true)]
-            {
+            for (title, secret) in [
+                (t("crypto.account.exportPublic"), false),
+                (t("crypto.account.exportSecret"), true),
+            ] {
                 let account = account.clone();
                 self.act(&button(title), move |w, _| {
                     let account = account.clone();
@@ -766,15 +784,15 @@ impl OwnKey {
                     });
                 });
             }
-            self.act(&button("Replace Key…"), |w, this| {
+            self.act(&button(t("crypto.account.replace")), |w, this| {
                 w.set_up_encryption(&this.account);
             });
-            self.act(&button("Add a Key for Another Address…"), |w, this| {
+            self.act(&button(t("crypto.account.addKey")), |w, this| {
                 glib::spawn_future_local(async move {
                     w.import_own_key(&this.account, true).await;
                 });
             });
-            let delete = button("Delete Key…");
+            let delete = button(t("crypto.account.delete"));
             delete.add_css_class("destructive-action");
             let fingerprint = str_of(key, "fingerprint");
             self.act(&delete, move |w, this| this.delete(w, &fingerprint));
@@ -790,9 +808,12 @@ impl OwnKey {
                 .filter_map(Value::as_str)
                 .collect();
             let title = if used.is_empty() {
-                "Earlier Key, Kept to Read Old Mail".to_string()
+                t("crypto.account.previousKey").to_string()
             } else {
-                format!("Key for {}", used.join(", "))
+                tf(
+                    "crypto.account.aliasKey",
+                    &[("addresses", &used.join(", "))],
+                )
             };
             let row = said(&title, &grouped(&fingerprint));
             if let Some(why) = unusable(other).filter(|_| !used.is_empty()) {
@@ -800,7 +821,7 @@ impl OwnKey {
             }
             let delete = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
-                .tooltip_text("Delete Key…")
+                .tooltip_text(t("crypto.account.delete"))
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
                 .build();
@@ -836,16 +857,15 @@ impl OwnKey {
             } else {
                 let sure = ask::confirm(
                     &w.front(),
-                    "Turn Off Encryption?",
-                    "Your key is no longer shared, and nothing more is encrypted. The key is \
-                     kept, so encrypted mail you already have stays readable.",
-                    "_Turn Off",
+                    t("crypto.account.disableTitle"),
+                    t("crypto.account.disableMessage"),
+                    t("crypto.account.disable"),
                     false,
                 )
                 .await;
                 if sure {
                     let result = w.core.call("pgp.account.disable", params).await;
-                    if w.say_failed("Couldn't turn it off", result) {
+                    if w.say_failed(t("accounts.toast.failedToUpdateSetting"), result) {
                         return w.keys_changed();
                     }
                 }
@@ -859,16 +879,15 @@ impl OwnKey {
         glib::spawn_future_local(async move {
             let sure = ask::confirm(
                 &w.front(),
-                "Delete This Key?",
-                "Mail encrypted to it can no longer be read. This can't be undone unless you \
-                 have an export or a backup of the key.",
-                "_Delete",
+                t("crypto.account.deleteTitle"),
+                t("crypto.account.deleteMessage"),
+                t("buttons.delete"),
                 true,
             )
             .await;
             if sure {
                 let result = w.core.call("pgp.account.deleteKey", params).await;
-                w.say_failed("Couldn't delete the key", result);
+                w.say_failed(t("notification.deleteFailed"), result);
                 w.keys_changed();
             }
         });

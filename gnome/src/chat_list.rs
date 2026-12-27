@@ -3,6 +3,7 @@
 //! those that wait for an answer. The chat picked opens beside it.
 
 use super::chats::{self, ChatKey, key_of};
+use super::i18n::{t, tf};
 use super::{Window, ask, label, scrolled, str_of};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -92,11 +93,11 @@ impl ListView {
                 .valign(gtk::Align::Center)
                 .build()
         };
-        let title = label("Chats", &["heading", "mailbox-title"]);
+        let title = label(t("chats.title"), &["heading", "mailbox-title"]);
         title.set_hexpand(true);
-        let up = button("go-previous-symbolic", "Back");
-        let join = button("list-add-symbolic", "New Chat");
-        let archive = button("folder-symbolic", "Archived");
+        let up = button("go-previous-symbolic", t("buttons.back"));
+        let join = button("list-add-symbolic", t("chats.joinChat"));
+        let archive = button("folder-symbolic", t("chats.archived"));
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         heading.set_css_classes(&["pane-head", "chat-heading"]);
         heading.append(&up);
@@ -113,7 +114,7 @@ impl ListView {
         list.add_css_class("thread-list");
         let empty = adw::StatusPage::builder()
             .icon_name("chat-message-new-symbolic")
-            .title("No Chats Yet")
+            .title(t("chats.empty"))
             .css_classes(["compact"])
             .build();
         let loading = adw::Spinner::new();
@@ -131,18 +132,18 @@ impl ListView {
         column.append(&notices);
         column.append(&stack);
         let list_page = adw::NavigationPage::builder()
-            .title("Chats")
+            .title(t("chats.title"))
             .child(&column)
             .build();
 
         let place = gtk::Stack::new();
         let none = adw::StatusPage::builder()
             .icon_name("chat-message-new-symbolic")
-            .title("No Chat Selected")
+            .title(t("empty.noConversationSelected"))
             .build();
         place.add_named(&none, Some("none"));
         let chat_page = adw::NavigationPage::builder()
-            .title("Chat")
+            .title(t("chats.tab"))
             .child(&place)
             .build();
         let split = adw::NavigationSplitView::builder()
@@ -154,10 +155,10 @@ impl ListView {
             .build();
 
         let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search chats and messages")
+            .placeholder_text(t("chats.search"))
             .hexpand(true)
             .build();
-        let back = button("go-previous-symbolic", "Back");
+        let back = button("go-previous-symbolic", t("buttons.back"));
         let root = super::resizable(&split, &list_page);
         ListView {
             root,
@@ -210,7 +211,7 @@ fn count_badge(count: u64, quiet: bool) -> gtk::Label {
     if quiet {
         badge.add_css_class("dim-label");
     }
-    badge.set_tooltip_text(Some(&format!("{count} unread")));
+    badge.set_tooltip_text(Some(&tf("chats.unread", &[("count", &count)])));
     badge
 }
 
@@ -482,10 +483,10 @@ impl Window {
         let account = chats.listed_account();
         let (archived, requests) = (view.archived.get(), view.requests.get());
         view.title.set_label(&match &account {
-            _ if requests => "Requests".to_string(),
-            _ if archived => "Archived".to_string(),
+            _ if requests => t("chats.requests").to_string(),
+            _ if archived => t("chats.archived").to_string(),
             Some(account) => str_of(account, "name"),
-            None => "Chats".to_string(),
+            None => t("chats.title").to_string(),
         });
         let here = self.accounts_here();
         let top = !archived && !requests;
@@ -503,13 +504,13 @@ impl Window {
         };
         let error = chats.load_error.borrow().clone();
         view.empty.set_title(if !error.is_empty() {
-            "Couldn’t Load the Chats"
+            t("mobile.status.loadFailed")
         } else if !view.search.text().trim().is_empty() {
-            "Nothing Found"
+            t("chats.noResults")
         } else if archived {
-            "No Archived Chats"
+            t("chats.emptyArchived")
         } else {
-            "No Chats Yet"
+            t("chats.empty")
         });
         let error = glib::markup_escape_text(&error);
         view.empty
@@ -623,7 +624,7 @@ impl Window {
             });
             view.spaces.append(&button);
         };
-        chip("All", None);
+        chip(t("chats.allChats"), None);
         for folder in &shown {
             chip(&str_of(folder, "title"), Some(key_of(folder)));
         }
@@ -655,10 +656,10 @@ impl Window {
             if account["trust"] == "asked" {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 row.add_css_class("chat-notice");
-                let text = format!("Another device wants to verify this one ({name}).");
+                let text = tf("chats.verifyAsked", &[("name", &name)]);
                 row.append(&line(&text, &["caption"]));
                 let compare = gtk::Button::builder()
-                    .label("Compare Emoji")
+                    .label(t("chats.compare"))
                     .valign(gtk::Align::Center)
                     .build();
                 let w = Rc::downgrade(self);
@@ -671,8 +672,7 @@ impl Window {
                 view.notices.append(&row);
             }
             let problem = if account["signed_out"] == true {
-                "Signed out on another device. Sign in again to go on where you left off."
-                    .to_string()
+                t("chats.signedOut").to_string()
             } else {
                 str_of(account, "problem")
             };
@@ -691,7 +691,10 @@ impl Window {
         let icon = gtk::Image::from_icon_name("contact-new-symbolic");
         icon.set_size_request(40, 40);
         let names: Vec<String> = waiting.iter().map(|chat| self.chats.title(chat)).collect();
-        let title = label("Requests", if count > 0 { &["unread"] } else { &["read"] });
+        let title = label(
+            t("chats.requests"),
+            if count > 0 { &["unread"] } else { &["read"] },
+        );
         let below = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let who = label(&names.join(", "), &["dim-label"]);
         who.set_hexpand(true);
@@ -727,9 +730,12 @@ impl Window {
             if unread > 0 { &["unread"] } else { &["read"] },
         ));
         if chat["muted"] == true {
-            above.append(&small_icon("notifications-disabled-symbolic", "Muted"));
+            above.append(&small_icon(
+                "notifications-disabled-symbolic",
+                t("settings.account.muted"),
+            ));
         } else if chat["mentions_only"] == true {
-            let says = "Notifies about mentions only";
+            let says = t("chats.mentionsOnly");
             above.append(&small_icon("user-available-symbolic", says));
         }
         let date = chat["last_date"].as_i64().unwrap_or_default() / 1000;
@@ -741,9 +747,9 @@ impl Window {
             above.append(&date);
         }
         let (words, class) = if failed {
-            ("Not sent".to_string(), "error")
+            (t("chats.failed").to_string(), "error")
         } else if typing {
-            ("Typing…".to_string(), "accent")
+            (t("chats.someoneTyping").to_string(), "accent")
         } else {
             (chats::preview_text(chat), "dim-label")
         };
@@ -753,13 +759,13 @@ impl Window {
         below.append(&words);
         if count("unread_mentions") > 0 {
             let mention = label("@", &["accent", "heading"]);
-            mention.set_tooltip_text(Some("Mentions you"));
+            mention.set_tooltip_text(Some(t("chats.mentioned")));
             below.append(&mention);
         }
         if unread > 0 {
             below.append(&count_badge(unread, chats::news_in(chat) == 0));
         } else if chat["pinned"] == true {
-            below.append(&small_icon("view-pin-symbolic", "Pinned"));
+            below.append(&small_icon("view-pin-symbolic", t("chats.pinned")));
         }
         let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
         lines.set_hexpand(true);

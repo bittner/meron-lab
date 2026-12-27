@@ -2,6 +2,7 @@
 //! core plans the reminders, and keeps which were given across restarts and
 //! among Meron's apps.
 
+use super::i18n::{t, tf};
 use super::outbox::{ask_time, presets};
 use super::when::on_day;
 use super::{ICON_NAME, Target, Window, long_date, notifies_by_freedesktop, str_of};
@@ -18,9 +19,9 @@ const EVERY: Duration = Duration::from_secs(30);
 /// A reminder's text under its title.
 fn body(reminder: &Value) -> String {
     let kind = if reminder["kind"] == "tasks" {
-        "Tasks"
+        t("tasks.title")
     } else {
-        "Calendar"
+        t("calendar.title")
     };
     match str_of(reminder, "body") {
         more if more.is_empty() => kind.to_string(),
@@ -32,10 +33,10 @@ fn body(reminder: &Value) -> String {
 /// now while that is still today, tomorrow morning and Monday morning.
 fn quick_times(now: NaiveDateTime) -> Vec<(&'static str, NaiveDateTime)> {
     let mut times = presets(now);
-    times.retain(|(name, _)| *name != "Tomorrow Afternoon");
+    times.retain(|(name, _)| *name != t("scheduled.tomorrowAfternoon"));
     let later = now.hour() + 3;
     if later < 24 {
-        times.insert(0, ("Later Today", on_day(now.date(), 0, later)));
+        times.insert(0, (t("scheduled.laterToday"), on_day(now.date(), 0, later)));
     }
     times
 }
@@ -83,13 +84,15 @@ impl Window {
         let thread = thread.to_string();
         glib::spawn_future_local(async move {
             let quick = quick_times(Local::now().naive_local());
-            let says = "Meron reminds you while it’s running.";
-            let row = ("At", "_Remind Me");
-            let Some(at) = ask_time(&w.front(), ("Remind Me", says), row, quick, None).await else {
+            let says = t("gnome.reminders.whileRunning");
+            let row = (t("scheduled.time"), t("tasks.remindMe"));
+            let Some(at) =
+                ask_time(&w.front(), (t("tasks.remindMe"), says), row, quick, None).await
+            else {
                 return;
             };
             match w.set_reminder(&title, &account, &thread, at).await {
-                Ok(()) => w.say(&format!("Reminder set for {}", long_date(at))),
+                Ok(()) => w.say(&tf("tasks.reminderSet", &[("time", &long_date(at))])),
                 Err(err) => w.say(&err),
             }
         });
@@ -215,11 +218,11 @@ mod tests {
                 .collect()
         };
         // A Wednesday.
-        let next = ["Tomorrow Morning 05 08:00", "Monday Morning 09 08:00"];
+        let next = ["Tomorrow morning 05 08:00", "Monday morning 09 08:00"];
         assert_eq!(names("2026-03-04 21:10"), next);
         assert_eq!(
             names("2026-03-04 20:59"),
-            ["Later Today 04 23:00", next[0], next[1]]
+            ["Later today 04 23:00", next[0], next[1]]
         );
     }
 

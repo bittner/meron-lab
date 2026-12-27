@@ -3,6 +3,7 @@
 //! Preferences. They live in the core, shared by every Meron app that uses
 //! its profile, and synced between computers.
 
+use super::i18n::{Msg, msg, t, tf};
 use super::{Load, Window, ask, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -39,7 +40,8 @@ pub const TASKS: &str = "tasks_enabled";
 pub const LAYOUT: &str = "conversation_layout";
 pub const TOOLBAR: &str = "conversation_toolbar";
 
-const KEYS: [&str; 29] = [
+const KEYS: [&str; 30] = [
+    crate::i18n::LANGUAGE,
     crate::hotkeys::OVERRIDES,
     READ_AFTER,
     QUOTE,
@@ -73,16 +75,16 @@ const KEYS: [&str; 29] = [
 
 /// What can stand at the top of a conversation, by Meron's names, in the
 /// order those that don't are listed.
-const TOOLS: [(&str, &str); 9] = [
-    ("archive", "Archive"),
-    ("spam", "Mark as Spam"),
-    ("delete", "Delete"),
-    ("tasks", "Add to Tasks"),
-    ("star", "Star"),
-    ("print", "Print"),
-    ("saveEml", "Save as File"),
-    ("openInNewWindow", "Open in New Window"),
-    ("mute", "Mute"),
+const TOOLS: [(&str, Msg); 9] = [
+    ("archive", msg("notification.actionArchive")),
+    ("spam", msg("threads.actions.markAsSpam")),
+    ("delete", msg("buttons.delete")),
+    ("tasks", msg("tasks.addFromMessage")),
+    ("star", msg("chat.star")),
+    ("print", msg("chat.actions.print")),
+    ("saveEml", msg("chat.actions.saveAsEml")),
+    ("openInNewWindow", msg("threads.actions.openInNewWindow")),
+    ("mute", msg("chats.mute")),
 ];
 const USUAL_TOOLS: [&str; 4] = ["archive", "delete", "tasks", "star"];
 
@@ -94,11 +96,43 @@ const SCALES: [i64; 9] = [80, 90, 100, 110, 125, 150, 200, 300, 400];
 const FOOTERS: [&str; 3] = ["reply", "actions", "none"];
 /// The fonts Meron offers for messages by a name of its own, with what each
 /// is here, as CSS and as Pango take them. Any other is a font's own name.
-const FONTS: [(&str, &str, &str); 4] = [
-    ("system", "System", "system-ui, sans-serif"),
-    ("helvetica", "Helvetica", "Helvetica Neue, Helvetica, Arial"),
-    ("georgia", "Georgia", "Georgia, Times New Roman, serif"),
-    ("mono", "Monospace", "monospace"),
+/// Some have names, others say what they are.
+#[derive(Clone, Copy)]
+enum FontName {
+    Its(&'static str),
+    Said(Msg),
+}
+
+impl FontName {
+    fn t(self) -> &'static str {
+        match self {
+            FontName::Its(name) => name,
+            FontName::Said(name) => name.t(),
+        }
+    }
+}
+
+const FONTS: [(&str, FontName, &str); 4] = [
+    (
+        "system",
+        FontName::Said(msg("settings.appearance.fontSystem")),
+        "system-ui, sans-serif",
+    ),
+    (
+        "helvetica",
+        FontName::Its("Helvetica"),
+        "Helvetica Neue, Helvetica, Arial",
+    ),
+    (
+        "georgia",
+        FontName::Its("Georgia"),
+        "Georgia, Times New Roman, serif",
+    ),
+    (
+        "mono",
+        FontName::Said(msg("settings.appearance.fontMono")),
+        "monospace",
+    ),
 ];
 
 thread_local!(static SCALE: Cell<f64> = const { Cell::new(1.0) });
@@ -330,6 +364,8 @@ impl Window {
         match self.core.call("app.prefsGet", wanted).await {
             Ok(result) => {
                 self.prefs.0.replace(result["prefs"].clone());
+                let language = self.prefs.get(crate::i18n::LANGUAGE);
+                crate::i18n::keep(&self.core.profile.language, &language);
                 self.follow_prefs();
                 self.follow_hotkeys();
                 self.restore_panel();
@@ -461,60 +497,118 @@ impl Window {
         })
     }
 
+    /// The app's language, which it is in from its next start on.
+    pub fn language_row(self: &Rc<Self>) -> adw::ComboRow {
+        use crate::i18n::{LANGUAGE, LANGUAGES, keep};
+        let mut names = vec![t("settings.language.system").to_string()];
+        names.extend(LANGUAGES.iter().map(|(_, name)| name.to_string()));
+        let mut values = vec![Value::Null];
+        values.extend(LANGUAGES.iter().map(|(language, _)| json!(language)));
+        let now = self.prefs.get(LANGUAGE);
+        let at = values.iter().position(|value| *value == now).unwrap_or(0);
+        let w = Rc::downgrade(self);
+        ask::combo(
+            t("settings.language.label"),
+            t("settings.language.hint"),
+            &names,
+            at,
+            move |at| {
+                let (w, value) = (w.upgrade(), values[at].clone());
+                async move {
+                    let Some(w) = w else { return false };
+                    if !w.change_pref(LANGUAGE, value.clone()).await {
+                        return false;
+                    }
+                    if keep(&w.core.profile.language, &value) {
+                        w.offer_restart();
+                    }
+                    true
+                }
+            },
+        )
+    }
+
+    fn offer_restart(self: &Rc<Self>) {
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            let front = w.front();
+            let restart = ask::confirm(
+                &front,
+                t("gnome.settings.restartTitle"),
+                t("gnome.settings.restartHint"),
+                t("gnome.settings.restart"),
+                false,
+            );
+            if restart.await {
+                w.updates.start_again(None);
+                w.quit();
+            }
+        });
+    }
+
     /// Preferences, "Messages": layout, toolbar, typography, translation, privacy.
     pub fn messages_page(self: &Rc<Self>) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Messages")
+            .title(t("settings.sections.messages"))
             .name("messages")
             .icon_name("mail-unread-symbolic")
             .build();
         let prefs = &self.prefs;
 
         let appearance = adw::PreferencesGroup::builder()
-            .title("Appearance")
-            .description("An open conversation reflects layout changes when opened again")
+            .title(t("settings.pages.appearance"))
+            .description(t("gnome.settings.layoutHint"))
             .build();
-        appearance.add(&self.pref_choice(
-            "Conversation Layout",
-            "Bubbles, or full-width messages with older ones collapsed",
-            LAYOUT,
-            &["Chat", "Traditional"].map(str::to_string),
-            vec![json!("chat"), json!("traditional")],
-            &json!(if prefs.stacks() {
-                "traditional"
-            } else {
-                "chat"
-            }),
-        ));
+        appearance.add(
+            &self.pref_choice(
+                t("settings.appearance.conversationLayout"),
+                t("settings.appearance.conversationLayoutHint"),
+                LAYOUT,
+                &[
+                    t("settings.appearance.conversationLayoutChat"),
+                    t("settings.appearance.conversationLayoutTraditional"),
+                ]
+                .map(str::to_string),
+                vec![json!("chat"), json!("traditional")],
+                &json!(if prefs.stacks() {
+                    "traditional"
+                } else {
+                    "chat"
+                }),
+            ),
+        );
         let names: Vec<String> = READ_CHOICES
             .iter()
             .map(|seconds| match seconds {
-                0 => "Immediately".to_string(),
-                1 => "1 Second".to_string(),
-                -1 => "Never".to_string(),
-                n => format!("{n} Seconds"),
+                0 => t("settings.messages.markAsReadImmediately").to_string(),
+                -1 => t("settings.messages.markAsReadNever").to_string(),
+                n => tf("settings.messages.markAsReadSeconds", &[("count", &n)]),
             })
             .collect();
         appearance.add(&self.pref_choice(
-            "Mark as Read After",
-            "How long a conversation is open first",
+            t("settings.messages.markAsReadAfter"),
+            "",
             READ_AFTER,
             &names,
             READ_CHOICES.iter().map(|value| json!(value)).collect(),
             &json!(prefs.read_after().map_or(-1, i64::from)),
         ));
         appearance.add(&self.pref_switch(
-            "Several Conversation Tabs",
-            "Turn off to show one conversation at a time",
+            t("settings.messages.conversationTabs"),
+            t("settings.messages.conversationTabsHint"),
             TABS,
             prefs.tabs(),
         ));
         let long_names = |names: [&str; 3]| names.map(str::to_string);
         let w = Rc::downgrade(self);
         appearance.add(&ask::combo(
-            "Long Messages",
-            "Fold to the first lines, scroll inside, or show in full",
-            &long_names(["Fold", "Scroll", "Full"]),
+            t("settings.appearance.chatLongMessages"),
+            t("settings.appearance.chatLongMessagesHint"),
+            &long_names([
+                t("settings.appearance.chatLongMessagesFold"),
+                t("settings.appearance.chatLongMessagesScroll"),
+                t("settings.appearance.chatLongMessagesFull"),
+            ]),
             prefs.long() as usize,
             move |at| {
                 let w = w.upgrade();
@@ -534,40 +628,46 @@ impl Window {
             },
         ));
         appearance.add(&self.pref_switch(
-            "Dark Message Bodies",
-            "Darken formatted mail while the app is dark. Images keep their colors.",
+            t("settings.appearance.darkMessageBodies"),
+            t("settings.appearance.darkMessageBodiesHint"),
             DARK_BODIES,
             prefs.dark_bodies(),
         ));
         appearance.add(&self.pref_switch(
-            "Fit Wide Messages",
-            "Shrink formatted mail too wide for the conversation",
+            t("settings.appearance.autoFitMessages"),
+            t("settings.appearance.autoFitMessagesHint"),
             FITS_WIDE,
             prefs.fits_wide(),
         ));
         appearance.add(&self.pref_choice(
-            "Bottom of Conversation",
-            "A reply box, buttons to reply, forward and delete, or nothing",
+            t("settings.appearance.conversationFooter"),
+            t("settings.appearance.conversationFooterHint"),
             FOOTER,
-            &long_names(["Reply Box", "Buttons", "Nothing"]),
+            &long_names([
+                t("settings.appearance.conversationFooterReply"),
+                t("settings.appearance.conversationFooterActions"),
+                t("settings.appearance.conversationFooterNone"),
+            ]),
             FOOTERS.iter().map(|value| json!(value)).collect(),
             &json!(prefs.footer()),
         ));
         page.add(&appearance);
 
         let toolbar_group = adw::PreferencesGroup::builder()
-            .title("Conversation Toolbar")
+            .title(t("settings.appearance.conversationToolbar"))
             .build();
         let toolbar = adw::ExpanderRow::builder()
-            .title("Top of Conversation")
-            .subtitle("What isn't there is in the conversation's menu")
+            .title(t("settings.appearance.conversationToolbar"))
+            .subtitle(t("settings.appearance.conversationToolbarHint"))
             .build();
         let pinned = Rc::new(RefCell::new(prefs.toolbar()));
         self.fill_toolbar(&toolbar, &pinned, &Rc::default());
         toolbar_group.add(&toolbar);
         page.add(&toolbar_group);
 
-        let typography = adw::PreferencesGroup::builder().title("Typography").build();
+        let typography = adw::PreferencesGroup::builder()
+            .title(t("settings.sections.typography"))
+            .build();
         let now = (prefs.message_scale() * 100.0).round() as i64;
         let mut scales = SCALES.to_vec();
         if !scales.contains(&now) {
@@ -577,8 +677,8 @@ impl Window {
         }
         let scale_names: Vec<String> = scales.iter().map(|scale| format!("{scale}%")).collect();
         typography.add(&self.pref_choice(
-            "Message Text Size",
-            "Other text follows your system text size",
+            t("settings.appearance.messageTextSize"),
+            t("settings.appearance.messageTextSizeSystemHint"),
             MESSAGE_SCALE,
             &scale_names,
             scales.iter().map(|value| json!(value)).collect(),
@@ -634,11 +734,11 @@ impl Window {
             .filter_map(|id| TOOLS.iter().find(|(tool, _)| tool == id))
             .chain(rest);
         for (at, (id, title)) in all.enumerate() {
-            let row = adw::ActionRow::builder().title(*title).build();
+            let row = adw::ActionRow::builder().title(title.t()).build();
             let is_pinned = at < pinned.len();
             for (icon, tooltip, to) in [
-                ("go-up-symbolic", "Move Up", at.checked_sub(1)),
-                ("go-down-symbolic", "Move Down", Some(at + 1)),
+                ("go-up-symbolic", t("rules.moveUp"), at.checked_sub(1)),
+                ("go-down-symbolic", t("rules.moveDown"), Some(at + 1)),
             ] {
                 let to = to.filter(|to| *to < pinned.len());
                 let button = gtk::Button::builder()
@@ -684,8 +784,8 @@ impl Window {
     /// The font of message bodies: a usual one, or any on this computer.
     fn message_font_row(self: &Rc<Self>) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
-            .title("Message Font")
-            .subtitle("Mail that names its own fonts keeps them")
+            .title(t("settings.appearance.messageFont"))
+            .subtitle(t("settings.appearance.messageFontHint"))
             .build();
         let menu = gtk::MenuButton::builder()
             .valign(gtk::Align::Center)
@@ -697,8 +797,8 @@ impl Window {
                 let known = FONTS.iter().find(|(id, ..)| *id == set);
                 if let Some(menu) = menu.upgrade() {
                     menu.set_label(match known {
-                        Some((_, name, _)) => name,
-                        None if set.is_empty() => "Default",
+                        Some((_, name, _)) => name.t(),
+                        None if set.is_empty() => t("settings.appearance.fontDefault"),
                         None => set,
                     });
                 }
@@ -719,19 +819,21 @@ impl Window {
             })
         };
         let mut choices: Vec<ask::Choice> = Vec::new();
-        for (id, name) in
-            std::iter::once(("", "Default")).chain(FONTS.iter().map(|(id, name, _)| (*id, *name)))
+        for (id, name) in std::iter::once(("", t("settings.appearance.fontDefault")))
+            .chain(FONTS.iter().map(|(id, name, _)| (*id, name.t())))
         {
             let choose = choose.clone();
             choices.push((name, Rc::new(move || choose(id.to_string()))));
         }
         let window = self.window.downgrade();
         choices.push((
-            "Other…",
+            t("settings.appearance.fontCustom"),
             Rc::new(move || {
                 let (window, choose) = (window.upgrade(), choose.clone());
                 glib::spawn_future_local(async move {
-                    let dialog = gtk::FontDialog::builder().title("Message Font").build();
+                    let dialog = gtk::FontDialog::builder()
+                        .title(t("settings.appearance.messageFont"))
+                        .build();
                     // Closed without choosing, nothing changes.
                     if let Ok(family) = dialog
                         .choose_family_future(window.as_ref(), None::<&gtk::pango::FontFamily>)
@@ -750,18 +852,30 @@ impl Window {
     /// What the strip at the left shows.
     pub fn sidebar_group(self: &Rc<Self>) -> adw::PreferencesGroup {
         let prefs = &self.prefs;
-        let group = adw::PreferencesGroup::builder().title("Sidebar").build();
-        group.add(&self.pref_switch("Unified Inbox", "", UNIFIED, prefs.unified()));
-        group.add(&self.pref_switch("Calendar", "", CALENDAR_IN_STRIP, prefs.calendar_in_strip()));
+        let group = adw::PreferencesGroup::builder()
+            .title(t("settings.sections.sideNav"))
+            .build();
         group.add(&self.pref_switch(
-            "Unread Counts",
-            "How many unread messages each account has",
+            t("kanban.columns.unifiedInbox"),
+            "",
+            UNIFIED,
+            prefs.unified(),
+        ));
+        group.add(&self.pref_switch(
+            t("calendar.title"),
+            "",
+            CALENDAR_IN_STRIP,
+            prefs.calendar_in_strip(),
+        ));
+        group.add(&self.pref_switch(
+            t("settings.appearance.showUnreadAccountBadge"),
+            t("settings.appearance.showUnreadAccountBadgeHint"),
             BADGES,
             prefs.badges(),
         ));
         let accounts = adw::ExpanderRow::builder()
-            .title("Accounts")
-            .subtitle("Mail of one left out is still in the unified inbox")
+            .title(t("settings.calendars.accounts"))
+            .subtitle(t("settings.account.showInSideNavHint"))
             .build();
         for account in self.accounts.borrow().iter() {
             let id = str_of(account, "id");
@@ -815,10 +929,8 @@ impl Window {
     /// The hours no new mail is told of, each a row to change.
     pub fn quiet_hours_group(self: &Rc<Self>) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Notifications")
-            .description(
-                "Quiet hours: no new-mail notifications during these hours, every day. Mail still arrives.",
-            )
+            .title(t("settings.sections.notifications"))
+            .description(t("settings.quietHours.hint"))
             .build();
         let ranges = Rc::new(RefCell::new(self.stored_quiet_hours()));
         self.fill_quiet_hours(&group, &ranges, &Rc::default());
@@ -872,8 +984,13 @@ impl Window {
         };
         let drawn = ranges.borrow().clone();
         for (at, range) in drawn.iter().enumerate() {
-            let row = adw::ActionRow::builder().title("From").build();
-            for (key, tooltip) in [("start", "From"), ("end", "Until")] {
+            let row = adw::ActionRow::builder()
+                .title(t("settings.quietHours.from"))
+                .build();
+            for (key, tooltip) in [
+                ("start", t("settings.quietHours.from")),
+                ("end", t("settings.quietHours.until")),
+            ] {
                 let entry = gtk::Entry::builder()
                     .text(str_of(range, key))
                     .tooltip_text(tooltip)
@@ -917,7 +1034,7 @@ impl Window {
             let on = gtk::Switch::builder()
                 .active(range["enabled"] != false)
                 .valign(gtk::Align::Center)
-                .tooltip_text("Use This Range")
+                .tooltip_text(t("settings.quietHours.add"))
                 .build();
             let (keeping, changed) = (keep.clone(), ranges.clone());
             on.connect_active_notify(move |on| {
@@ -928,7 +1045,7 @@ impl Window {
             });
             let remove = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
-                .tooltip_text("Remove Range")
+                .tooltip_text(t("settings.quietHours.remove"))
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
                 .build();
@@ -945,7 +1062,7 @@ impl Window {
             rows.borrow_mut().push(row.upcast());
         }
         let add = adw::ButtonRow::builder()
-            .title("Add Range")
+            .title(t("settings.quietHours.add"))
             .start_icon_name("list-add-symbolic")
             .build();
         let ranges = ranges.clone();
@@ -962,16 +1079,16 @@ impl Window {
     fn privacy_group(self: &Rc<Self>) -> adw::PreferencesGroup {
         let senders = self.prefs.list(REMOTE_SENDERS);
         let group = adw::PreferencesGroup::builder()
-            .title("Privacy")
+            .title(t("settings.sections.privacy"))
             .description(if senders.is_empty() {
-                "Senders whose remote images you always allow from a message are listed here."
+                t("settings.privacy.noRemoteSenders")
             } else {
-                "Remote images are loaded automatically from these senders in every account."
+                t("settings.privacy.remoteSendersHint")
             })
             .build();
         group.add(&self.pref_switch(
-            "Detect One-Time Codes",
-            "Offer the code of a sign-in mail to copy",
+            t("settings.privacy.detectCodes"),
+            t("settings.privacy.detectCodesHint"),
             CODES,
             self.prefs.on(CODES, false),
         ));
@@ -982,7 +1099,7 @@ impl Window {
                 .build();
             let remove = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
-                .tooltip_text("No Longer Allow")
+                .tooltip_text(t("settings.privacy.removeRemoteSender"))
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
                 .build();
@@ -1015,21 +1132,30 @@ impl Window {
     /// Preferences, "Composer": composing messages.
     pub fn composer_page(self: &Rc<Self>) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Composer")
+            .title(t("settings.sections.composer"))
             .name("composer")
             .icon_name("document-edit-symbolic")
             .build();
         let prefs = &self.prefs;
-        let group = adw::PreferencesGroup::builder().title("General").build();
+        let group = adw::PreferencesGroup::builder()
+            .title(t("settings.sections.general"))
+            .build();
         group.add(&self.pref_switch(
-            "Quote Original in Replies",
-            "Include the message you're replying to below your reply",
+            t("settings.composer.quoteReplies"),
+            t("settings.composer.quoteRepliesHint"),
             QUOTE,
             prefs.quotes(),
         ));
-        group.add(&self.pref_choice(
-            "Send Quick Replies With",
-            "With Enter, Shift+Enter adds a new line",
+        let hint = |enter: bool| match enter {
+            true => t("settings.composer.sendShortcutEnterHint").to_string(),
+            false => tf(
+                "settings.composer.sendShortcutModHint",
+                &[("shortcut", &"Ctrl+Enter")],
+            ),
+        };
+        let send_with = self.pref_choice(
+            t("settings.composer.sendMessageWith"),
+            &hint(prefs.enter_sends()),
             SEND_KEY,
             &["Ctrl+Enter".into(), "Enter".into()],
             vec![json!("mod_enter"), json!("enter")],
@@ -1038,15 +1164,17 @@ impl Window {
             } else {
                 "mod_enter"
             }),
-        ));
+        );
+        send_with.connect_selected_notify(move |row| row.set_subtitle(&hint(row.selected() == 1)));
+        group.add(&send_with);
         group.add(&self.pref_choice(
-            "Suggest Recipients From",
-            "Contacts in your address books are always suggested",
+            t("settings.composer.suggestFrom"),
+            t("settings.composer.suggestFromHint"),
             SUGGEST,
             &[
-                "All Your Mail".into(),
-                "People You've Written To".into(),
-                "Address Books Only".into(),
+                t("settings.composer.suggestFromEveryone").into(),
+                t("settings.composer.suggestFromWritten").into(),
+                t("settings.composer.suggestFromNone").into(),
             ],
             SUGGEST_CHOICES.iter().map(|value| json!(value)).collect(),
             &json!(prefs.suggests_from()),

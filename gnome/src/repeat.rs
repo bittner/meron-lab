@@ -3,21 +3,13 @@
 //! without changes is the very one it was opened with. And the dialog a rule
 //! of one's own is made in, as in Meron.
 
+use super::i18n::{Msg, date, msg, t, tf};
 use super::when::When;
 use adw::prelude::*;
 use chrono::{Datelike, Duration, NaiveDate};
 use std::rc::Rc;
 
 const CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
-const DAYS: [&str; 7] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-];
 /// The most a rule can count to, of weeks between or of times in all.
 const MOST: u32 = 999;
 
@@ -30,10 +22,10 @@ pub enum Freq {
 }
 
 const FREQS: [(Freq, &str, &str); 4] = [
-    (Freq::Daily, "daily", "day"),
-    (Freq::Weekly, "weekly", "week"),
-    (Freq::Monthly, "monthly", "month"),
-    (Freq::Yearly, "yearly", "year"),
+    (Freq::Daily, "daily", "calendar.repeat.everyDays"),
+    (Freq::Weekly, "weekly", "calendar.repeat.everyWeeks"),
+    (Freq::Monthly, "monthly", "calendar.repeat.everyMonths"),
+    (Freq::Yearly, "yearly", "calendar.repeat.everyYears"),
 ];
 
 impl Freq {
@@ -71,12 +63,12 @@ pub struct Rule {
 }
 
 /// The choices that need no rule, as the editor offers them.
-pub const PLAIN: [(&str, &str); 5] = [
-    ("", "Does Not Repeat"),
-    ("daily", "Every Day"),
-    ("weekly", "Every Week"),
-    ("monthly", "Every Month"),
-    ("yearly", "Every Year"),
+pub const PLAIN: [(&str, Msg); 5] = [
+    ("", msg("calendar.repeat.none")),
+    ("daily", msg("calendar.repeat.daily")),
+    ("weekly", msg("calendar.repeat.weekly")),
+    ("monthly", msg("calendar.repeat.monthly")),
+    ("yearly", msg("calendar.repeat.yearly")),
 ];
 
 pub fn is_plain(value: &str) -> bool {
@@ -253,41 +245,85 @@ fn initial(value: &str, first: NaiveDate) -> Rule {
 }
 
 fn nth_name(nth: i32) -> &'static str {
-    match nth {
-        1 => "first",
-        2 => "second",
-        3 => "third",
-        4 => "fourth",
-        5 => "fifth",
-        _ => "last",
-    }
+    t(match nth {
+        1 => "calendar.repeat.nth1",
+        2 => "calendar.repeat.nth2",
+        3 => "calendar.repeat.nth3",
+        4 => "calendar.repeat.nth4",
+        5 => "calendar.repeat.nth5",
+        _ => "calendar.repeat.nthLast",
+    })
+}
+
+/// A day of the week, Monday 0, in full or in short.
+fn day_name(day: u32, format: &str) -> String {
+    let monday = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
+    date(monday + chrono::Duration::days(day.into()), format)
+}
+
+/// The start of each day's name, for a small button: two letters, or as many
+/// as it takes for no two days to read the same.
+fn told_apart(names: &[String]) -> Vec<String> {
+    // Arabic's all start with the article.
+    let names: Vec<&str> = names
+        .iter()
+        .map(|name| name.strip_prefix("ال").unwrap_or(name).trim())
+        .collect();
+    let most = names.iter().map(|name| name.chars().count()).max();
+    let cut = |many| -> Vec<String> {
+        let start = |name: &&str| name.chars().take(many).collect();
+        names.iter().map(start).collect()
+    };
+    (2..=most.unwrap_or(2))
+        .map(cut)
+        .find(|cut| {
+            let apart: std::collections::HashSet<&String> = cut.iter().collect();
+            apart.len() == cut.len()
+        })
+        .unwrap_or_else(|| names.iter().map(|name| name.to_string()).collect())
 }
 
 /// The rule in words: "Every 2 weeks on Mon, Wed, until 30 Jun 2027".
 pub fn describe(rule: &Rule) -> String {
-    let unit = rule.freq.row().2;
-    let mut text = match rule.interval {
-        1 => format!("Every {unit}"),
-        many => format!("Every {many} {unit}s"),
-    };
+    let mut text = tf(rule.freq.row().2, &[("count", &rule.interval)]);
     if rule.freq == Freq::Weekly && !rule.weekdays.is_empty() {
         let mut days = rule.weekdays.clone();
         days.sort();
-        let days: Vec<&str> = days.iter().map(|day| &DAYS[*day as usize][..3]).collect();
-        text = format!("{text} on {}", days.join(", "));
+        let days: Vec<String> = days.iter().map(|day| day_name(*day, "%a")).collect();
+        text = tf(
+            "calendar.repeat.summaryOnDays",
+            &[("rule", &text), ("days", &days.join(", "))],
+        );
     }
     match rule.monthly.filter(|_| rule.freq == Freq::Monthly) {
-        Some(MonthDay::Day(day)) => text = format!("{text} on day {day}"),
+        Some(MonthDay::Day(day)) => {
+            text = tf(
+                "calendar.repeat.summaryOnMonthDay",
+                &[("rule", &text), ("day", &day)],
+            )
+        }
         Some(MonthDay::Weekday { nth, weekday }) => {
-            text = format!("{text} on the {} {}", nth_name(nth), DAYS[weekday as usize]);
+            text = tf(
+                "calendar.repeat.summaryOnWeekday",
+                &[
+                    ("rule", &text),
+                    ("nth", &nth_name(nth)),
+                    ("weekday", &day_name(weekday, "%A")),
+                ],
+            );
         }
         None => {}
     }
     match rule.end {
         End::Never => text,
-        End::Count(1) => format!("{text}, once"),
-        End::Count(count) => format!("{text}, {count} times"),
-        End::Until(day) => format!("{text}, until {}", day.format("%-d %b %Y")),
+        End::Count(count) => tf(
+            "calendar.repeat.summaryCount",
+            &[("rule", &text), ("count", &count)],
+        ),
+        End::Until(day) => tf(
+            "calendar.repeat.summaryUntil",
+            &[("rule", &text), ("date", &date(day, "%-d %b %Y"))],
+        ),
     }
 }
 
@@ -301,7 +337,7 @@ pub fn customize(
 ) {
     let rule = initial(value, first);
     let every = adw::SpinRow::builder()
-        .title("Repeat Every")
+        .title(t("calendar.repeat.repeatEvery"))
         .adjustment(&gtk::Adjustment::new(
             rule.interval.into(),
             1.0,
@@ -312,8 +348,13 @@ pub fn customize(
         ))
         .build();
     let unit = adw::ComboRow::builder()
-        .title("Unit")
-        .model(&gtk::StringList::new(&["Days", "Weeks", "Months", "Years"]))
+        .title(t("rules.unit"))
+        .model(&gtk::StringList::new(&[
+            &tf("calendar.repeat.unitDays", &[("count", &2)]),
+            &tf("calendar.repeat.unitWeeks", &[("count", &2)]),
+            &tf("calendar.repeat.unitMonths", &[("count", &2)]),
+            &tf("calendar.repeat.unitYears", &[("count", &2)]),
+        ]))
         .selected(rule.freq as u32)
         .build();
 
@@ -323,11 +364,12 @@ pub fn customize(
         .spacing(6)
         .valign(gtk::Align::Center)
         .build();
+    let short = told_apart(&(0..7).map(|day| day_name(day, "%a")).collect::<Vec<_>>());
     let toggles: Vec<gtk::ToggleButton> = (0..7)
         .map(|day| {
-            let name = DAYS[day as usize];
+            let name = day_name(day, "%A");
             let toggle = gtk::ToggleButton::builder()
-                .label(&name[..2])
+                .label(&short[day as usize])
                 .tooltip_text(name)
                 .active(day == own || rule.weekdays.contains(&day))
                 .sensitive(day != own)
@@ -337,7 +379,9 @@ pub fn customize(
             toggle
         })
         .collect();
-    let on_days = adw::ActionRow::builder().title("On").build();
+    let on_days = adw::ActionRow::builder()
+        .title(t("calendar.repeat.endOn"))
+        .build();
     on_days.add_suffix(&days);
 
     let (nth, last) = place(first);
@@ -360,15 +404,19 @@ pub fn customize(
     let names: Vec<String> = month_days
         .iter()
         .map(|day| match day {
-            MonthDay::Day(day) => format!("Day {day}"),
-            MonthDay::Weekday { nth, weekday } => {
-                format!("The {} {}", nth_name(*nth), DAYS[*weekday as usize])
-            }
+            MonthDay::Day(day) => tf("calendar.repeat.onMonthDay", &[("day", &day)]),
+            MonthDay::Weekday { nth, weekday } => tf(
+                "calendar.repeat.onWeekday",
+                &[
+                    ("nth", &nth_name(*nth)),
+                    ("weekday", &day_name(*weekday, "%A")),
+                ],
+            ),
         })
         .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let on_month_day = adw::ComboRow::builder()
-        .title("On")
+        .title(t("calendar.repeat.endOn"))
         .model(&gtk::StringList::new(&names))
         .selected(
             rule.monthly
@@ -378,8 +426,12 @@ pub fn customize(
         .build();
 
     let ends = adw::ComboRow::builder()
-        .title("Ends")
-        .model(&gtk::StringList::new(&["Never", "On a Day", "After"]))
+        .title(t("calendar.fields.ends"))
+        .model(&gtk::StringList::new(&[
+            t("calendar.repeat.endNever"),
+            t("calendar.repeat.endOn"),
+            t("calendar.repeat.endAfter"),
+        ]))
         .selected(match rule.end {
             End::Never => 0,
             End::Until(_) => 1,
@@ -387,7 +439,7 @@ pub fn customize(
         })
         .build();
     let until = When::new(
-        "Last Day",
+        t("calendar.repeat.endOn"),
         match rule.end {
             End::Until(day) => day,
             _ => first,
@@ -396,7 +448,7 @@ pub fn customize(
     );
     until.set_timed(false);
     let times = adw::SpinRow::builder()
-        .title("Times")
+        .title(t("calendar.repeat.endAfter"))
         .adjustment(&gtk::Adjustment::new(
             match rule.end {
                 End::Count(count) => count.into(),
@@ -446,13 +498,18 @@ pub fn customize(
             },
         })
     };
-    let (dialog, _) = super::feeds::form("Custom Repeat", "Done", &[&how, &how_long, &summary], {
-        let made = made.clone();
-        move || {
-            done(format(&made()));
-            async { Ok(()) }
-        }
-    });
+    let (dialog, _) = super::feeds::form(
+        t("calendar.repeat.customTitle"),
+        t("buttons.done"),
+        &[&how, &how_long, &summary],
+        {
+            let made = made.clone();
+            move || {
+                done(format(&made()));
+                async { Ok(()) }
+            }
+        },
+    );
     let show: Rc<dyn Fn()> = {
         let (on_days, on_month_day, until, times, summary) = (
             on_days.downgrade(),
@@ -508,6 +565,24 @@ mod tests {
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn no_two_days_have_the_same_button() {
+        use crate::i18n::{LANGUAGES, dates_of};
+        let monday = day("2024-01-01").and_time(chrono::NaiveTime::MIN).and_utc();
+        for (language, _) in LANGUAGES {
+            let format = if language == "ar" { "%A" } else { "%a" };
+            let names: Vec<String> = (0..7)
+                .map(|day| monday + Duration::days(day))
+                .map(|day| day.format_localized(format, dates_of(language)).to_string())
+                .collect();
+            let short = told_apart(&names);
+            let apart: std::collections::HashSet<&String> = short.iter().collect();
+            assert_eq!(apart.len(), 7, "{language}: {short:?}");
+            let most = short.iter().map(|name| name.chars().count()).max();
+            assert!(most <= Some(3), "{language}: {short:?}");
+        }
     }
 
     #[test]

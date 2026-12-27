@@ -2,6 +2,7 @@
 //! a card for each with what is saved about them, a private note and their
 //! mail; and writing them in an address book, as in Meron.
 
+use super::i18n::{because, fill_in, t, tf};
 use super::panels::address_line;
 use super::{Target, Window, ask, feeds, forms, label, str_of};
 use crate::compose::Draft;
@@ -27,7 +28,7 @@ pub struct Book {
 /// A book as a list names it: with the account it is in.
 fn book_name(id: &str, name: &str, account: &str) -> String {
     if id == LOCAL {
-        "Local Address Book".to_string()
+        t("contacts.localBook").to_string()
     } else if account.is_empty() || name.contains(account) {
         // Some servers name the book after the account already.
         name.to_string()
@@ -113,7 +114,7 @@ fn note_field(text: &str) -> (gtk::TextView, gtk::ScrolledWindow) {
         .build();
     field.add_css_class("compose-body");
     field.buffer().set_text(text);
-    field.update_property(&[gtk::accessible::Property::Label("Note")]);
+    field.update_property(&[gtk::accessible::Property::Label(t("contacts.editorNote"))]);
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .min_content_height(90)
@@ -174,7 +175,7 @@ impl Window {
                 text.set_valign(gtk::Align::Center);
                 text.append(&label(&shown, &[]));
                 let below = if addr.is_empty() {
-                    "No email address"
+                    t("contacts.noEmail")
                 } else {
                     &addr
                 };
@@ -189,9 +190,9 @@ impl Window {
             if contacts.is_empty() {
                 let none = label(
                     if query.is_empty() {
-                        "No contacts yet"
+                        t("contacts.empty")
                     } else {
-                        "No matches"
+                        t("chats.noResults")
                     },
                     &["dim-label"],
                 );
@@ -246,7 +247,7 @@ impl Window {
         if *self.panels.contact_books.borrow() == books {
             return;
         }
-        let mut names = vec!["All Contacts"];
+        let mut names = vec![t("contacts.allContacts")];
         names.extend(books.iter().map(|book| book.name.as_str()));
         let shown = self.panels.contacts_book.borrow().clone();
         // One switched off or removed is no longer shown.
@@ -311,7 +312,7 @@ impl Window {
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&page));
         let dialog = adw::Dialog::builder()
-            .title("Contact")
+            .title(t("chats.contact"))
             .content_width(460)
             .content_height(620)
             .child(&view)
@@ -379,7 +380,7 @@ impl Window {
         let cards = match cards {
             Ok(answer) => answer["cards"].as_array().cloned().unwrap_or_default(),
             Err(err) => {
-                self.say(&format!("Couldn't read the address books: {err}"));
+                self.say(&because(t("mobile.status.loadFailed"), &err));
                 Vec::new()
             }
         };
@@ -424,7 +425,7 @@ impl Window {
                 .build();
             let edit = gtk::Button::builder()
                 .icon_name("document-edit-symbolic")
-                .tooltip_text("Edit Contact")
+                .tooltip_text(t("contacts.editContact"))
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
                 .build();
@@ -438,7 +439,7 @@ impl Window {
             if !kept.trim().is_empty() {
                 group.add(
                     &adw::ActionRow::builder()
-                        .title("Note")
+                        .title(t("contacts.editorNote"))
                         .subtitle(kept.trim())
                         .use_markup(false)
                         .subtitle_selectable(true)
@@ -451,7 +452,7 @@ impl Window {
         if cards.is_empty() && self.core.offers("carddav.createContact") {
             let group = adw::PreferencesGroup::new();
             let save = adw::ButtonRow::builder()
-                .title("Save to Address Book…")
+                .title(t("contacts.saveToAddressBook"))
                 .start_icon_name("contact-new-symbolic")
                 .build();
             let (w, email, called, then) = (
@@ -480,7 +481,7 @@ impl Window {
                 groups.push(self.private_note(&key, &note, cards.first(), typed, again));
             }
             // Shown empty, saving would replace one unseen.
-            Err(err) => self.say(&format!("Couldn't read the note: {err}")),
+            Err(err) => self.say(&because(t("mobile.status.loadFailed"), &err)),
         }
         if let Ok(threads) = threads {
             let threads = threads["threads"].as_array().cloned().unwrap_or_default();
@@ -535,7 +536,7 @@ impl Window {
         let line = address_line(&json!({ "addr": address, "name": name }));
         button(
             "document-edit-symbolic",
-            "Write",
+            t("contacts.notesWrite"),
             Box::new(move |w| {
                 w.compose(Draft::to(&line));
             }),
@@ -543,7 +544,7 @@ impl Window {
         let with = address.to_string();
         button(
             "system-search-symbolic",
-            "Find Mail",
+            t("mobile.mail.searchMail"),
             Box::new(move |w| w.messages_with(&with)),
         );
         names.append(&buttons);
@@ -563,12 +564,12 @@ impl Window {
         again: Rc<dyn Fn()>,
     ) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Private Note")
-            .description("Not in any address book. Synced with App Settings, if you use sync.")
+            .title(t("contacts.notes"))
+            .description("")
             .build();
         let (field, scroll) = note_field(note);
         let save = gtk::Button::builder()
-            .label("Save Note")
+            .label(t("contacts.notesSave"))
             .css_classes(["suggested-action"])
             .sensitive(false)
             .build();
@@ -589,7 +590,7 @@ impl Window {
         });
         if let Some(card) = card.filter(|_| !note.trim().is_empty()) {
             let move_it = gtk::Button::builder()
-                .label("Move to Address Book…")
+                .label(t("contacts.saveToAddressBook"))
                 .css_classes(["flat"])
                 .build();
             let (w, card, key, note) = (
@@ -609,7 +610,7 @@ impl Window {
                 );
                 glib::spawn_future_local(async move {
                     if let Err(err) = w.move_note(&card, &key, &note).await {
-                        w.say_in_front(&format!("Couldn't move the note: {err}"));
+                        w.say_in_front(&because(t("contacts.moveNoteFailed"), &err));
                     }
                     then();
                 });
@@ -650,7 +651,7 @@ impl Window {
                     }
                     Err(err) => {
                         save.set_sensitive(true);
-                        w.say(&format!("Couldn't save the note: {err}"));
+                        w.say(&because(t("contacts.notesSaveError"), &err));
                     }
                 }
             });
@@ -672,14 +673,19 @@ impl Window {
             &str_of(card, "account"),
         );
         let body = if local {
-            format!("It is added to the contact in {book}.")
+            tf("contacts.moveNoteConfirmLocal", &[("book", &book)])
         } else {
-            format!(
-                "It is added to the contact in {book}, where anyone with access to that address \
-                 book will see it."
-            )
+            tf("contacts.moveNoteConfirm", &[("book", &book)])
         };
-        if !ask::confirm(&self.front(), "Move Note?", &body, "_Move", false).await {
+        if !ask::confirm(
+            &self.front(),
+            t("contacts.moveNoteTitle"),
+            &body,
+            t("contacts.moveNoteConfirmLabel"),
+            false,
+        )
+        .await
+        {
             return Ok(());
         }
         let had = str_of(card, "note");
@@ -706,14 +712,14 @@ impl Window {
         dialog: &adw::Dialog,
     ) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Recent Conversations")
+            .title(t("contacts.recentConversations"))
             .build();
         if threads.is_empty() {
-            group.set_description(Some("None in the mail kept on this computer"));
+            group.set_description(Some(t("contacts.noConversations")));
         }
         for thread in threads {
             let subject = match str_of(thread, "subject") {
-                subject if subject.is_empty() => "(No subject)".to_string(),
+                subject if subject.is_empty() => t("threads.noSubject").to_string(),
                 subject => subject,
             };
             let row = adw::ActionRow::builder()
@@ -749,7 +755,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let books = w.books().await;
             if books.is_empty() {
-                w.say("There is no address book to save to");
+                w.say(t("contacts.addressBooksAdd"));
                 return;
             }
             w.contact_form(card, start, books, then);
@@ -765,7 +771,7 @@ impl Window {
     ) {
         let old = card.clone().unwrap_or_default();
         let name = adw::EntryRow::builder()
-            .title("Name")
+            .title(t("contacts.editorName"))
             .text(if card.is_some() {
                 str_of(&old, "name")
             } else {
@@ -775,7 +781,7 @@ impl Window {
         let who = adw::PreferencesGroup::new();
         who.add(&name);
         let addresses = adw::PreferencesGroup::builder()
-            .title("Email Addresses")
+            .title(t("contacts.editorEmails"))
             .build();
         // Emptied, an address goes; there is always one more to fill in.
         let fields: Rc<RefCell<Vec<adw::EntryRow>>> = Rc::default();
@@ -787,7 +793,7 @@ impl Window {
                     return;
                 };
                 let field = adw::EntryRow::builder()
-                    .title("Email Address")
+                    .title(t("accounts.fields.emailAddress"))
                     .text(text)
                     .input_purpose(gtk::InputPurpose::Email)
                     .build();
@@ -804,14 +810,16 @@ impl Window {
         }
         let more = gtk::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("Add Email Address")
+            .tooltip_text(t("contacts.editorAddEmail"))
             .css_classes(["flat"])
             .build();
         let adding = add_field.clone();
         more.connect_clicked(move |_| adding(""));
         addresses.set_header_suffix(Some(&more));
 
-        let noted = adw::PreferencesGroup::builder().title("Note").build();
+        let noted = adw::PreferencesGroup::builder()
+            .title(t("contacts.editorNote"))
+            .build();
         let (field, scroll) = note_field(&str_of(&old, "note"));
         // A contact opened from the book's own list comes without its note.
         let has_note = card.as_ref().is_none_or(|card| card["note"].is_string());
@@ -820,11 +828,13 @@ impl Window {
         let place = adw::PreferencesGroup::new();
         let names: Vec<&str> = books.iter().map(|book| book.name.as_str()).collect();
         let book = adw::ComboRow::builder()
-            .title("Save To")
+            .title(t("contacts.editorBook"))
             .model(&gtk::StringList::new(&names))
             .selected(usual_book(&books, &self.panels.contacts_book.borrow()) as u32)
             .build();
-        let delete = adw::ButtonRow::builder().title("Delete Contact…").build();
+        let delete = adw::ButtonRow::builder()
+            .title(t("contacts.editorDelete"))
+            .build();
         delete.add_css_class("destructive-action");
         if card.is_some() {
             place.add(&delete);
@@ -838,11 +848,11 @@ impl Window {
         let (is_new, before, done) = (card.is_none(), old.clone(), then.clone());
         let (dialog, save) = feeds::form(
             if is_new {
-                "New Contact"
+                t("contacts.newContact")
             } else {
-                "Edit Contact"
+                t("contacts.editContact")
             },
-            "Save",
+            t("buttons.save"),
             &[&who, &addresses, &noted, &place],
             move || {
                 let called = name.text().trim().to_string();
@@ -872,10 +882,10 @@ impl Window {
                 let (w, done) = (w.clone(), done.clone());
                 async move {
                     if nameless {
-                        return Err("Enter a name.".to_string());
+                        return Err(fill_in("views.name"));
                     }
                     if emails.is_empty() {
-                        return Err("Enter an email address.".to_string());
+                        return Err(t("mobile.status.enterEmailFirst").to_string());
                     }
                     let method = if is_new {
                         "carddav.createContact"
@@ -897,11 +907,22 @@ impl Window {
                 let id = str_of(&old, "book_id");
                 let from = book_name(&id, &str_of(&old, "book_name"), "");
                 let body = if id == LOCAL {
-                    format!("It is removed from {from}. This can't be undone.")
+                    t("common.cantBeUndone").to_string()
                 } else {
-                    format!("It is removed from {from} on its server. This can't be undone.")
+                    tf(
+                        "contacts.editorDeleteConfirm",
+                        &[("name", &str_of(&old, "name")), ("book", &from)],
+                    )
                 };
-                if !ask::confirm(&w.front(), "Delete Contact?", &body, "_Delete", true).await {
+                if !ask::confirm(
+                    &w.front(),
+                    t("contacts.editorDelete"),
+                    &body,
+                    t("buttons.delete"),
+                    true,
+                )
+                .await
+                {
                     return;
                 }
                 let params = json!({
@@ -917,7 +938,7 @@ impl Window {
                         w.contact_written(&gone);
                         then();
                     }
-                    Err(err) => w.say(&format!("Couldn't delete the contact: {err}")),
+                    Err(err) => w.say(&because(t("notification.deleteFailed"), &err)),
                 }
             });
         });
@@ -929,7 +950,7 @@ impl Window {
     /// be read again.
     fn contact_written(self: &Rc<Self>, answer: &Value) {
         if !str_of(answer, "sync_error").is_empty() {
-            self.say("Saved on the server, but its contacts couldn't be read again");
+            self.say(t("contacts.editorRefreshWarning"));
         }
         self.contacts_changed();
     }
@@ -938,8 +959,13 @@ impl Window {
     pub fn import_contacts(self: &Rc<Self>) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let picked =
-                ask::open_file(&w.window, "Import Contacts", "Contacts", &["vcf", "vcard"]).await;
+            let picked = ask::open_file(
+                &w.window,
+                t("contacts.addressBooksImport"),
+                t("contacts.title"),
+                &["vcf", "vcard"],
+            )
+            .await;
             let Some(path) = picked else { return };
             let read = async {
                 let vcf = ask::read_text(&path).await?;
@@ -952,7 +978,7 @@ impl Window {
                     w.dav_changed();
                     w.say_in_front(&imported(&done));
                 }
-                Err(err) => w.say_in_front(&format!("Couldn't import the contacts: {err}")),
+                Err(err) => w.say_in_front(&because(t("feeds.toast.importFailed"), &err)),
             }
         });
     }
@@ -963,20 +989,21 @@ impl Window {
         glib::spawn_future_local(async move {
             let vcf = match w.local_vcf().await {
                 Ok(vcf) if vcf.is_empty() => {
-                    return w.say_in_front("There are no contacts to export");
+                    return w.say_in_front(t("contacts.bookEmpty"));
                 }
                 Ok(vcf) => vcf,
                 Err(err) => {
-                    return w.say_in_front(&format!("Couldn't export the contacts: {err}"));
+                    return w.say_in_front(&because(t("contacts.addressBooksExportFailed"), &err));
                 }
             };
-            let Some(path) = ask::save_as(&w.window, "Export Contacts", "contacts.vcf").await
+            let Some(path) =
+                ask::save_as(&w.window, t("contacts.addressBooksExport"), "contacts.vcf").await
             else {
                 return;
             };
             match ask::write_file(&path, vcf.into_bytes(), true).await {
-                Ok(()) => w.say_in_front("Contacts exported"),
-                Err(err) => w.say_in_front(&format!("Couldn't save the file: {err}")),
+                Ok(()) => w.say_in_front(t("contacts.addressBooksExported")),
+                Err(err) => w.say_in_front(&because(t("contacts.addressBooksExportFailed"), &err)),
             }
         });
     }
@@ -1004,18 +1031,23 @@ impl Window {
 /// What came of an import, in a line.
 fn imported(done: &Value) -> String {
     let count = |key: &str| done[key].as_u64().unwrap_or(0);
-    let mut text = match count("imported") {
-        1 => "Imported 1 contact".to_string(),
-        many => format!("Imported {many} contacts"),
-    };
+    let mut text = tf(
+        "contacts.addressBooksImported",
+        &[("count", &count("imported"))],
+    );
     if count("skipped") > 0 {
-        text.push_str(&format!(
-            ", {} already saved or without an address",
-            count("skipped")
+        text.push(' ');
+        text.push_str(&tf(
+            "contacts.addressBooksImportSkipped",
+            &[("count", &count("skipped"))],
         ));
     }
     if count("unreadable") > 0 {
-        text.push_str(&format!(", {} unreadable", count("unreadable")));
+        text.push(' ');
+        text.push_str(&tf(
+            "contacts.addressBooksImportUnreadable",
+            &[("count", &count("unreadable"))],
+        ));
     }
     text
 }
@@ -1039,7 +1071,7 @@ mod tests {
             book_name("b3", "Book (ann@example.org)", "ann@example.org"),
             "Book (ann@example.org)"
         );
-        assert_eq!(names, ["Local Address Book", "Work · ann@example.org"]);
+        assert_eq!(names, ["Local address book", "Work · ann@example.org"]);
         // A server's before this computer's, unless that one is shown.
         assert_eq!(usual_book(&books, ""), 1);
         assert_eq!(usual_book(&books, "local"), 0);
@@ -1050,11 +1082,12 @@ mod tests {
     fn an_import_says_what_came_of_it() {
         assert_eq!(
             imported(&json!({ "imported": 1, "skipped": 0, "unreadable": 0 })),
-            "Imported 1 contact"
+            "Imported 1 contact."
         );
         assert_eq!(
             imported(&json!({ "imported": 3, "skipped": 2, "unreadable": 1 })),
-            "Imported 3 contacts, 2 already saved or without an address, 1 unreadable"
+            "Imported 3 contacts. Skipped, already saved or without an email address: 2. \
+             Could not be read: 1."
         );
     }
 

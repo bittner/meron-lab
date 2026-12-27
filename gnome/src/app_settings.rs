@@ -1,6 +1,7 @@
 //! The General page of Preferences: settings of the whole app.
 
 use super::here::{BACKGROUND, COLORS, color_scheme};
+use super::i18n::{because, t, tf};
 use super::settings::SettingsDialog;
 use super::{Window, ask, pictures, prefs};
 use adw::prelude::*;
@@ -51,7 +52,7 @@ impl Window {
     /// (Appearance, Notifications, Sidebar, Proxy, App, Data).
     pub fn general_page(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("General")
+            .title(t("settings.sections.general"))
             .name("general")
             .icon_name("preferences-system-symbolic")
             .build();
@@ -68,7 +69,7 @@ impl Window {
                 Ok(_) if w.server().is_some() => {}
                 Ok(prefs) => page.add(&w.app_proxy_group(&prefs["prefs"]["proxy"])),
                 // Shown without values, a change would replace unseen ones.
-                Err(err) => w.say_in_front(&format!("Couldn't read the settings: {err}")),
+                Err(err) => w.say_in_front(&because(t("mobile.status.loadFailed"), &err)),
             }
             page.add(&w.app_group(&dialog));
             if w.server().is_none() {
@@ -81,7 +82,9 @@ impl Window {
 
     /// Appearance: theme, sender avatars, message list rows, tray icon.
     fn appearance_group(self: &Rc<Self>) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("Appearance").build();
+        let group = adw::PreferencesGroup::builder()
+            .title(t("settings.pages.appearance"))
+            .build();
         // feature: app.appearance
         const SCHEMES: [&str; 3] = ["system", "light", "dark"];
         let chosen = self.here.get(COLORS);
@@ -91,9 +94,13 @@ impl Window {
             .unwrap_or(0);
         let w = Rc::downgrade(self);
         group.add(&ask::combo(
-            "Theme",
+            t("common.theme"),
             "",
-            &["Same as the System".into(), "Light".into(), "Dark".into()],
+            &[
+                t("settings.language.system").into(),
+                t("theme.light").into(),
+                t("theme.dark").into(),
+            ],
             at,
             move |at| {
                 if let Some(w) = w.upgrade() {
@@ -104,12 +111,10 @@ impl Window {
                 async { true }
             },
         ));
+        group.add(&self.language_row());
         let sender_avatars = adw::SwitchRow::builder()
-            .title("Show Sender Avatars")
-            .subtitle(
-                "Sends a hash of each sender's address to Gravatar and, failing that, their \
-                 domain to DuckDuckGo",
-            )
+            .title(t("settings.appearance.showSenderImages"))
+            .subtitle(t("settings.appearance.showSenderImagesHint"))
             .active(self.show_pictures())
             .build();
         let w = Rc::downgrade(self);
@@ -125,14 +130,14 @@ impl Window {
         });
         group.add(&sender_avatars);
         group.add(&self.pref_switch(
-            "Show Avatars in Message Lists",
-            "Turn off for more compact rows",
+            t("settings.appearance.showThreadAvatars"),
+            t("settings.appearance.showThreadAvatarsHint"),
             prefs::AVATARS,
             self.prefs.avatars(),
         ));
         group.add(&self.pref_switch(
-            "Preview Line",
-            "How the message begins, below its subject",
+            t("settings.appearance.threadPreviewLine"),
+            t("settings.appearance.threadPreviewLineHint"),
             prefs::PREVIEW,
             self.prefs.preview_line(),
         ));
@@ -144,19 +149,22 @@ impl Window {
 
     /// App behavior on this computer: shortcuts, background running, updates.
     fn app_group(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("App").build();
+        let group = adw::PreferencesGroup::builder()
+            .title(t("settings.sections.app"))
+            .build();
         group.add(&self.hotkeys_row(dialog));
         // feature: app.close-to-tray
         // Also without a tray, as in GNOME: the app is brought back by starting
         // it again or from a notification.
         let background = adw::SwitchRow::builder()
-            .title("Run in the Background")
+            .title(t("settings.window.closeToTray"))
             .subtitle(if self.tray.is_hosted() {
-                "Go on getting mail and reminding you once the window is closed, in the tray. \
-                 Quit in the tray's menu stops it."
+                tf(
+                    "settings.window.closeToTrayHint",
+                    &[("quit", &t("store.newer.quit"))],
+                )
             } else {
-                "Go on getting mail and reminding you once the window is closed. Quit in the \
-                 main menu stops it."
+                t("gnome.settings.keepRunningHint").to_string()
             })
             .active(self.keeps_running())
             .build();
@@ -175,23 +183,29 @@ impl Window {
 
     pub fn keep_here(&self, key: &str, value: Value) {
         if let Err(err) = self.here.set(key, value) {
-            self.say_in_front(&format!("The setting lasts only until you quit: {err}"));
+            self.say_in_front(&because(t("accounts.toast.failedToUpdateSetting"), &err));
         }
     }
 
     // feature: app.storage
     fn data_group(self: &Rc<Self>) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("Data").build();
+        let group = adw::PreferencesGroup::builder()
+            .title(t("settings.sections.data"))
+            .build();
         let row = |title: &str| {
             let row = adw::ActionRow::builder().title(title).build();
             group.add(&row);
             row
         };
-        let (cache, mail, local) = (row("Cache"), row("Mail and Settings"), row("Local Folders"));
+        let (cache, mail, local) = (
+            row(t("settings.storage.cacheLabel")),
+            row(t("mobile.tabs.mail")),
+            row(t("accounts.local.name")),
+        );
         local.set_visible(false);
         let empty = gtk::Button::builder()
-            .label("Clear")
-            .tooltip_text("Delete the downloaded attachments and pictures; your mail stays")
+            .label(t("settings.storage.clearButton"))
+            .tooltip_text(t("settings.storage.clearHint"))
             .valign(gtk::Align::Center)
             .sensitive(false)
             .build();
@@ -244,16 +258,18 @@ impl Window {
                     folders.iter().try_for_each(|folder| clear(folder))
                 });
                 match cleared.await {
-                    Ok(Ok(())) => w.say_in_front("Cache cleared"),
-                    Ok(Err(err)) => w.say_in_front(&format!("Couldn't clear the cache: {err}")),
+                    Ok(Ok(())) => w.say_in_front(t("settings.storage.clearedToast")),
+                    Ok(Err(err)) => {
+                        w.say_in_front(&because(t("mobile.status.clearCacheFailed"), &err))
+                    }
                     Err(_) => {}
                 }
                 measure();
             });
         });
         let log = adw::ActionRow::builder()
-            .title("Log")
-            .subtitle("What went on while syncing. It stays here unless you share it.")
+            .title(t("settings.sections.logs"))
+            .subtitle(t("settings.syncDiagnosticLogHint"))
             .activatable(true)
             .build();
         log.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));

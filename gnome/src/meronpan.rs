@@ -3,6 +3,7 @@
 //! does it, down to the settings both keep.
 
 use super::Window;
+use super::i18n::{because, t};
 use super::str_of;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
@@ -84,8 +85,8 @@ enum Failure {
 impl Failure {
     fn text(self) -> String {
         match self {
-            Failure::Unauthorized => "Meronpan no longer knows Meron: pair again".into(),
-            Failure::SessionGone => "Meronpan was started again meanwhile".into(),
+            Failure::Unauthorized => t("settings.messages.meronpanPairAgain").into(),
+            Failure::SessionGone => t("chat.translation.meronpanNoAnswer").into(),
             Failure::Other(text) => text,
         }
     }
@@ -178,7 +179,10 @@ impl Meronpan {
             401 => return Err(Failure::Unauthorized),
             404 if !session.id.is_empty() => return Err(Failure::SessionGone),
             status => {
-                return Err(Failure::Other(format!("Meronpan answered with {status}")));
+                return Err(Failure::Other(because(
+                    t("chat.translation.meronpanNoAnswer"),
+                    &status,
+                )));
             }
         }
         let answered = message.response_headers();
@@ -204,7 +208,9 @@ impl Meronpan {
             let line = String::from_utf8_lossy(line.as_deref().unwrap_or_default());
             read += line.len();
             if read > LONGEST_ANSWER {
-                return Err(Failure::Other("Meronpan's answer is too long".into()));
+                return Err(Failure::Other(
+                    t("chat.translation.meronpanNoAnswer").into(),
+                ));
             }
             if !events {
                 data.push_str(&line);
@@ -220,12 +226,14 @@ impl Meronpan {
             }
             if data.trim().is_empty() {
                 if ended {
-                    return Err(Failure::Other("Meronpan ended without an answer".into()));
+                    return Err(Failure::Other(
+                        t("chat.translation.meronpanNoAnswer").into(),
+                    ));
                 }
                 continue;
             }
             let told: Value = serde_json::from_str(&data)
-                .map_err(|_| Failure::Other("Meronpan's answer can't be read".into()))?;
+                .map_err(|_| Failure::Other(t("chat.translation.meronpanNoAnswer").into()))?;
             data.clear();
             if told["method"] == "notifications/progress" {
                 let params = &told["params"];
@@ -333,14 +341,14 @@ fn output(result: &Value) -> Result<Value, String> {
     if result["isError"] == true {
         return Err(text
             .filter(|text| !text.is_empty())
-            .unwrap_or("Meronpan couldn't do it")
+            .unwrap_or(t("chat.translation.meronpanNoAnswer"))
             .to_string());
     }
     if result["structuredContent"].is_object() {
         return Ok(result["structuredContent"].clone());
     }
     text.and_then(|text| serde_json::from_str(text).ok())
-        .ok_or_else(|| "Meronpan's answer can't be read".to_string())
+        .ok_or_else(|| t("chat.translation.meronpanNoAnswer").to_string())
 }
 
 fn usable_port(port: &Value) -> Option<u16> {
@@ -430,7 +438,7 @@ impl Window {
         self.meronpan.token.replace(Some(String::new()));
         self.meronpan.session.replace(None);
         if let Err(err) = self.core.call("translate.tokenDelete", json!({})).await {
-            self.say_in_front(&format!("Couldn't forget the pairing: {err}"));
+            self.say_in_front(&because(t("accounts.toast.failedToUpdateSetting"), &err));
         }
     }
 
@@ -458,7 +466,9 @@ impl Window {
             }
         }
         match probed {
-            Probed::Nothing => return State::NotRunning("It didn't start in time".into()),
+            Probed::Nothing => {
+                return State::NotRunning(t("chat.translation.meronpanNoAnswer").into());
+            }
             Probed::Other => return State::PortInUse,
             Probed::Outdated => return State::Incompatible,
             Probed::Meronpan => {}
@@ -529,21 +539,23 @@ impl Window {
             .meronpan
             .http
             .send_and_read_future(&message, glib::Priority::DEFAULT);
-        let late = || "Nobody answered in Meronpan".to_string();
+        let late = || t("chat.translation.meronpanNoAnswer").to_string();
         let answer = glib::future_with_timeout(PAIRING, asked)
             .await
             .map_err(|_| late())?
             .map_err(|err| err.message().to_string())?;
         match message.status_code() {
             200 => {}
-            403 => return Err("Meronpan turned it down".into()),
+            403 => return Err(t("chat.translation.meronpanRefused").into()),
             408 => return Err(late()),
-            status => return Err(format!("Meronpan answered with {status}")),
+            status => {
+                return Err(because(t("chat.translation.meronpanNoAnswer"), &status));
+            }
         }
         let answer: Value = serde_json::from_slice(&answer).unwrap_or_default();
         let token = str_of(&answer, "token").trim().to_string();
         if token.is_empty() {
-            return Err("Meronpan's answer can't be read".into());
+            return Err(t("chat.translation.meronpanNoAnswer").into());
         }
         self.meronpan.session.replace(None);
         self.meronpan.token.replace(Some(token.clone()));
@@ -553,7 +565,7 @@ impl Window {
             .call("translate.tokenSet", json!({ "token": token }))
             .await
             .map(|_| ())
-            .map_err(|err| format!("Couldn't keep the pairing: {err}"))
+            .map_err(|err| because(t("accounts.toast.failedToUpdateSetting"), &err))
     }
 }
 

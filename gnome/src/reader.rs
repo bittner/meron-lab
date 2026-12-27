@@ -2,6 +2,7 @@
 //! bubbles (the other side on the left, yours on the right), the actions Meron
 //! keeps above a conversation, and a quick reply at the bottom.
 
+use super::i18n::{because, send_with, t, tf};
 use super::lock::{Lock, Route, Secrecy};
 use super::stack::Stack;
 use super::{READABLE_WIDTH, Target, Window, label, scrolled, str_of};
@@ -119,7 +120,7 @@ impl Window {
             let status = adw::StatusPage::builder()
                 .icon_name("mail-read-symbolic")
                 .title(&subject)
-                .description("This kind of message can't be shown here yet.")
+                .description(t("gnome.reader.unsupported"))
                 .build();
             self.show(&thread_id, &status, &subject, "mail-read-symbolic", target);
             return;
@@ -294,7 +295,7 @@ impl Window {
                     if stack.is_none() && this_day != day {
                         if let Some(this_day) = this_day {
                             let separator = label(
-                                &this_day.format("%A, %-d %B").to_string(),
+                                &super::i18n::date(this_day, "%A, %-d %B"),
                                 &["caption-heading", "dim-label"],
                             );
                             separator.set_xalign(0.5);
@@ -501,7 +502,7 @@ impl Window {
         // The details, in a panel at the side, as in Meron.
         let details = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-right-symbolic")
-            .tooltip_text(format!("Conversation Details — {subject}"))
+            .tooltip_text(t("chat.conversationDetails").to_string())
             .build();
         details.set_widget_name(hotkeys::DETAILS);
         details.add_css_class("flat");
@@ -599,7 +600,7 @@ impl Window {
                     let (core, key) = (keeper.core.clone(), key.to_string());
                     Box::pin(async move { core.fetch_media(&key).await.ok() })
                 }),
-                tell: Rc::new(move |text: &str| teller.toasts.add_toast(adw::Toast::new(text))),
+                tell: Rc::new(move |text: &str| teller.say(text)),
                 contact: {
                     let w = self.clone();
                     Rc::new(move |address: &str| w.show_contact(address))
@@ -812,17 +813,22 @@ impl Window {
         // the rest are in the menu.
         let mut tools: Vec<(&str, gtk::Button)> = Vec::new();
         if place.archivable {
-            let archive = round_button("folder-symbolic", "Archive");
+            let archive = round_button("folder-symbolic", t("notification.actionArchive"));
             archive.set_widget_name(hotkeys::ARCHIVE);
             let (w, params, of) = (self.clone(), ids.params(), ids.clone());
             archive.connect_clicked(move |button| {
-                w.clone()
-                    .remove_thread(&of, button, "messages.archive", params.clone(), "Archived")
+                w.clone().remove_thread(
+                    &of,
+                    button,
+                    "messages.archive",
+                    params.clone(),
+                    t("notification.archivedTitle"),
+                )
             });
             tools.push(("archive", archive));
         }
         if place.spammable {
-            let spam = round_button("mail-mark-junk-symbolic", "Mark as Spam");
+            let spam = round_button("mail-mark-junk-symbolic", t("threads.actions.markAsSpam"));
             let (w, thread) = (
                 self.clone(),
                 json!({ "thread_id": thread_id, "account_id": ids.account }),
@@ -833,9 +839,9 @@ impl Window {
         let delete = round_button(
             "user-trash-symbolic",
             if place.delete_is_final {
-                "Delete Forever"
+                t("threads.actions.deleteForever")
             } else {
-                "Delete"
+                t("buttons.delete")
             },
         );
         delete.set_widget_name(hotkeys::DELETE);
@@ -849,16 +855,19 @@ impl Window {
                     button,
                     "messages.delete",
                     params.clone(),
-                    "Moved to Trash",
+                    t("mail.toast.threadMovedToTrash"),
                 );
                 return;
             }
             // As in Meron: what can't be undone is asked about first.
             let ask = adw::AlertDialog::new(
-                Some("Delete Forever?"),
-                Some("This conversation will be deleted for good. This can't be undone."),
+                Some(t("threads.actions.deleteForever")),
+                Some(t("chat.deleteConversationForeverText")),
             );
-            ask.add_responses(&[("cancel", "_Cancel"), ("delete", "_Delete")]);
+            ask.add_responses(&[
+                ("cancel", t("buttons.cancel")),
+                ("delete", t("buttons.delete")),
+            ]);
             ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
             ask.set_close_response("cancel");
             let (asker, params, button, of) =
@@ -870,7 +879,7 @@ impl Window {
                         &button,
                         "messages.delete",
                         params.clone(),
-                        "Deleted",
+                        t("chat.messageDeleted"),
                     );
                 }
             });
@@ -879,7 +888,7 @@ impl Window {
         tools.push(("delete", delete));
 
         // Adding to Tasks is real: the task links back to this conversation.
-        let task = round_button("checkbox-checked-symbolic", "Add to Tasks");
+        let task = round_button("checkbox-checked-symbolic", t("tasks.addFromMessage"));
         let w = self.clone();
         let (account, thread, title_text) = (
             ids.account.clone(),
@@ -909,7 +918,11 @@ impl Window {
             } else {
                 "non-starred-symbolic"
             })
-            .tooltip_text(if starred { "Unstar" } else { "Star" })
+            .tooltip_text(if starred {
+                t("chat.unstar")
+            } else {
+                t("chat.star")
+            })
             .active(starred)
             .build();
         star.set_widget_name(hotkeys::STAR);
@@ -927,7 +940,7 @@ impl Window {
             } else {
                 "non-starred-symbolic"
             });
-            star.set_tooltip_text(Some(if on { "Unstar" } else { "Star" }));
+            star.set_tooltip_text(Some(if on { t("chat.unstar") } else { t("chat.star") }));
             if on {
                 star.add_css_class("star");
             } else {
@@ -944,17 +957,17 @@ impl Window {
         });
         tools.push(("star", star.upcast()));
 
-        let print = round_button("document-print-symbolic", "Print…");
+        let print = round_button("document-print-symbolic", t("chat.actions.print"));
         let (w, all) = (self.clone(), as_shown.clone());
         print.connect_clicked(move |_| w.print_messages(&all()));
         tools.push(("print", print));
-        let save = round_button("document-save-symbolic", "Save as File…");
+        let save = round_button("document-save-symbolic", t("chat.actions.saveAsEml"));
         let (w, all) = (self.clone(), as_shown);
         save.connect_clicked(move |_| w.save_messages(&all()));
         if self.core.offers("messages.saveRaw") {
             tools.push(("saveEml", save));
         }
-        let window = round_button("window-new-symbolic", "Open in New Window");
+        let window = round_button("window-new-symbolic", t("threads.actions.openInNewWindow"));
         let (w, of, name) = (self.clone(), ids.clone(), subject.to_string());
         window.connect_clicked(move |_| w.open_in_window(&of, &name, starred, place));
         tools.push(("openInNewWindow", window));
@@ -989,7 +1002,7 @@ impl Window {
         more_box.add_css_class(crate::palette::OFFERED);
         let more = gtk::MenuButton::builder()
             .icon_name("view-more-horizontal-symbolic")
-            .tooltip_text("More Actions")
+            .tooltip_text(t("chat.moreActions"))
             .popover(
                 &gtk::Popover::builder()
                     .child(&more_box)
@@ -1020,7 +1033,7 @@ impl Window {
             more_box.append(&button);
             button
         };
-        let reply_button = item("mail-reply-sender-symbolic", "Reply");
+        let reply_button = item("mail-reply-sender-symbolic", t("chat.actions.reply"));
         reply_button.set_widget_name(hotkeys::REPLY);
         let (w, draft) = (self.clone(), reply.clone());
         let menu = more.downgrade();
@@ -1030,7 +1043,7 @@ impl Window {
         });
         let extras = crate::compose::reply_all_extras(messages);
         if !extras.is_empty() {
-            let all_button = item("mail-reply-all-symbolic", "Reply All");
+            let all_button = item("mail-reply-all-symbolic", t("chat.actions.replyAll"));
             all_button.set_widget_name(hotkeys::REPLY_ALL);
             let draft = Draft {
                 cc: crate::compose::cc_with(&reply.cc, &extras),
@@ -1042,7 +1055,7 @@ impl Window {
                 w.compose(draft.clone());
             });
         }
-        let forward_button = item("mail-forward-symbolic", "Forward");
+        let forward_button = item("mail-forward-symbolic", t("chat.actions.forward"));
         forward_button.set_widget_name(hotkeys::FORWARD);
         let (w, draft) = (self.clone(), forward.clone());
         let menu = more.downgrade();
@@ -1056,7 +1069,7 @@ impl Window {
                 .child(
                     &adw::ButtonContent::builder()
                         .icon_name("text-html-symbolic")
-                        .label("Show Original Formatting")
+                        .label(t("settings.account.renderHtmlMessages"))
                         .halign(gtk::Align::Start)
                         .build(),
                 )
@@ -1069,7 +1082,7 @@ impl Window {
             more_box.append(&toggle);
         }
         if let Some(stack) = stack {
-            let all = item("view-list-symbolic", "Expand All");
+            let all = item("view-list-symbolic", t("chat.expandAll"));
             let menu = more.downgrade();
             let opening = stack.clone();
             all.connect_clicked(move |_| {
@@ -1080,15 +1093,15 @@ impl Window {
                 all.set_visible(stack.is_several());
                 if let Some(look) = all.child().and_downcast::<adw::ButtonContent>() {
                     look.set_label(if stack.any_closed() {
-                        "Expand All"
+                        t("chat.expandAll")
                     } else {
-                        "Collapse All"
+                        t("chat.collapseAll")
                     });
                 }
             });
         }
         // Only while the conversation is in the tab that follows the list.
-        let keep = item("tab-new-symbolic", "Keep Open");
+        let keep = item("tab-new-symbolic", t("chat.keepTabOpen"));
         let w = self.clone();
         let menu = more.downgrade();
         keep.connect_clicked(move |_| {
@@ -1102,7 +1115,7 @@ impl Window {
                 shown.set_visible(w.in_current_tab(&owner));
             }
         });
-        let unread = item("mail-unread-symbolic", "Mark as Unread");
+        let unread = item("mail-unread-symbolic", t("threads.actions.markAsUnread"));
         unread.set_widget_name(hotkeys::UNREAD);
         let w = self.clone();
         let unread_ids = ids.clone();
@@ -1132,7 +1145,7 @@ impl Window {
             others.push((
                 "meron-tag-symbolic",
                 (
-                    "Tags…",
+                    t("tags.title"),
                     Rc::new(move || run(&|w, ids| w.edit_tags(ids, &tags))),
                 ),
             ));
@@ -1143,7 +1156,7 @@ impl Window {
             others.push((
                 "alarm-symbolic",
                 (
-                    "Remind Me…",
+                    t("tasks.remindMe"),
                     Rc::new(move || run(&|w, ids| w.ask_to_remind(&title, &ids.account, &thread))),
                 ),
             ));
@@ -1208,9 +1221,13 @@ impl Window {
             } else {
                 "notifications-disabled-symbolic"
             });
-            button.set_tooltip_text(Some(if muted { "Unmute" } else { "Mute" }));
+            button.set_tooltip_text(Some(if muted {
+                t("chats.unmute")
+            } else {
+                t("chats.mute")
+            }));
         };
-        let button = round_button("notifications-disabled-symbolic", "Mute");
+        let button = round_button("notifications-disabled-symbolic", t("chats.mute"));
         look(&button, muted);
         let (w, id) = (Rc::downgrade(self), thread_id.to_string());
         let is_muted = Rc::new(Cell::new(muted));
@@ -1262,7 +1279,10 @@ impl Window {
             .first()
             .map(|entry| crate::compose::address_name(entry))
             .unwrap_or_else(|| other.to_string());
-        let hint = label(&format!("Reply to {other}"), &["dim-label"]);
+        let hint = label(
+            &tf("chat.replyToName", &[("other", &other)]),
+            &["dim-label"],
+        );
         hint.set_margin_start(4);
         hint.set_margin_top(9);
         hint.set_valign(gtk::Align::Start);
@@ -1279,19 +1299,25 @@ impl Window {
 
         // feature: compose.attachments
         let attachments = Attachments::new(begun.files);
-        let attach = round_button("mail-attachment-symbolic", "Attach Files");
+        let attach = round_button(
+            "mail-attachment-symbolic",
+            t("composer.actions.attachFiles"),
+        );
         let (picking, w) = (attachments.clone(), self.clone());
         attach.connect_clicked(move |_| picking.pick(&w.window, &w.toasts));
         attachments.accept_images(&text, self.core.profile.draft_files(""), &self.toasts);
-        let full = round_button("view-fullscreen-symbolic", "Open Full Editor");
+        let full = round_button(
+            "view-fullscreen-symbolic",
+            t("composer.actions.openFullEditor"),
+        );
         full.set_widget_name(hotkeys::FULL_EDITOR);
         text.set_widget_name(hotkeys::QUICK_REPLY);
         let send = gtk::Button::from_icon_name("document-send-symbolic");
-        send.set_tooltip_text(Some(if self.prefs.enter_sends() {
-            "Send (Enter)"
+        send.set_tooltip_text(Some(&send_with(if self.prefs.enter_sends() {
+            "Enter"
         } else {
-            "Send (Ctrl+Enter)"
-        }));
+            "Ctrl+Enter"
+        })));
         send.add_css_class("circular");
         send.add_css_class("suggested-action");
         send.set_sensitive(false);
@@ -1546,8 +1572,9 @@ impl Window {
             // Nobody to answer, as in a thread of only one's own mail: the
             // full editor takes the reply, where someone can be added.
             if draft.to.trim().is_empty() {
-                w.toasts
-                    .add_toast(adw::Toast::new("Add someone to send it to"));
+                w.toasts.add_toast(adw::Toast::new(t(
+                    "composer.status.addRecipientBeforeSending",
+                )));
                 to_full.emit_clicked();
                 return;
             }
@@ -1604,18 +1631,18 @@ impl Window {
                                 .schedule(draft.clone(), at)
                                 .await
                                 .map(|()| json!({}))
-                                .map_err(|err| format!("Couldn't schedule it: {err}")),
+                                .map_err(|err| because(t("compose.toast.sendFailed"), &err)),
                             None => w
                                 .core
                                 .call("send", draft.send_params())
                                 .await
-                                .map_err(|err| format!("Couldn't send: {err}")),
+                                .map_err(|err| because(t("compose.toast.sendFailed"), &err)),
                         };
                         (draft, result)
                     }
                     // Nothing to say when the user thought better of it.
                     Err(err) if err.is_empty() => (draft, Err(err)),
-                    Err(err) => (draft, Err(format!("Couldn't send: {err}"))),
+                    Err(err) => (draft, Err(because(t("compose.toast.sendFailed"), &err))),
                 };
                 busy.set(false);
                 writing.set_sensitive(true);
@@ -1633,9 +1660,14 @@ impl Window {
                             keeper.close();
                             async move {
                                 if let Err(err) = keeper.end(&turn).await {
-                                    let done = if at.is_some() { "Scheduled" } else { "Sent" };
-                                    w.say(&format!(
-                                        "{done}, but its draft is still in Drafts: {err}"
+                                    let done = if at.is_some() {
+                                        t("scheduled.title")
+                                    } else {
+                                        t("folders.roles.sent")
+                                    };
+                                    w.say(&because(
+                                        &format!("{}. {}", done, t("composer.draftStillThere")),
+                                        &err,
                                     ));
                                 }
                             }
@@ -1653,7 +1685,7 @@ impl Window {
                         }
                         // Listed under Scheduled until it goes, not here.
                         if at.is_some() {
-                            w.say("Message scheduled");
+                            w.say(t("scheduled.saved"));
                             w.outbox_changed();
                             ending.await;
                             return w.reload_quiet();
@@ -1793,7 +1825,7 @@ impl ReplyBox {
 /// begins, and a way back to answering the conversation.
 fn chosen_strip(message: &Value, place: &Rc<ReplyBox>) -> gtk::Box {
     let line = if message["crypto"]["encrypted"] == true {
-        "It was encrypted, so it isn’t quoted".to_string()
+        t("crypto.encryptedNotQuoted").to_string()
     } else {
         let body = str_of(&crate::compose::without_quoted_tail(message), "body");
         let start: String = body.chars().take(400).collect();
@@ -1809,7 +1841,7 @@ fn chosen_strip(message: &Value, place: &Rc<ReplyBox>) -> gtk::Box {
         &["caption-heading", "accent"],
     ));
     words.append(&label(&line, &["caption", "dim-label"]));
-    let cancel = round_button("window-close-symbolic", "Cancel");
+    let cancel = round_button("window-close-symbolic", t("buttons.cancel"));
     cancel.set_valign(gtk::Align::Center);
     let place = Rc::downgrade(place);
     cancel.connect_clicked(move |_| {
@@ -1899,11 +1931,11 @@ impl Window {
                 tasks.is_some_and(|tasks| tasks.iter().any(|task| task["done"] != true))
             });
         if open {
-            return self.say("Already in Tasks");
+            return self.say(t("tasks.alreadyInTasks"));
         }
         let params = json!({ "title": title, "account": account, "thread_id": thread });
         match self.core.call("tasks.create", params).await {
-            Ok(_) => self.say("Added to Tasks"),
+            Ok(_) => self.say(t("tasks.addedFromMessage")),
             Err(err) => self.say(&err),
         }
     }
@@ -1946,14 +1978,14 @@ impl Window {
             Some("no_key" | "integrity" | "too_large" | "unreadable")
         );
         if draft["body_missing"].as_bool() == Some(true) || unread || id.trim().is_empty() {
-            self.say("This draft couldn't be read, so it can't be edited here");
+            self.say(t("composer.draftUnreadable"));
             return false;
         }
         let mut wanted = Vec::new();
         for file in draft["attachments"].as_array().into_iter().flatten() {
             let key = str_of(file, "key");
             let Ok(source) = self.core.fetch_media(&key).await else {
-                self.say("A file of this draft isn't on this computer, so it can't be edited here");
+                self.say(t("composer.draftUnreadable"));
                 return false;
             };
             let root = self.core.profile.draft_files(&key);
@@ -1973,7 +2005,7 @@ impl Window {
         .await;
         let keeper = Keeper::of(&self.core, &ids.account, &id);
         let (copies, failed) = copied.unwrap_or_else(|_| {
-            let err = std::io::Error::other("something went wrong");
+            let err = std::io::Error::other(t("mcp.failed"));
             (Vec::new(), Some(err))
         });
         keeper.owns_files(copies.iter().map(|(path, _)| path.clone()).collect());
@@ -1981,9 +2013,7 @@ impl Window {
             return false;
         }
         if let Some(err) = failed {
-            self.say(&format!(
-                "A file of this draft couldn't be read, so it can't be edited here: {err}"
-            ));
+            self.say(&because(t("composer.draftUnreadable"), &err));
             return false;
         }
         // Opened by another click meanwhile.
@@ -2049,7 +2079,7 @@ impl Window {
                 Some(draft) => {
                     self.edit_draft(&ids, draft, || true).await;
                 }
-                None => self.say("This draft was sent or deleted"),
+                None => self.say(t("composer.status.draftChangedElsewhere")),
             }
         });
     }
@@ -2059,7 +2089,7 @@ impl Window {
     /// keeps for it.
     pub fn save_attachment(self: &Rc<Self>, key: &str, filename: &str) {
         if self.core.media_file(key).is_none() {
-            return self.say("This attachment isn't available");
+            return self.say(t("mobile.status.attachmentNotCached"));
         }
         let key = key.to_string();
         let dialog = gtk::FileDialog::builder()
@@ -2084,8 +2114,14 @@ impl Window {
                         glib::Priority::DEFAULT,
                     );
                     match copy.await {
-                        Ok(()) => w.toasts.add_toast(adw::Toast::new("Attachment saved")),
-                        Err(err) => w.toasts.add_toast(adw::Toast::new(err.message())),
+                        Ok(()) => {
+                            let name = target.basename().unwrap_or_default();
+                            w.say(&tf(
+                                "chat.savedAttachment",
+                                &[("filename", &name.display())],
+                            ));
+                        }
+                        Err(err) => w.say(err.message()),
                     }
                 });
             },
@@ -2164,7 +2200,7 @@ impl Window {
         card.append(&self.reaction_line(message));
         if let Some(edit) = edit {
             let button = gtk::Button::builder()
-                .label("Edit Draft")
+                .label(t("chat.actions.openDraft"))
                 .halign(gtk::Align::End)
                 .build();
             button.connect_clicked(move |_| edit());
@@ -2204,14 +2240,14 @@ impl Window {
         line.append(&gtk::Image::from_icon_name("edit-copy-symbolic"));
         let button = gtk::Button::builder()
             .child(&line)
-            .tooltip_text("Copy Code")
+            .tooltip_text(t("notification.actionCopyCode"))
             .halign(gtk::Align::Start)
             .build();
         let (w, code) = (Rc::downgrade(self), code.to_string());
         button.connect_clicked(move |button| {
             button.clipboard().set_text(&code);
             if let Some(w) = w.upgrade() {
-                w.say("Code copied");
+                w.say(t("notification.codeCopied"));
             }
         });
         button
@@ -2239,7 +2275,7 @@ impl Window {
         for file in files {
             let (key, name) = (str_of(file, "key"), str_of(file, "filename"));
             let name = if name.is_empty() {
-                "Attachment".to_string()
+                t("chat.attachment").to_string()
             } else {
                 name
             };
@@ -2253,19 +2289,19 @@ impl Window {
                         .build(),
                 )
                 .tooltip_text(if opens {
-                    format!("Open {name}")
+                    tf("chat.openFile", &[("filename", &name)])
                 } else {
-                    format!("Save {name}…")
+                    tf("chat.saveFile", &[("filename", &name)])
                 })
                 .build();
             if key.is_empty() {
                 button.set_sensitive(false);
                 button.set_tooltip_text(Some(if file["sent"].as_bool().unwrap_or(false) {
-                    "Sent"
+                    t("folders.roles.sent")
                 } else if file["oversized"].as_bool().unwrap_or(false) {
-                    "Too large to keep on this computer"
+                    t("chat.tooLargeToKeep")
                 } else {
-                    "Not downloaded yet"
+                    t("mobile.status.attachmentNotCached")
                 }));
             }
             let (w, opening, named) = (self.clone(), key.clone(), name.clone());
@@ -2278,7 +2314,7 @@ impl Window {
                 continue;
             }
             let save = gtk::Button::from_icon_name("document-save-symbolic");
-            save.set_tooltip_text(Some(&format!("Save {name}…")));
+            save.set_tooltip_text(Some(&tf("chat.saveFile", &[("filename", &name)])));
             let w = self.clone();
             save.connect_clicked(move |_| w.save_attachment(&key, &name));
             let pair = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -2430,8 +2466,10 @@ pub fn serve_media(core: &Rc<Core>) {
                     request.finish(&stream, length, mime.as_deref());
                 }
                 None => {
-                    let mut missing =
-                        glib::Error::new(gio::IOErrorEnum::NotFound, "No such attachment");
+                    let mut missing = glib::Error::new(
+                        gio::IOErrorEnum::NotFound,
+                        t("mobile.status.attachmentNotCached"),
+                    );
                     request.finish_error(&mut missing);
                 }
             }
@@ -2518,13 +2556,16 @@ fn bubble_card(
             .trim_matches('"')
             .to_string();
         if !to.is_empty() {
-            head.append(&label(&format!("To {to}"), &["caption", "dim-label"]));
+            head.append(&label(
+                &tf("chat.toRecipients", &[("recipients", &to)]),
+                &["caption", "dim-label"],
+            ));
         }
     } else {
         head.append(&label(&name, &["sender"]));
     }
     if draft {
-        head.append(&label("Draft", &["caption-heading", "accent"]));
+        head.append(&label(t("chat.draft"), &["caption-heading", "accent"]));
     }
     let when = label(&time, &["caption", "dim-label"]);
     when.set_hexpand(true);
@@ -2555,15 +2596,30 @@ fn action_bar(actions: &gtk::Box, more: &gtk::Box) -> gtk::Box {
     bar.add_css_class("toolbar-pill");
     bar.set_halign(gtk::Align::Center);
     for (root, name, icon, text) in [
-        (more, hotkeys::REPLY, "mail-reply-sender-symbolic", "Reply"),
+        (
+            more,
+            hotkeys::REPLY,
+            "mail-reply-sender-symbolic",
+            t("chat.actions.reply"),
+        ),
         (
             more,
             hotkeys::REPLY_ALL,
             "mail-reply-all-symbolic",
-            "Reply All",
+            t("chat.actions.replyAll"),
         ),
-        (more, hotkeys::FORWARD, "mail-forward-symbolic", "Forward"),
-        (actions, hotkeys::DELETE, "user-trash-symbolic", "Delete"),
+        (
+            more,
+            hotkeys::FORWARD,
+            "mail-forward-symbolic",
+            t("chat.actions.forward"),
+        ),
+        (
+            actions,
+            hotkeys::DELETE,
+            "user-trash-symbolic",
+            t("buttons.delete"),
+        ),
     ] {
         let Some(own) = hotkeys::named(root.upcast_ref(), name).and_downcast::<gtk::Button>()
         else {
@@ -2640,7 +2696,7 @@ pub(crate) fn plain_body(message: &Value, fold: &FoldBox, search: Option<&Thread
     let quote_start = message["body_quote_start"].as_u64().map(|at| at as usize);
     let Some((reply, quote)) = quote_start.and_then(|at| split_at_utf16(body, at)) else {
         let shown = if body.is_empty() {
-            body_label("(No text)")
+            body_label(t("chat.noText"))
         } else {
             text(body, 0, None)
         };
@@ -2659,9 +2715,9 @@ pub(crate) fn plain_body(message: &Value, fold: &FoldBox, search: Option<&Thread
     quote.set_visible(open);
     toggle.set_active(open);
     toggle.set_tooltip_text(Some(if open {
-        "Hide quoted text"
+        t("chat.hideQuotedText")
     } else {
-        "Show quoted text"
+        t("chat.showQuotedText")
     }));
     let weak = fold.downgrade();
     let shown = quote.clone();
@@ -2669,9 +2725,9 @@ pub(crate) fn plain_body(message: &Value, fold: &FoldBox, search: Option<&Thread
         let Some(fold) = weak.upgrade() else { return };
         let open = toggle.is_active();
         toggle.set_tooltip_text(Some(if open {
-            "Hide quoted text"
+            t("chat.hideQuotedText")
         } else {
-            "Show quoted text"
+            t("chat.showQuotedText")
         }));
         shown.set_visible(open);
         if open && !fold.fold().quote_is_open() {
@@ -2719,12 +2775,14 @@ fn recipients_line(
             lock.rerouted();
             let cc = crate::compose::cc_with(&cc, &added.borrow());
             let mut markup = format!(
-                "<b>To</b> {}",
+                "<b>{}</b> {}",
+                glib::markup_escape_text(t("composer.fields.to")),
                 glib::markup_escape_text(&crate::compose::summarize_addresses(&to))
             );
             if !cc.is_empty() {
                 markup.push_str(&format!(
-                    "  <b>Cc</b> {}",
+                    "  <b>{}</b> {}",
+                    glib::markup_escape_text(t("composer.fields.cc")),
                     glib::markup_escape_text(&crate::compose::summarize_addresses(&cc))
                 ));
             }
@@ -2755,7 +2813,7 @@ fn recipients_line(
         .child(&shown)
         .popover(&popover)
         .direction(gtk::ArrowType::Up)
-        .tooltip_text("Recipients")
+        .tooltip_text(t("chat.recipients"))
         .build();
     button.add_css_class("flat");
     button.add_css_class("recipients");
@@ -2768,7 +2826,7 @@ fn recipients_line(
     let mut copies = Vec::new();
     for entry in extras {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let cc = label("Cc", &["dim-label"]);
+        let cc = label(t("composer.fields.cc"), &["dim-label"]);
         cc.add_css_class("heading");
         row.append(&cc);
         row.append(&label(&crate::compose::address_name(&entry), &[]));
@@ -2789,7 +2847,7 @@ fn recipients_line(
     let edit = item(
         adw::ButtonContent::builder()
             .icon_name("view-fullscreen-symbolic")
-            .label("Edit Recipients…")
+            .label(t("composer.actions.openFullEditor"))
             .halign(gtk::Align::Start)
             .build()
             .upcast_ref(),
@@ -2832,10 +2890,7 @@ fn taking_part(messages: &[Value]) -> String {
             people.push(name);
         }
     }
-    let count = match messages.len() {
-        1 => "1 message".to_string(),
-        n => format!("{n} messages"),
-    };
+    let count = tf("chat.messagesCount", &[("count", &messages.len())]);
     format!("{count} · {}", people.join(", "))
 }
 
@@ -2973,7 +3028,10 @@ fn fold_quote_in_page(content: &webkit::UserContentManager, web: &webkit::WebVie
         &[],
     ));
     content.add_script(&webkit::UserScript::new(
-        &QUOTE_FOLD_SCRIPT.replace("OPEN", if open { "true" } else { "false" }),
+        &QUOTE_FOLD_SCRIPT
+            .replace("OPEN", if open { "true" } else { "false" })
+            .replace("HIDE_QUOTED", &json!(t("chat.hideQuotedText")).to_string())
+            .replace("SHOW_QUOTED", &json!(t("chat.showQuotedText")).to_string()),
         webkit::UserContentInjectedFrames::TopFrame,
         webkit::UserScriptInjectionTime::End,
         &[],
@@ -3033,7 +3091,7 @@ const QUOTE_FOLD_SCRIPT: &str = "
     var apply = function (open) {
       root.classList.toggle('meron-quote-folded', !open);
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-      toggle.title = open ? 'Hide quoted text' : 'Show quoted text';
+      toggle.title = open ? HIDE_QUOTED : SHOW_QUOTED;
     };
     toggle.addEventListener('click', function (event) {
       event.preventDefault();

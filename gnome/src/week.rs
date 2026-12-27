@@ -2,6 +2,7 @@
 //! an event is moved by dragging it and made longer or shorter by its edges,
 //! as in Meron. Whole days go above, in a row as in the month.
 
+use super::i18n::{date, msg, t, year_first};
 use super::month::{day_label, on_click};
 use super::panels::{clock, date_of, on_day};
 use super::reschedule::{
@@ -99,16 +100,19 @@ fn day_slots<'a>(items: &[&'a Value], start: NaiveDate, day: usize) -> Vec<(&'a 
 /// The days of the week from `start`, in short.
 fn week_title(start: NaiveDate) -> String {
     let end = start + Duration::days(6);
-    if start.year() != end.year() {
-        format!(
-            "{} – {}",
-            start.format("%-d %b %Y"),
-            end.format("%-d %b %Y")
-        )
+    if year_first() && start.year() == end.year() {
+        // The year is said once, where it is read first.
+        let rest = match start.month() == end.month() {
+            true => "%-d",
+            false => "%-d %b",
+        };
+        format!("{} – {}", date(start, "%-d %b %Y"), date(end, rest))
+    } else if start.year() != end.year() {
+        format!("{} – {}", date(start, "%-d %b %Y"), date(end, "%-d %b %Y"))
     } else if start.month() != end.month() {
-        format!("{} – {}", start.format("%-d %b"), end.format("%-d %b %Y"))
+        format!("{} – {}", date(start, "%-d %b"), date(end, "%-d %b %Y"))
     } else {
-        format!("{} – {}", start.format("%-d"), end.format("%-d %B %Y"))
+        format!("{} – {}", start.format("%-d"), date(end, "%-d %B %Y"))
     }
 }
 
@@ -172,7 +176,7 @@ impl Week {
         head.append(&corner);
         head.append(&names);
         let whole = gtk::Label::builder()
-            .label("All day")
+            .label(t("invite.allDay"))
             .width_request(HOURS_WIDTH)
             .css_classes(["caption", "dim-label"])
             .build();
@@ -591,12 +595,12 @@ impl Window {
     fn drop_in_week(self: &Rc<Self>, held: Held) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let action = if held.edge.is_some() {
-                "Change"
+            let asked = if held.edge.is_some() {
+                msg("calendar.scope.change")
             } else {
-                "Move"
+                msg("calendar.scope.move")
             };
-            let saving = w.reschedule(&held.item, held.start, held.end, action);
+            let saving = w.reschedule(&held.item, held.start, held.end, asked);
             // Where it was dropped stays marked until it is drawn there.
             if !saving.await {
                 held.widget.remove_css_class("dragging");
@@ -639,10 +643,7 @@ impl Window {
                 .halign(gtk::Align::Center)
                 .css_classes(["week-name"])
                 .build();
-            name.append(&label(
-                &day.format("%a").to_string(),
-                &["caption-heading", "dim-label"],
-            ));
+            name.append(&label(&date(day, "%a"), &["caption-heading", "dim-label"]));
             let number = day_label(day, picked);
             number.set_halign(gtk::Align::Center);
             name.append(&number);

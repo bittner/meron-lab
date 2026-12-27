@@ -3,6 +3,7 @@
 //! on the session bus, with its menu beside it (com.canonical.dbusmenu).
 
 use super::here::{BACKGROUND, MONOCHROME_TRAY};
+use super::i18n::{Msg, msg, t, tf};
 use super::{APP_NAME, Window};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -111,13 +112,13 @@ const MONOCHROME: [&[u8]; 2] = [
 ];
 
 /// The menu, in Meron's order; no label is a line between.
-const ENTRIES: [(i32, &str); 6] = [
-    (1, "New Message"),
-    (2, ""),
-    (3, "Show Meron"),
-    (4, "Hide to Tray"),
-    (5, ""),
-    (6, "Quit Meron"),
+const ENTRIES: [(i32, Option<Msg>); 6] = [
+    (1, Some(msg("composer.actions.newMessage"))),
+    (2, None),
+    (3, Some(msg("tray.showMeron"))),
+    (4, Some(msg("tray.hideToTray"))),
+    (5, None),
+    (6, Some(msg("tray.quitMeron"))),
 ];
 
 type Properties = HashMap<String, glib::Variant>;
@@ -205,7 +206,7 @@ impl Tray {
             "ToolTip" => {
                 let more = match unread {
                     0 => String::new(),
-                    unread => format!("{unread} unread"),
+                    unread => tf("chats.unread", &[("count", &unread)]),
                 };
                 (String::new(), Vec::<Pixmap>::new(), APP_NAME, more).to_variant()
             }
@@ -265,10 +266,9 @@ fn entry_properties(id: i32) -> Option<Properties> {
         return Some(Properties::from([submenu]));
     }
     let (_, label) = ENTRIES.iter().find(|(entry, _)| *entry == id)?;
-    let property = if label.is_empty() {
-        ("type".to_string(), "separator".to_variant())
-    } else {
-        ("label".to_string(), label.to_variant())
+    let property = match label {
+        None => ("type".to_string(), "separator".to_variant()),
+        Some(label) => ("label".to_string(), label.t().to_variant()),
     };
     Some(Properties::from([property]))
 }
@@ -444,7 +444,10 @@ impl Window {
             })
             .property(|_, _, _, _, name| match name {
                 "Version" => 3u32.to_variant(),
-                "TextDirection" => "ltr".to_variant(),
+                "TextDirection" => match gtk::Widget::default_direction() {
+                    gtk::TextDirection::Rtl => "rtl".to_variant(),
+                    _ => "ltr".to_variant(),
+                },
                 "Status" => "normal".to_variant(),
                 _ => Vec::<String>::new().to_variant(),
             })
@@ -489,8 +492,8 @@ impl Window {
             return None;
         }
         let row = adw::SwitchRow::builder()
-            .title("Monochrome Tray Icon")
-            .subtitle("Matches the other icons in the bar, in black or white")
+            .title(t("settings.appearance.monochromeTrayIcon"))
+            .subtitle(t("settings.appearance.monochromeTrayIconHint"))
             .active(self.tray.monochrome.get())
             .build();
         let w = Rc::downgrade(self);

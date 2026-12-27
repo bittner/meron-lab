@@ -4,6 +4,7 @@
 
 use super::chat_dialogs::ChatSignInHandle;
 use super::chats::service_name;
+use super::i18n::{because, t, tf};
 use super::{Mailbox, Window, is_feeds, str_of};
 use adw::prelude::*;
 use base64::Engine as _;
@@ -139,7 +140,7 @@ impl Server {
         Server {
             host: adw::EntryRow::builder().title(title).build(),
             port: adw::SpinRow::builder()
-                .title("Port")
+                .title(t("accounts.fields.port"))
                 .adjustment(&gtk::Adjustment::new(
                     port.into(),
                     1.0,
@@ -189,7 +190,7 @@ impl CustomServer {
     fn new(host_title: &str, default_port: u16, security_title: &str) -> Rc<Self> {
         let host = adw::EntryRow::builder().title(host_title).build();
         let port = adw::SpinRow::builder()
-            .title("Port")
+            .title(t("accounts.fields.port"))
             .adjustment(&gtk::Adjustment::new(
                 default_port.into(),
                 1.0,
@@ -201,7 +202,11 @@ impl CustomServer {
             .build();
         let security = adw::ComboRow::builder()
             .title(security_title)
-            .model(&gtk::StringList::new(&["TLS", "STARTTLS", "None"]))
+            .model(&gtk::StringList::new(&[
+                "TLS",
+                "STARTTLS",
+                t("accounts.security.none"),
+            ]))
             .selected(MailSecurity::from_port(default_port).to_index())
             .build();
         let this = Rc::new(Self {
@@ -300,16 +305,16 @@ fn next_rss_account_name(existing_names: &[String]) -> String {
             .iter()
             .any(|name| name.trim().eq_ignore_ascii_case(candidate))
     };
-    if !taken("Feeds") {
-        return "Feeds".to_string();
+    if !taken(t("sync.categories.rss")) {
+        return t("sync.categories.rss").to_string();
     }
     for n in 2.. {
-        let candidate = format!("Feeds {n}");
+        let candidate = format!("{} {n}", t("sync.categories.rss"));
         if !taken(&candidate) {
             return candidate;
         }
     }
-    "Feeds".to_string()
+    t("sync.categories.rss").to_string()
 }
 
 /// Normalize a feed URL typed without a scheme.
@@ -330,8 +335,8 @@ const FEED_LIMITS: [u64; 7] = [0, 50, 100, 200, 500, 1000, 5000];
 
 fn feed_limit_label(limit: u64) -> String {
     match limit {
-        0 => "All".to_string(),
-        n => format!("Newest {n}"),
+        0 => t("feeds.settings.all").to_string(),
+        n => format!("{}: {n}", t("feeds.settings.retention")),
     }
 }
 
@@ -520,8 +525,8 @@ impl Window {
         let mut tab_buttons: Vec<(TabKind, gtk::Button)> = Vec::new();
         for &kind in &tabs {
             let (icon, label) = match kind {
-                TabKind::Mail => ("mail-unread-symbolic", "Mail"),
-                TabKind::Chat => ("chat-message-new-symbolic", "Chat"),
+                TabKind::Mail => ("mail-unread-symbolic", t("accounts.setup.mailTab")),
+                TabKind::Chat => ("chat-message-new-symbolic", t("chats.tab")),
                 TabKind::Rss => ("application-rss+xml-symbolic", "RSS"),
             };
             let btn = tab_button(icon, label);
@@ -540,12 +545,12 @@ impl Window {
         let oauth_rail_btn = rail_button(
             "dialog-password-symbolic",
             "OAuth",
-            Some("Provider sign-in"),
+            Some(t("accounts.providers.oauthDescription")),
         );
         let custom_rail_btn = rail_button(
             "mail-unread-symbolic",
             "IMAP / SMTP",
-            Some("Any mail server"),
+            Some(t("accounts.providers.customDescription")),
         );
         mail_rail_box.append(&oauth_rail_btn);
         mail_rail_box.append(&custom_rail_btn);
@@ -565,9 +570,9 @@ impl Window {
         let rail_sep = gtk::Separator::new(gtk::Orientation::Vertical);
 
         // ── Footer Buttons ───────────────────────────────────────────────────
-        let cancel_btn = gtk::Button::with_label("Cancel");
+        let cancel_btn = gtk::Button::with_label(t("buttons.cancel"));
         let save_btn = gtk::Button::builder()
-            .label("Save Account")
+            .label(t("accounts.actions.saveAccount"))
             .css_classes(["suggested-action"])
             .sensitive(false)
             .build();
@@ -589,7 +594,10 @@ impl Window {
         // 1) OAuth Panel ──────────────────────────────────────────────────────
         let oauth_panel = gtk::Box::new(gtk::Orientation::Vertical, 16);
         oauth_panel.add_css_class("add-account-pane");
-        oauth_panel.append(&section_header("OAuth", Some("Provider sign-in")));
+        oauth_panel.append(&section_header(
+            "OAuth",
+            Some(t("accounts.providers.oauthDescription")),
+        ));
 
         let oauth_buttons_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let oauth_buttons: Vec<(&'static Provider, gtk::Button)> = PROVIDERS
@@ -599,7 +607,10 @@ impl Window {
                 inner.set_halign(gtk::Align::Center);
                 let icon = gtk::Image::from_resource(provider.icon_resource);
                 icon.set_pixel_size(18);
-                let text = gtk::Label::new(Some(&format!("Sign in with {}", provider.button_name)));
+                let text = gtk::Label::new(Some(&tf(
+                    "accounts.oauth.signInWith",
+                    &[("provider", &provider.button_name)],
+                )));
                 inner.append(&icon);
                 inner.append(&text);
                 let btn = gtk::Button::builder()
@@ -623,10 +634,7 @@ impl Window {
 
         if !offers_oauth {
             let note = gtk::Label::builder()
-                .label(
-                    "Accounts that sign in in the browser, as Google's and Microsoft's do, \
-                     are added on the server's web page.",
-                )
+                .label(t("gnome.account.browserSignInHint"))
                 .halign(gtk::Align::Start)
                 .wrap(true)
                 .xalign(0.0)
@@ -647,15 +655,20 @@ impl Window {
         // 2) IMAP / SMTP Panel ────────────────────────────────────────────────
         let custom_panel = gtk::Box::new(gtk::Orientation::Vertical, 14);
         custom_panel.add_css_class("add-account-pane");
-        custom_panel.append(&section_header("IMAP / SMTP", Some("Any mail server")));
+        custom_panel.append(&section_header(
+            "IMAP / SMTP",
+            Some(t("accounts.providers.customDescription")),
+        ));
 
         let email = adw::EntryRow::builder()
-            .title("Email Address")
+            .title(t("accounts.fields.emailAddress"))
             .input_purpose(gtk::InputPurpose::Email)
             .build();
-        let password = adw::PasswordEntryRow::builder().title("Password").build();
+        let password = adw::PasswordEntryRow::builder()
+            .title(t("accounts.fields.password"))
+            .build();
         let sender_name = adw::EntryRow::builder()
-            .title("Sender Name (outgoing mail)")
+            .title(t("accounts.fields.senderNameOutgoing"))
             .build();
 
         let email_group = adw::PreferencesGroup::new();
@@ -727,7 +740,7 @@ impl Window {
             .css_classes(["caption"])
             .build();
         let app_pw_link = gtk::LinkButton::builder()
-            .label("Create App Password")
+            .label(t("accounts.createAppPassword"))
             .halign(gtk::Align::Start)
             .visible(false)
             .css_classes(["add-account-inline-link"])
@@ -743,7 +756,7 @@ impl Window {
         custom_panel.append(&sender_group);
 
         // Collapsible Advanced Server Settings.
-        let (adv_toggle, adv_chevron) = disclosure_toggle("Advanced server settings");
+        let (adv_toggle, adv_chevron) = disclosure_toggle(t("accounts.advancedServerSettings"));
         let adv_open = Rc::new(Cell::new(false));
         let adv_revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
@@ -752,15 +765,25 @@ impl Window {
         let adv_body = gtk::Box::new(gtk::Orientation::Vertical, 12);
 
         let display_name = adw::EntryRow::builder()
-            .title("Display Name (Meron only)")
+            .title(t("accounts.fields.displayNameMeronOnly"))
             .build();
         let display_group = adw::PreferencesGroup::new();
         display_group.add(&display_name);
         adv_body.append(&display_group);
 
-        let imap = CustomServer::new("IMAP Host", 993, "IMAP Security");
-        let smtp = CustomServer::new("SMTP Host", 465, "SMTP Security");
-        let username = adw::EntryRow::builder().title("Username").build();
+        let imap = CustomServer::new(
+            t("accounts.fields.imapHost"),
+            993,
+            t("accounts.fields.imapSecurity"),
+        );
+        let smtp = CustomServer::new(
+            t("accounts.fields.smtpHost"),
+            465,
+            t("accounts.fields.smtpSecurity"),
+        );
+        let username = adw::EntryRow::builder()
+            .title(t("accounts.fields.username"))
+            .build();
         let username_touched = Rc::new(Cell::new(false));
         let username_syncing = Rc::new(Cell::new(false));
         {
@@ -830,7 +853,7 @@ impl Window {
             .visible(false)
             .build();
         let chat_empty = gtk::Label::builder()
-            .label("Choose a service to sign in to.")
+            .label(t("chats.pickService"))
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Center)
             .vexpand(true)
@@ -860,21 +883,21 @@ impl Window {
 
         let rss_panel = gtk::Box::new(gtk::Orientation::Vertical, 14);
         rss_panel.add_css_class("add-account-pane");
-        rss_panel.append(&section_header("RSS / Atom", Some("Subscribe to feeds")));
+        rss_panel.append(&section_header(
+            "RSS / Atom",
+            Some(t("accounts.providers.rssDescription")),
+        ));
 
         let rss_name = adw::EntryRow::builder()
-            .title("Account Name")
+            .title(t("accounts.fields.accountName"))
             .text(&default_rss_name)
             .build();
         let rss_url = adw::EntryRow::builder()
-            .title("First Feed URL (optional)")
+            .title(t("accounts.fields.firstFeedUrl"))
             .input_purpose(gtk::InputPurpose::Url)
             .build();
         let rss_group = adw::PreferencesGroup::builder()
-            .description(
-                "An RSS account can contain multiple feeds. Add the first feed now, \
-                 or add feeds later from the account menu.",
-            )
+            .description(t("accounts.setup.feedAccountHint"))
             .build();
         rss_group.add(&rss_name);
         rss_group.add(&rss_url);
@@ -883,7 +906,7 @@ impl Window {
         // Collapsible Feed Settings (shown only when a First Feed URL is typed).
         let feed_settings_wrap = gtk::Box::new(gtk::Orientation::Vertical, 10);
         feed_settings_wrap.set_visible(false);
-        let (feed_toggle, feed_chevron) = disclosure_toggle("Feed settings");
+        let (feed_toggle, feed_chevron) = disclosure_toggle(t("feeds.settings.title"));
         let feed_open = Rc::new(Cell::new(false));
         let feed_revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
@@ -892,34 +915,33 @@ impl Window {
         let feed_body = gtk::Box::new(gtk::Orientation::Vertical, 12);
 
         let feed_allowlist = adw::EntryRow::builder()
-            .title("Only include titles containing")
+            .title(t("feeds.settings.allowlist"))
             .build();
         let feed_blocklist = adw::EntryRow::builder()
-            .title("Skip titles containing")
+            .title(t("feeds.settings.blocklist"))
             .build();
         let feed_filter_group = adw::PreferencesGroup::builder()
-            .description(
-                "Separate keywords or phrases with commas. Leave the first box empty \
-                 to include every title. Filters apply to newly fetched articles.",
-            )
+            .description(t("feeds.settings.filterHint"))
             .build();
         feed_filter_group.add(&feed_allowlist);
         feed_filter_group.add(&feed_blocklist);
         feed_body.append(&feed_filter_group);
 
         let feed_offline = adw::SwitchRow::builder()
-            .title("Save full articles for offline reading")
+            .title(t("feeds.settings.offline"))
             .build();
-        let mut retention_labels = vec!["Account default (All)".to_string()];
+        let mut retention_labels = vec![t("feeds.settings.all").to_string()];
         retention_labels.extend(FEED_LIMITS.iter().map(|&n| feed_limit_label(n)));
         let retention_refs: Vec<&str> = retention_labels.iter().map(String::as_str).collect();
         let feed_retention = adw::ComboRow::builder()
-            .title("Keep newest")
-            .subtitle("Starred articles are always kept")
+            .title(t("feeds.settings.retention"))
+            .subtitle(t("feeds.settings.retentionHint"))
             .model(&gtk::StringList::new(&retention_refs))
             .selected(0)
             .build();
-        let feed_articles_group = adw::PreferencesGroup::builder().title("Articles").build();
+        let feed_articles_group = adw::PreferencesGroup::builder()
+            .title(t("feeds.settings.articles"))
+            .build();
         feed_articles_group.add(&feed_offline);
         feed_articles_group.add(&feed_retention);
         feed_body.append(&feed_articles_group);
@@ -975,7 +997,7 @@ impl Window {
         content.add_bottom_bar(&footer_wrap);
 
         let dialog = adw::Dialog::builder()
-            .title("Add Account")
+            .title(t("accounts.actions.addAccount"))
             .content_width(720)
             .content_height(560)
             .width_request(360)
@@ -1273,9 +1295,9 @@ impl Window {
                 }
                 update_save_button();
                 oauth_error_box.set_visible(false);
-                oauth_waiting.set_label(&format!(
-                    "Waiting for {} Sign-in to complete…",
-                    provider.name
+                oauth_waiting.set_label(&tf(
+                    "accounts.oauth.waitingForSignIn",
+                    &[("provider", &provider.name)],
                 ));
                 oauth_waiting.set_visible(true);
                 for (_, btn) in &oauth_buttons {
@@ -1332,9 +1354,7 @@ impl Window {
                     }
                 };
                 glib::spawn_future_local(async move {
-                    let signed_in = w
-                        .browser_sign_in(provider.id, provider.name, &hint, &Value::Null)
-                        .await;
+                    let signed_in = w.browser_sign_in(provider.id, &hint, &Value::Null).await;
                     let profile = match signed_in {
                         Ok(Some(profile)) => profile,
                         Ok(None) => return finish_cancel(),
@@ -1343,15 +1363,15 @@ impl Window {
                     if dialog.parent().is_none() {
                         return;
                     }
-                    oauth_waiting.set_label("Finishing sign-in…");
+                    oauth_waiting.set_label(t("accounts.oauth.finishingSignIn"));
                     let address = profile["email"].as_str().unwrap_or_default().to_string();
                     if w.has_account(&address) {
-                        return failed("This address already has an account in Meron.".into());
+                        return failed(t("accounts.alreadyAdded").into());
                     }
                     let id = account_id(&address);
                     match w.connect_signed_in(provider.id, &profile, &id).await {
                         Ok(()) => w.account_added(&dialog, &address),
-                        Err(err) => failed(format!("Couldn't add the account: {err}")),
+                        Err(err) => failed(because(t("mobile.status.addAccountFailed"), &err)),
                     }
                 });
             })
@@ -1506,7 +1526,7 @@ impl Window {
                     discover_label.remove_css_class("accent");
                     discover_label.remove_css_class("warning");
                     discover_label.add_css_class("dim-label");
-                    discover_label.set_label("Looking up server settings…");
+                    discover_label.set_label(t("accounts.discovery.lookingUp"));
 
                     let found = w
                         .core
@@ -1545,21 +1565,22 @@ impl Window {
                         && let Some(provider) = PROVIDERS.iter().find(|p| p.id == sign_in)
                     {
                         sign_in_hint_provider.replace(Some(provider.id));
-                        sign_in_hint_text.set_label(&format!(
-                            "This address is with {}. Sign in with {} instead of using a password.",
-                            provider.button_name, provider.button_name
+                        sign_in_hint_text.set_label(&tf(
+                            "accounts.discovery.signInInstead",
+                            &[("provider", &provider.button_name)],
                         ));
-                        sign_in_hint_btn
-                            .set_label(&format!("Sign in with {}", provider.button_name));
+                        sign_in_hint_btn.set_label(&tf(
+                            "accounts.oauth.signInWith",
+                            &[("provider", &provider.button_name)],
+                        ));
                         sign_in_hint_box.set_visible(true);
                     }
 
                     // App-password hint.
                     let app_password = &found["app_password_hint"];
                     if let Some(provider) = app_password["provider"].as_str() {
-                        app_pw_text.set_label(&format!(
-                            "{provider} requires using an app-specific password instead of your normal password."
-                        ));
+                        app_pw_text
+                            .set_label(&tf("accounts.appPasswordHint", &[("provider", &provider)]));
                         let url = app_password["url"].as_str().unwrap_or_default();
                         if !url.is_empty() {
                             app_pw_link.set_uri(url);
@@ -1574,17 +1595,17 @@ impl Window {
                     if found["source"].as_str() == Some("guess") {
                         set_adv_open(true);
                         discover_label.add_css_class("warning");
-                        discover_label.set_label(
-                            "Couldn't find settings automatically — please verify the servers below.",
-                        );
+                        discover_label.set_label(t("mobile.status.settingsGuessed"));
                     } else {
                         discover_label.add_css_class("accent");
                         let provider_name = found["provider_name"].as_str().unwrap_or_default();
                         if provider_name.is_empty() {
-                            discover_label.set_label("Settings found.");
+                            discover_label.set_label(t("mobile.ios.settingsFound"));
                         } else {
-                            discover_label
-                                .set_label(&format!("Settings found for {provider_name}."));
+                            discover_label.set_label(&tf(
+                                "mobile.ios.settingsFoundForProvider",
+                                &[("provider", &provider_name)],
+                            ));
                         }
                     }
                     *found_for.borrow_mut() = address;
@@ -1709,13 +1730,12 @@ impl Window {
                     let address = email.text().trim().to_string();
                     let id = account_id(&address);
                     if w.has_account(&address) {
-                        custom_error_label
-                            .set_label("This address already has an account in Meron.");
+                        custom_error_label.set_label(t("accounts.alreadyAdded"));
                         custom_error_box.set_visible(true);
                         return;
                     }
                     saving.set(true);
-                    save_btn.set_label("Saving…");
+                    save_btn.set_label(t("contacts.notesSaving"));
                     update_save_button();
                     custom_error_box.set_visible(false);
 
@@ -1784,12 +1804,13 @@ impl Window {
                         });
                         let result = w.connect_account(connect).await;
                         saving.set(false);
-                        save_btn.set_label("Save Account");
+                        save_btn.set_label(t("accounts.actions.saveAccount"));
                         update_save_button();
                         match result {
                             Ok(_) => w.account_added(&dialog, &address),
                             Err(err) => {
-                                custom_error_label.set_label(&format!("Couldn't sign in: {err}"));
+                                custom_error_label
+                                    .set_label(&because(t("web.signIn.failed"), &err));
                                 custom_error_box.set_visible(true);
                                 set_adv_open(true);
                             }
@@ -1797,7 +1818,7 @@ impl Window {
                     });
                 } else if tab == TabKind::Rss {
                     saving.set(true);
-                    save_btn.set_label("Saving…");
+                    save_btn.set_label(t("contacts.notesSaving"));
                     update_save_button();
                     rss_error_box.set_visible(false);
 
@@ -1840,7 +1861,7 @@ impl Window {
                     glib::spawn_future_local(async move {
                         let result = w.core.call("account.addRss", params).await;
                         saving.set(false);
-                        save_btn.set_label("Save Account");
+                        save_btn.set_label(t("accounts.actions.saveAccount"));
                         update_save_button();
                         match result {
                             Ok(added) => {
@@ -1851,7 +1872,10 @@ impl Window {
                                     .then(|| json!({ "account_id": id }));
                                 dialog.close();
                                 if w.settings_open() {
-                                    w.say_in_front(&format!("{label} added"));
+                                    w.say_in_front(&tf(
+                                        "mobile.status.accountAdded",
+                                        &[("account", &label)],
+                                    ));
                                 } else {
                                     w.mailbox.replace(Mailbox::Account {
                                         id,
@@ -2007,7 +2031,7 @@ impl Window {
 
     fn account_added(self: &Rc<Self>, dialog: &adw::Dialog, address: &str) {
         dialog.close();
-        self.say_in_front(&format!("{address} added"));
+        self.say_in_front(&tf("mobile.status.accountAdded", &[("account", &address)]));
         self.clone().load_accounts();
     }
 }
@@ -2051,11 +2075,11 @@ mod tests {
 
     #[test]
     fn rss_account_name_increments_when_taken() {
-        assert_eq!(next_rss_account_name(&[]), "Feeds");
-        assert_eq!(next_rss_account_name(&["Feeds".into()]), "Feeds 2");
+        assert_eq!(next_rss_account_name(&[]), "RSS feeds");
+        assert_eq!(next_rss_account_name(&["RSS feeds".into()]), "RSS feeds 2");
         assert_eq!(
-            next_rss_account_name(&["feeds".into(), "Feeds 2".into()]),
-            "Feeds 3"
+            next_rss_account_name(&["rss feeds".into(), "RSS feeds 2".into()]),
+            "RSS feeds 3"
         );
     }
 

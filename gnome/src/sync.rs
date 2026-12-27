@@ -3,6 +3,7 @@
 //! of Preferences, and taking up what other devices changed, as in Meron.
 //! Starting, joining and adding a device are in `sync_setup.rs`.
 
+use super::i18n::{Msg, because, msg, t, tf};
 use super::keys::swap_rows;
 use super::settings::{SettingsDialog, WeakSettingsDialog};
 use super::{Window, ask, is_feeds, str_of};
@@ -16,70 +17,70 @@ use std::rc::{Rc, Weak};
 /// is part of the one before it.
 struct Category {
     key: &'static str,
-    title: &'static str,
-    hint: &'static str,
+    title: Msg,
+    hint: Msg,
 }
 
 const CATEGORIES: [Category; 12] = [
     Category {
         key: "mail_accounts",
-        title: "Mail Accounts",
-        hint: "Names, addresses, servers and order. Local Folders never sync.",
+        title: msg("settings.sections.mailAccounts"),
+        hint: msg("sync.categories.mailAccountsHint"),
     },
     Category {
         key: "account_prefs",
-        title: "Account Preferences",
-        hint: "Signatures, aliases, colors and each account's settings. Notifications stay per device.",
+        title: msg("sync.categories.accountPrefs"),
+        hint: msg("sync.categories.accountPrefsHint"),
     },
     Category {
         key: "passwords",
-        title: "Passwords",
-        hint: "Typed mail, calendar and contacts passwords. Browser sign-ins never sync.",
+        title: msg("sync.categories.passwords"),
+        hint: msg("sync.categories.passwordsHint"),
     },
     Category {
         key: "dav_accounts",
-        title: "Calendar and Contacts Accounts",
-        hint: "CalDAV and CardDAV servers, and which calendars and address books are on",
+        title: msg("sync.categories.davAccounts"),
+        hint: msg("sync.categories.davAccountsHint"),
     },
     Category {
         key: "settings",
-        title: "App Settings",
-        hint: "General preferences, boards, pinned contacts and private notes",
+        title: msg("sync.categories.appSettings"),
+        hint: msg("sync.categories.appSettingsHint"),
     },
     Category {
         key: "appearance",
-        title: "Appearance",
-        hint: "Theme, fonts, text size and layout",
+        title: msg("settings.pages.appearance"),
+        hint: msg("sync.categories.appearanceHint"),
     },
     Category {
         key: "rules",
-        title: "Rules",
-        hint: "Mail rules and their order",
+        title: msg("rules.title"),
+        hint: msg("sync.categories.rulesHint"),
     },
     Category {
         key: "rss",
-        title: "Feeds",
-        hint: "What you subscribe to. Each device fetches the articles itself.",
+        title: msg("sync.categories.rss"),
+        hint: msg("sync.categories.rssHint"),
     },
     Category {
         key: "tasks",
-        title: "Tasks",
-        hint: "Task lists kept on this computer",
+        title: msg("tasks.title"),
+        hint: msg("sync.categories.tasksHint"),
     },
     Category {
         key: "events",
-        title: "Local Calendar Events",
-        hint: "Events kept only in Meron",
+        title: msg("sync.categories.localEvents"),
+        hint: msg("sync.categories.localEventsHint"),
     },
     Category {
         key: "openpgp",
-        title: "OpenPGP",
-        hint: "Other people's keys, which are verified, and the encryption switches",
+        title: msg("sync.categories.openpgp"),
+        hint: msg("sync.categories.openpgpHint"),
     },
     Category {
         key: "pgp_own",
-        title: "Your Own OpenPGP Keys",
-        hint: "Your secret keys, encrypted for your devices",
+        title: msg("sync.categories.pgpOwnKeys"),
+        hint: msg("sync.categories.pgpOwnKeysHint"),
     },
 ];
 
@@ -103,7 +104,9 @@ fn in_effect(choices: &Value, key: &str) -> bool {
 /// its id.
 fn device_name(device: &Value) -> String {
     match str_of(device, "name") {
-        name if name.is_empty() || device["device_id"] == name.as_str() => "New Device".into(),
+        name if name.is_empty() || device["device_id"] == name.as_str() => {
+            t("sync.newDevice").into()
+        }
         name => name,
     }
 }
@@ -139,11 +142,20 @@ fn differences(devices: &[Value], own: &Value) -> Vec<String> {
             match on.as_slice() {
                 [] => None,
                 [_, ..] if on.len() == active.len() => None,
-                [one] => Some(format!("{title}: only on {one}")),
-                [all @ .., last] => Some(format!(
-                    "{title}: only between {} and {last}",
-                    all.join(", ")
+                [one] => Some(tf(
+                    "sync.warnings.onlyOneDevice",
+                    &[("category", &title), ("device", &one)],
                 )),
+                [all @ .., last] => Some({
+                    let devices = tf(
+                        "sync.warnings.pair",
+                        &[("first", &all.join(", ")), ("second", &last)],
+                    );
+                    tf(
+                        "sync.warnings.onlyBetween",
+                        &[("category", &title), ("devices", &devices)],
+                    )
+                }),
             }
         })
         .collect()
@@ -151,15 +163,11 @@ fn differences(devices: &[Value], own: &Value) -> Vec<String> {
 
 /// How long ago `ms` was, in words.
 fn ago(ms: u64, now: u64) -> String {
-    let some = |count: u64, one: &str, many: &str| match count {
-        1 => format!("1 {one} ago"),
-        count => format!("{count} {many} ago"),
-    };
     match now.saturating_sub(ms) / 60_000 {
-        0 => "just now".into(),
-        minutes @ 1..60 => some(minutes, "minute", "minutes"),
-        minutes @ 60..1440 => some(minutes / 60, "hour", "hours"),
-        minutes => some(minutes / 1440, "day", "days"),
+        0 => t("sync.time.justNow").into(),
+        minutes @ 1..60 => tf("sync.time.minutesAgo", &[("count", &minutes)]),
+        minutes @ 60..1440 => tf("sync.time.hoursAgo", &[("count", &(minutes / 60))]),
+        minutes => tf("sync.time.daysAgo", &[("count", &(minutes / 1440))]),
     }
 }
 
@@ -172,23 +180,23 @@ pub fn error_text(err: &str, kind: Option<&str>) -> String {
     let low = err.to_lowercase();
     let has = |part: &str| low.contains(part);
     let said = if kind == Some("auth") || has("webdav sign-in failed") {
-        "The WebDAV server refused the username or password"
+        t("sync.webdav.authFailed")
     } else if kind == Some("unreachable") || has("can't reach the webdav server") {
-        "Can't reach the WebDAV server"
+        t("sync.webdav.unreachable")
     } else if has("webdav password is required") {
-        "Enter the WebDAV password"
+        t("sync.webdav.passwordRequired")
     } else if has("invalid webdav url") {
-        "This isn't a WebDAV address"
+        t("sync.webdav.invalidUrl")
     } else if has("this join code uses webdav") {
-        "This join code is for a WebDAV server, not a folder"
+        t("sync.join.requiresWebdav")
     } else if has("this join code requires a sync folder") {
-        "This join code is for a folder, not a WebDAV server"
+        t("sync.join.requiresFolder")
     } else if has("webdav sync group folder not found") {
-        "The devices' folder isn't on this WebDAV server"
+        t("sync.webdav.folderNotFound")
     } else if has("invalid sync join code") {
-        "This isn't a complete join code"
+        t("sync.join.invalidCode")
     } else if has("no such file or directory") || has("folder not found") {
-        "The folder is gone"
+        t("sync.status.folderNotFound")
     } else {
         return err.to_string();
     };
@@ -199,19 +207,22 @@ pub fn error_text(err: &str, kind: Option<&str>) -> String {
 fn status_line(status: &Value, now: u64) -> (String, bool) {
     let error = str_of(status, "last_error");
     if status["removed"] == true {
-        ("This computer was removed by another device".into(), true)
+        (t("sync.status.removed").into(), true)
     } else if !error.is_empty() {
         (error_text(&error, status["error_kind"].as_str()), true)
     } else if status["waiting_for_confirmation"] == true {
         let line = match status["waiting_for"].as_str().unwrap_or_default() {
-            "" => "Waiting for another device to confirm".into(),
-            device => format!("Waiting for {device} to confirm"),
+            "" => t("sync.status.waitingForConfirmation").into(),
+            device => tf("sync.status.waitingFor", &[("device", &device)]),
         };
         (line, false)
     } else {
         match status["last_sync_ms"].as_u64().unwrap_or(0) {
-            0 => ("Not synced yet".into(), false),
-            at => (format!("Synced {}", ago(at, now)), false),
+            0 => (t("settings.calendars.notSynced").into(), false),
+            at => (
+                tf("sync.status.syncedAt", &[("time", &ago(at, now))]),
+                false,
+            ),
         }
     }
 }
@@ -314,13 +325,11 @@ impl Window {
             let mut said = Vec::new();
             match accounts {
                 0 => {}
-                1 => said.push("Synced 1 account".to_string()),
-                many => said.push(format!("Synced {many} accounts")),
+                many => said.push(tf("sync.joinSummary.accountsMerged", &[("count", &many)])),
             }
             match feeds {
                 0 => {}
-                1 => said.push("1 feed is fetched again, unread".to_string()),
-                many => said.push(format!("{many} feeds are fetched again, unread")),
+                many => said.push(tf("sync.joinSummary.feedsRefetched", &[("count", &many)])),
             }
             self.say_in_front(&said.join(". "));
         }
@@ -409,7 +418,7 @@ impl Window {
         let status = match call("sync.status").await {
             Ok(status) => status,
             Err(err) => {
-                self.say_in_front(&format!("Couldn't check whether it is synced: {err}"));
+                self.say_in_front(&because(t("mobile.status.loadFailed"), &err));
                 return Removal::Canceled;
             }
         };
@@ -419,7 +428,8 @@ impl Window {
         // Unread, they are taken for what sync starts with, all accounts: the
         // removal still goes to the other devices once sync works again.
         let read = call("sync.get_choices").await;
-        let known = read.is_ok();
+        let unread = read.as_ref().err().cloned();
+        let known = unread.is_none();
         let choices = match read {
             Ok(answer) => answer["choices"].clone(),
             Err(_) => json!({ "mail_accounts": true, "rss": true, "scope": { "all": true } }),
@@ -438,27 +448,29 @@ impl Window {
             .filter(|device| device["this_device"] != true && device["pending"] != true)
             .count();
         let mut body = match others {
-            0 => "It is synced: removing it takes it from your sync storage too.".to_string(),
-            1 => "It is synced: removing it takes it from your other device too.".to_string(),
-            many => format!("It is synced: removing it takes it from {many} other devices too."),
+            0 => t("sync.removeAccount.alsoRemovesStore").to_string(),
+            many => tf("sync.removeAccount.alsoRemovesDevices", &[("count", &many)]),
         };
-        if !known {
-            body.push_str("\n\nTo remove it only here, get sync working again first.");
+        if let Some(err) = unread {
+            // Why it can't be removed only here.
+            body.push_str("\n\n");
+            body.push_str(&because(t("mail.toast.syncFailed"), &err));
         } else if choices["scope"]["all"] == true {
-            body.push_str(
-                "\n\nRemoved only here, sync goes on with the accounts you have now: new ones \
-                 have to be switched on.",
-            );
+            body.push_str("\n\n");
+            body.push_str(t("sync.removeAccount.switchesToSelected"));
         }
-        let title = format!("Remove {}?", str_of(account, "display_name"));
+        let title = tf(
+            "sync.removeDevice.title",
+            &[("name", &str_of(account, "display_name"))],
+        );
         let ask = adw::AlertDialog::new(Some(&title), Some(&body));
-        ask.add_response("cancel", "_Cancel");
+        ask.add_response("cancel", t("buttons.cancel"));
         // Only here takes a change to the choices.
         if known {
-            ask.add_response("here", "Remove Only _Here");
+            ask.add_response("here", t("sync.removeAccount.onlyThisDevice"));
             ask.set_response_appearance("here", adw::ResponseAppearance::Destructive);
         }
-        ask.add_response("all", "Remove _Everywhere");
+        ask.add_response("all", t("sync.removeAccount.everywhere"));
         ask.set_response_appearance("all", adw::ResponseAppearance::Destructive);
         ask.set_close_response("cancel");
         ask.set_prefer_wide_layout(false);
@@ -476,7 +488,7 @@ impl Window {
     // feature: sync.choices
     pub fn sync_page(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Sync")
+            .title(t("sync.title"))
             .name("sync")
             .icon_name("view-refresh-symbolic")
             .build();
@@ -500,14 +512,17 @@ impl Window {
             filling: Cell::new(false),
             setup: section(""),
             status: section(""),
-            devices: section("Devices"),
-            what: section("What to Sync on This Computer"),
-            accounts: section("Accounts"),
-            forwarding: section("Rules"),
+            devices: section(t("sync.devices")),
+            what: section(t("sync.whatToSync")),
+            accounts: section(t("sync.accounts.scope")),
+            forwarding: section(t("rules.title")),
             switches: RefCell::default(),
             scope: adw::ComboRow::builder()
-                .title("Accounts to Sync")
-                .model(&gtk::StringList::new(&["All", "Selected"]))
+                .title(t("sync.accounts.title"))
+                .model(&gtk::StringList::new(&[
+                    t("filters.all"),
+                    t("common.selected"),
+                ]))
                 .build(),
         });
         this.fixed();
@@ -588,11 +603,10 @@ impl Page {
     /// The rows that stay: setting up, a switch per category, and which
     /// accounts.
     fn fixed(self: &Rc<Self>) {
-        self.setup.group.set_description(Some(
-            "Keep accounts and settings the same on your devices. They are end-to-end encrypted, \
-             and kept in a folder you sync yourself or on a WebDAV server.",
-        ));
-        for (title, join) in [("Start Syncing…", false), ("Join Another Device…", true)] {
+        self.setup
+            .group
+            .set_description(Some(t("sync.description")));
+        for (title, join) in [(t("sync.enable"), false), (t("sync.join.title"), true)] {
             let row = adw::ButtonRow::builder().title(title).build();
             let this = Rc::downgrade(self);
             row.connect_activated(move |_| {
@@ -610,8 +624,8 @@ impl Page {
         }
         for category in &CATEGORIES {
             let row = adw::SwitchRow::builder()
-                .title(category.title)
-                .subtitle(category.hint)
+                .title(category.title.t())
+                .subtitle(category.hint.t())
                 .use_markup(false)
                 .build();
             let (this, key) = (Rc::downgrade(self), category.key);
@@ -658,7 +672,9 @@ impl Page {
             let call = |method: &'static str| w.core.call(method, json!({}));
             let status = match call("sync.status").await {
                 Ok(status) => status,
-                Err(err) => return w.say_in_front(&format!("Couldn't read the sync state: {err}")),
+                Err(err) => {
+                    return w.say_in_front(&because(t("mobile.status.loadFailed"), &err));
+                }
             };
             let mut state = State {
                 status,
@@ -698,7 +714,7 @@ impl Page {
                 if let Some(dialog) = w.syncing.inviting.take() {
                     dialog.close();
                 }
-                w.say_in_front(&format!("{name} joined"));
+                w.say_in_front(&tf("chats.noticeJoined", &[("people", &name)]));
             }
             this.state.replace(state);
             this.draw();
@@ -783,7 +799,7 @@ impl Page {
         let row = adw::ActionRow::builder()
             .title(line)
             .subtitle(match str_of(status, "webdav_username") {
-                user if webdav => format!("{user} at {place}"),
+                user if webdav => format!("{user} · {place}"),
                 _ => place,
             })
             .use_markup(false)
@@ -793,7 +809,7 @@ impl Page {
             row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
         }
         let now = gtk::Button::builder()
-            .label("Sync Now")
+            .label(t("sync.syncNow"))
             .valign(gtk::Align::Center)
             .sensitive(status["removed"] != true)
             .build();
@@ -807,7 +823,7 @@ impl Page {
         let mut rows: Vec<gtk::Widget> = vec![row.upcast()];
         if webdav {
             let password = adw::ButtonRow::builder()
-                .title("Change WebDAV Password…")
+                .title(t("sync.webdav.updatePassword"))
                 .build();
             let this = Rc::downgrade(self);
             password.connect_activated(move |_| {
@@ -820,9 +836,12 @@ impl Page {
             let at = usize::from(status["webdav_proxy"] == "direct");
             let this = Rc::downgrade(self);
             let proxy = ask::combo(
-                "Proxy",
-                "How this computer reaches the WebDAV server",
-                &["Same as the App".into(), "Direct".into()],
+                t("settings.network.proxy"),
+                t("sync.webdav.proxyHint"),
+                &[
+                    t("mobile.android.widgetColorsApp").into(),
+                    t("settings.network.modeDirect").into(),
+                ],
                 at,
                 move |at| {
                     let this = this.upgrade();
@@ -837,7 +856,9 @@ impl Page {
             );
             rows.extend([proxy.upcast(), password.upcast()]);
         }
-        let off = adw::ButtonRow::builder().title("Turn Off Sync…").build();
+        let off = adw::ButtonRow::builder()
+            .title(t("sync.disable.confirm"))
+            .build();
         off.add_css_class("destructive-action");
         let this = Rc::downgrade(self);
         off.connect_activated(move |_| {
@@ -855,10 +876,9 @@ impl Page {
             let Some(w) = this.w.upgrade() else { return };
             let sure = ask::confirm(
                 &w.front(),
-                "Turn Off Sync?",
-                "This computer stops syncing. Its accounts and settings stay, and so do those on \
-                 your other devices.",
-                "_Turn Off",
+                t("sync.disable.title"),
+                t("sync.disable.message"),
+                t("crypto.account.disable"),
                 true,
             )
             .await;
@@ -874,10 +894,10 @@ impl Page {
             let Some(w) = this.w.upgrade() else { return };
             let typed = ask::secret(
                 &w.front(),
-                "WebDAV Password",
-                "The one your server takes now. Your other devices keep theirs.",
-                "Password",
-                "_Save",
+                t("sync.webdav.updatePassword"),
+                "",
+                t("accounts.fields.password"),
+                t("buttons.save"),
                 false,
             )
             .await;
@@ -904,7 +924,7 @@ impl Page {
             let own = device["this_device"] == true;
             let row = adw::ActionRow::builder()
                 .title(if own {
-                    format!("{name} (This Computer)")
+                    format!("{name} ({})", t("sync.setup.thisDevice"))
                 } else {
                     name.clone()
                 })
@@ -922,7 +942,7 @@ impl Page {
             if !own {
                 let remove = gtk::Button::builder()
                     .icon_name("user-trash-symbolic")
-                    .tooltip_text("Remove Device…")
+                    .tooltip_text(t("sync.removeDevice.confirm"))
                     .valign(gtk::Align::Center)
                     .css_classes(["flat"])
                     .sensitive(state.status["removed"] != true)
@@ -939,7 +959,7 @@ impl Page {
         }
         if !differ.is_empty() {
             let row = adw::ActionRow::builder()
-                .title("Your devices don't all sync the same")
+                .title(t("sync.whatToSync"))
                 .subtitle(differ.join("\n"))
                 .use_markup(false)
                 .build();
@@ -947,7 +967,7 @@ impl Page {
             rows.push(row.upcast());
         }
         let add = adw::ButtonRow::builder()
-            .title("Add a Device…")
+            .title(t("sync.addDevice.button"))
             .start_icon_name("list-add-symbolic")
             .sensitive(settled)
             .build();
@@ -971,11 +991,9 @@ impl Page {
             let Some(w) = this.w.upgrade() else { return };
             let sure = ask::confirm(
                 &w.front(),
-                &format!("Remove {name}?"),
-                "The key changes, so it can't read anything new. What it has already stays there, \
-                 and it may still get at the shared storage. If it was lost or stolen, change the \
-                 password of the storage and of the mail accounts you synced.",
-                "_Remove",
+                &tf("sync.removeDevice.title", &[("name", &name)]),
+                &tf("sync.removeDevice.message", &[("name", &name)]),
+                t("sync.removeDevice.action"),
                 true,
             )
             .await;
@@ -984,7 +1002,7 @@ impl Page {
                     .call("sync.remove_device", json!({ "device_id": id }))
                     .await
             {
-                w.say_in_front(&format!("{name} removed"));
+                w.say_in_front(&tf("sync.removeDevice.done", &[("name", &name)]));
             }
         });
     }
@@ -1002,12 +1020,15 @@ impl Page {
             if known.iter().any(|(known, _, _)| *known == id) {
                 continue;
             }
-            let on = format!(
-                "On {}",
-                device_name(&json!({
-                    "name": account["device_name"],
-                    "device_id": account["device_id"],
-                }))
+            let on = tf(
+                "sync.accounts.onDevice",
+                &[(
+                    "device",
+                    &device_name(&json!({
+                        "name": account["device_name"],
+                        "device_id": account["device_id"],
+                    })),
+                )],
             );
             let name = match str_of(account, "email") {
                 email if email.is_empty() => id.clone(),
@@ -1017,7 +1038,7 @@ impl Page {
         }
         if known.is_empty() {
             let row = adw::ActionRow::builder()
-                .title("No accounts to sync yet")
+                .title(t("sync.accounts.empty"))
                 .build();
             return vec![row.upcast()];
         }
@@ -1049,7 +1070,7 @@ impl Page {
             })
             .collect();
         let hint = adw::ActionRow::builder()
-            .subtitle("New accounts aren't synced until you switch them on here")
+            .subtitle(t("sync.accounts.newAccountsHint"))
             .build();
         rows.push(hint.upcast());
         rows
@@ -1065,12 +1086,12 @@ impl Page {
         // Chosen nowhere yet, or on a device that is gone.
         let blank = at.is_none();
         if blank {
-            names.insert(0, "None".into());
+            names.insert(0, t("settings.notificationActionsNone").into());
         }
         let this = Rc::downgrade(self);
         ask::combo(
-            "Device That Forwards",
-            "Rules that forward mail run only there, so each message is forwarded once",
+            t("sync.forwarding.device"),
+            t("sync.forwarding.hint"),
             &names,
             at.unwrap_or(0),
             move |picked| {
@@ -1099,15 +1120,12 @@ impl Page {
         choices[key] = json!(on);
         let question = match key {
             "passwords" if on => Some((
-                "Sync Passwords?",
-                "The passwords you typed for mail, calendars and contacts are encrypted and put \
-                 in your sync storage, for your devices that sync passwords too. Browser sign-ins \
-                 are never synced.",
+                t("sync.confirmPasswords.title"),
+                t("sync.confirmPasswords.message"),
             )),
             "pgp_own" if on => Some((
-                "Sync Your Secret Keys?",
-                "Your OpenPGP secret keys are encrypted and put in your sync storage. Your \
-                 devices that sync them too can read your encrypted mail and sign with them.",
+                t("sync.confirmPgpOwn.title"),
+                t("sync.confirmPgpOwn.message"),
             )),
             _ => None,
         };
@@ -1117,7 +1135,7 @@ impl Page {
         let this = self.clone();
         glib::spawn_future_local(async move {
             let Some(w) = this.w.upgrade() else { return };
-            if ask::confirm(&w.front(), title, body, "_Sync", false).await {
+            if ask::confirm(&w.front(), title, body, t("sync.title"), false).await {
                 this.choose(choices);
             } else {
                 this.draw();
@@ -1164,11 +1182,11 @@ fn own_accounts(w: &Window) -> Vec<Value> {
 
 fn last_seen(device: &Value) -> String {
     if device["pending"] == true {
-        return "Waiting to be confirmed".into();
+        return t("sync.status.waitingForConfirmation").into();
     }
     match device["last_sync_ms"].as_u64().unwrap_or(0) {
-        0 => "Not synced yet".into(),
-        at => format!("Synced {}", ago(at, now())),
+        0 => t("settings.calendars.notSynced").into(),
+        at => tf("sync.status.syncedAt", &[("time", &ago(at, now()))]),
     }
 }
 
@@ -1220,7 +1238,7 @@ mod tests {
             device("Desk", true, &[]),
             device("Phone", false, &["tasks", "rss"]),
         ];
-        assert_eq!(differences(&two, &own), ["Rules: only on Desk"]);
+        assert_eq!(differences(&two, &own), ["Rules is only enabled on Desk."]);
         let three = [
             two[0].clone(),
             two[1].clone(),
@@ -1229,8 +1247,8 @@ mod tests {
         assert_eq!(
             differences(&three, &own),
             [
-                "Rules: only between Desk and Laptop",
-                "Tasks: only between Desk and Phone"
+                "Rules only sync between Desk and Laptop.",
+                "Tasks only sync between Desk and Phone."
             ]
         );
         assert!(differences(&two[..1], &own).is_empty());
@@ -1240,8 +1258,8 @@ mod tests {
     fn time_passed_is_in_words() {
         let at = |seconds: u64| ago(1_000_000_000, 1_000_000_000 + seconds * 1000);
         assert_eq!(at(20), "just now");
-        assert_eq!(at(60), "1 minute ago");
-        assert_eq!(at(3 * 3600), "3 hours ago");
+        assert_eq!(at(60), "1 min ago");
+        assert_eq!(at(3 * 3600), "3 hr ago");
         assert_eq!(at(49 * 3600), "2 days ago");
         assert_eq!(ago(2_000, 1_000), "just now");
     }
@@ -1255,12 +1273,12 @@ mod tests {
             "waiting_for_confirmation": true,
         });
         let (line, problem) = status_line(&status, 0);
-        assert_eq!(line, "The WebDAV server refused the username or password");
+        assert_eq!(line, "WebDAV sign-in failed");
         assert!(problem);
         let waiting = json!({ "waiting_for_confirmation": true, "waiting_for": "Phone" });
         assert_eq!(
             status_line(&waiting, 0),
-            ("Waiting for Phone to confirm".into(), false)
+            ("Waiting for Phone".into(), false)
         );
         assert_eq!(status_line(&json!({}), 0).0, "Not synced yet");
     }
@@ -1304,7 +1322,7 @@ mod tests {
         let waiting = [own.clone(), device("b", true)];
         assert_eq!(joined(std::slice::from_ref(&own), &waiting), None);
         let there = [own, device("b", false)];
-        assert_eq!(joined(&waiting, &there), Some("New Device".into()));
+        assert_eq!(joined(&waiting, &there), Some("New device".into()));
         assert_eq!(joined(&there, &there), None);
     }
 }

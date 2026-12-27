@@ -2,6 +2,7 @@
 //! message, the bar under it, and the settings. As in Meron, but a message
 //! shown with its formatting is translated as plain text.
 
+use super::i18n::{because, t, tf};
 use super::meronpan::{Agent, PORT, State};
 use super::reader::split_at_utf16;
 use super::{Window, ask, label, str_of, thread_search};
@@ -217,16 +218,16 @@ fn agent_of(chosen: &str, own: Option<&Agent>, agents: &[Agent]) -> Option<Agent
 /// What went wrong, in Meron's words.
 fn problem(code: &str) -> &'static str {
     match code {
-        "agent_not_found" => "No translation agent is available.",
-        "agent_auth" => "Sign in to your translation agent and try again.",
-        "unknown_language" => "Couldn’t detect this message’s language.",
-        "unsupported_language" => "This language pair isn’t available on this device.",
-        "offline" => "Connect to the internet to download this language model.",
-        "download_failed" => "Couldn’t download the language model. Try again.",
-        "too_long" => "This message is too long to translate.",
-        "timeout" => "Translation timed out. Try again.",
-        "bad_output" => "Received an unexpected response from the translation agent.",
-        _ => "Couldn’t translate this message.",
+        "agent_not_found" => t("chat.translation.agentNotFound"),
+        "agent_auth" => t("chat.translation.agentAuth"),
+        "unknown_language" => t("chat.translation.unknownLanguage"),
+        "unsupported_language" => t("chat.translation.unsupportedLanguage"),
+        "offline" => t("chat.translation.offlineDownload"),
+        "download_failed" => t("chat.translation.downloadFailed"),
+        "too_long" => t("chat.translation.tooLong"),
+        "timeout" => t("chat.translation.timeout"),
+        "bad_output" => t("chat.translation.badOutput"),
+        _ => t("chat.translation.failed"),
     }
 }
 
@@ -271,39 +272,57 @@ impl Window {
             state = match state {
                 State::Ready { agent, agents } => return Some((agent, agents)),
                 State::NotInstalled => {
-                    let body = "Install Meronpan, the companion translator app, to translate \
-                                messages.";
-                    if offer(parent, "Translation Needs Meronpan", body, "_Get Meronpan").await {
+                    let body = t("chat.translation.needsMeronpanBody");
+                    if offer(
+                        parent,
+                        t("chat.translation.needsMeronpanTitle"),
+                        body,
+                        t("chat.translation.getMeronpan"),
+                    )
+                    .await
+                    {
                         get_meronpan(parent);
                     }
                     return None;
                 }
                 State::Incompatible => {
-                    let body = "This version of Meronpan isn’t compatible with Meron. Update \
-                                Meronpan to continue.";
-                    if offer(parent, "Update Meronpan", body, "_Get Meronpan").await {
+                    let body = t("chat.translation.updateMeronpanBody");
+                    if offer(
+                        parent,
+                        t("chat.translation.updateMeronpanTitle"),
+                        body,
+                        t("chat.translation.getMeronpan"),
+                    )
+                    .await
+                    {
                         get_meronpan(parent);
                     }
                     return None;
                 }
                 State::NotRunning(why) => {
-                    let mut body = "Start Meronpan in the background to translate messages.".into();
+                    let mut body = t("chat.translation.meronpanNotRunningBody").into();
                     if !why.is_empty() {
                         body = format!("{body}\n\n{why}");
                     }
-                    let title = "Meronpan Isn’t Running";
-                    if !offer(parent, title, &body, "_Open Meronpan").await {
+                    let title = t("chat.translation.meronpanNotRunningTitle");
+                    if !offer(parent, title, &body, t("chat.translation.openMeronpan")).await {
                         return None;
                     }
                     self.meronpan_state(true).await
                 }
                 State::PortInUse => {
-                    let body = format!(
-                        "Another app is listening on port {}. Change the port in Meronpan’s \
-                         settings, or set a matching one in Settings.",
-                        self.meronpan_port().await
+                    let body = tf(
+                        "chat.translation.meronpanPortInUseBody",
+                        &[("port", &self.meronpan_port().await)],
                     );
-                    if !offer(parent, "Meronpan’s Port Is in Use", &body, "_Try Again").await {
+                    if !offer(
+                        parent,
+                        t("chat.translation.meronpanPortInUseTitle"),
+                        &body,
+                        t("updates.retry"),
+                    )
+                    .await
+                    {
                         return None;
                     }
                     self.meronpan_state(false).await
@@ -324,7 +343,7 @@ impl Window {
             let code = match pairing_code() {
                 Ok(code) => code,
                 Err(err) => {
-                    self.say_in_front(&format!("Couldn't make a code: {err}"));
+                    self.say_in_front(&because(t("chat.translation.pairFailed"), &err));
                     return false;
                 }
             };
@@ -334,16 +353,16 @@ impl Window {
             let waiting = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             waiting.set_halign(gtk::Align::Center);
             waiting.append(&adw::Spinner::new());
-            waiting.append(&label("Waiting for Meronpan…", &["dim-label"]));
+            waiting.append(&label(t("chat.translation.pairWaiting"), &["dim-label"]));
             let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
             content.append(&digits);
             content.append(&waiting);
             let ask = adw::AlertDialog::new(
-                Some("Pair with Meronpan"),
-                Some("Confirm this code in Meronpan."),
+                Some(t("chat.translation.pairTitle")),
+                Some(t("chat.translation.pairBody")),
             );
             ask.set_extra_child(Some(&content));
-            ask.add_responses(&[("cancel", "_Cancel")]);
+            ask.add_responses(&[("cancel", t("buttons.cancel"))]);
             ask.set_close_response("cancel");
             let paired: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
             let pairing = {
@@ -361,7 +380,14 @@ impl Window {
             match result {
                 Some(Ok(())) => return true,
                 Some(Err(why)) => {
-                    if !offer(parent, "Couldn’t Pair with Meronpan", &why, "_Try Again").await {
+                    if !offer(
+                        parent,
+                        t("chat.translation.pairFailed"),
+                        &why,
+                        t("updates.retry"),
+                    )
+                    .await
+                    {
                         return false;
                     }
                 }
@@ -490,7 +516,7 @@ impl Window {
                 &target.name,
                 Box::new(move |w, message| w.pick_language(message, &current)),
             );
-            pick.set_tooltip_text(Some("Translation Language"));
+            pick.set_tooltip_text(Some(t("chat.translation.language")));
         }
         let cancel = |w: &Rc<Window>, message: &Value| w.cancel_translation(&str_of(message, "id"));
         let mut note = None;
@@ -498,16 +524,19 @@ impl Window {
             Phase::Working(percent) => {
                 line.append(&adw::Spinner::new());
                 let text = match percent {
-                    Some(percent) => format!("Downloading language… {percent}%"),
-                    None => "Translating…".to_string(),
+                    Some(percent) => format!("{} {percent}%", t("chat.translation.downloading")),
+                    None => t("chat.translation.loading").to_string(),
                 };
                 line.append(&label(&text, &["caption"]));
-                button("Cancel", Box::new(cancel));
+                button(t("buttons.cancel"), Box::new(cancel));
             }
             Phase::Failed { why, other } => {
                 note = Some(why.clone());
                 if let Some(other) = other.clone() {
-                    let text = format!("Translate with {}", other.name);
+                    let text = tf(
+                        "chat.translation.translateWithAgent",
+                        &[("backend", &other.name)],
+                    );
                     let target = kept.target.clone();
                     button(
                         &text,
@@ -518,20 +547,22 @@ impl Window {
                 }
                 let target = kept.target.clone();
                 button(
-                    "Try Again",
+                    t("updates.retry"),
                     Box::new(move |w, message| w.translate(message, target.clone(), None)),
                 );
-                button("Cancel", Box::new(cancel));
+                button(t("buttons.cancel"), Box::new(cancel));
             }
             Phase::Idle => match &kept.done {
                 Some(done) if done.unchanged => {
-                    note = Some(format!("Already in {}", done.target.name));
+                    // Its value is written as Android has them.
+                    let text = t("chat.translation.alreadyIn");
+                    note = Some(text.replace("%1$s", &done.target.name));
                 }
                 _ => {
                     let text = if kept.show_original {
-                        "Show Translation"
+                        t("chat.translation.showTranslation")
                     } else {
-                        "Show Original"
+                        t("chat.actions.showOriginal")
                     };
                     button(
                         text,
@@ -550,9 +581,12 @@ impl Window {
             && let Some(done) = &kept.done
         {
             let by = if done.by.on_device {
-                "Email text stays on this device".to_string()
+                t("chat.translation.onDevicePrivacy").to_string()
             } else {
-                format!("Translated by {}", done.by.name)
+                tf(
+                    "chat.translation.translatedBy",
+                    &[("backend", &done.by.name)],
+                )
             };
             line.append(&label(&by, &["caption", "dim-label"]));
         }
@@ -591,7 +625,7 @@ impl Window {
         let parent = self.translation_parent(&str_of(message, "id"));
         let languages = self.translations.languages.borrow().clone();
         let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search Languages")
+            .placeholder_text(t("chat.translation.searchLanguages"))
             .margin_start(12)
             .margin_end(12)
             .margin_top(6)
@@ -623,7 +657,7 @@ impl Window {
         page.add_top_bar(&search);
         page.set_content(Some(&scroll));
         let dialog = adw::Dialog::builder()
-            .title("Translation Language")
+            .title(t("chat.translation.language"))
             .content_width(360)
             .content_height(480)
             .child(&page)
@@ -792,9 +826,9 @@ impl Window {
         if !agent.on_device {
             let mut agreed = prefs[AGREED].as_array().cloned().unwrap_or_default();
             if !agreed.iter().any(|id| *id == agent.id) {
-                let title = format!("Translate with {}?", agent.name);
-                let body = format!("Email text will be sent to {} for translation.", agent.name);
-                if !offer(&parent, &title, &body, "_Translate").await {
+                let title = tf("chat.translation.optInTitle", &[("backend", &agent.name)]);
+                let body = tf("chat.translation.optInBody", &[("backend", &agent.name)]);
+                if !offer(&parent, &title, &body, t("chat.actions.translate")).await {
                     return Ok(None);
                 }
                 agreed.push(json!(agent.id));
@@ -890,7 +924,7 @@ impl Window {
     /// Meronpan in the settings: how it stands, who translates, its port.
     pub fn translation_group(self: &Rc<Self>) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Translation")
+            .title(t("settings.messages.translation"))
             .build();
         self.fill_translation_group(&group, Rc::default());
         group
@@ -934,15 +968,33 @@ impl Window {
 
     fn meronpan_row(self: &Rc<Self>, state: &State, again: &Rc<dyn Fn()>) -> adw::ActionRow {
         let (stands, action) = match state {
-            State::Ready { .. } => ("Connected", "Forget Pairing"),
-            State::NeedsPairing => ("Pairing required", "Pair"),
-            State::NotRunning(_) => ("Not running", "Open Meronpan"),
-            State::NotInstalled => ("Not installed", "Get Meronpan"),
-            State::Incompatible => ("Update required", "Get Meronpan"),
-            State::PortInUse => ("Port in use", "Try Again"),
+            State::Ready { .. } => (
+                t("settings.messages.meronpanStatusConnected"),
+                t("settings.messages.meronpanForgetPairing"),
+            ),
+            State::NeedsPairing => (
+                t("settings.messages.meronpanStatusNeedsPairing"),
+                t("settings.messages.meronpanPair"),
+            ),
+            State::NotRunning(_) => (
+                t("settings.messages.meronpanStatusNotRunning"),
+                t("chat.translation.openMeronpan"),
+            ),
+            State::NotInstalled => (
+                t("settings.messages.meronpanStatusNotInstalled"),
+                t("chat.translation.getMeronpan"),
+            ),
+            State::Incompatible => (
+                t("settings.messages.meronpanStatusIncompatible"),
+                t("chat.translation.getMeronpan"),
+            ),
+            State::PortInUse => (
+                t("settings.messages.meronpanStatusPortInUse"),
+                t("updates.retry"),
+            ),
         };
         let row = adw::ActionRow::builder()
-            .title("Meronpan")
+            .title(t("settings.messages.meronpan"))
             .subtitle(stands)
             .build();
         let button = gtk::Button::builder()
@@ -967,7 +1019,10 @@ impl Window {
                     State::NotRunning(_) => {
                         parent.set_sensitive(false);
                         if let State::NotRunning(why) = w.meronpan_state(true).await {
-                            w.say_in_front(&format!("Couldn't open Meronpan: {why}"));
+                            w.say_in_front(&because(
+                                t("chat.translation.meronpanNotRunningTitle"),
+                                &why,
+                            ));
                         }
                     }
                     State::NotInstalled | State::Incompatible => get_meronpan(&parent),
@@ -981,15 +1036,15 @@ impl Window {
 
     fn agent_row(self: &Rc<Self>, agents: &[Agent], chosen: &str) -> adw::ComboRow {
         let usable: Vec<Agent> = agents.iter().filter(|it| it.available).cloned().collect();
-        let mut names = vec!["Meronpan Default".to_string()];
+        let mut names = vec![t("settings.messages.translationBackendAuto").to_string()];
         names.extend(usable.iter().map(|agent| agent.name.clone()));
         let mut ids = vec![String::new()];
         ids.extend(usable.into_iter().map(|agent| agent.id));
         let at = ids.iter().position(|id| id == chosen).unwrap_or(0);
         let w = Rc::downgrade(self);
         ask::combo(
-            "Translation Agent",
-            "Which installed agent translates messages",
+            t("settings.messages.translationBackend"),
+            t("settings.messages.translationBackendHint"),
             &names,
             at,
             move |at| {
@@ -1008,9 +1063,12 @@ impl Window {
     fn port_row(self: &Rc<Self>, own: u64, port: u16, again: Rc<dyn Fn()>) -> adw::EntryRow {
         let row = adw::EntryRow::builder()
             .title(if own == 0 {
-                format!("Meronpan Port (automatic: {port})")
+                tf(
+                    "settings.messages.meronpanPortAutoFromApp",
+                    &[("port", &port)],
+                )
             } else {
-                "Meronpan Port (empty for automatic)".to_string()
+                t("settings.messages.meronpanPort").to_string()
             })
             .input_purpose(gtk::InputPurpose::Digits)
             .show_apply_button(true)
@@ -1022,7 +1080,7 @@ impl Window {
         row.connect_apply(move |row| {
             let Some(w) = w.upgrade() else { return };
             let Some(port) = port_typed(&row.text()) else {
-                w.say_in_front("Enter a port between 1024 and 65535");
+                w.say_in_front(t("settings.messages.meronpanPortInvalid"));
                 return;
             };
             let again = again.clone();

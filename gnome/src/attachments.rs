@@ -2,6 +2,7 @@
 //! message, shown as chips to take out again, and handed to the core's
 //! `send` by path, so the core reads them itself as it sends.
 
+use super::i18n::{t, tf};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
@@ -100,14 +101,14 @@ async fn pasted_picture(
 ) -> Result<Option<PathBuf>, String> {
     let picture = glib::future_with_timeout(LOOK_TIMEOUT, clipboard.read_texture_future())
         .await
-        .map_err(|_| "it took too long".to_string())?
+        .map_err(|_| t("errors.timeout").to_string())?
         .map_err(|err| err.to_string())?;
     let Some(picture) = picture else {
         return Ok(None);
     };
     match gio::spawn_blocking(move || keep_picture(&picture, &root)).await {
         Ok(kept) => kept.map(Some).map_err(|err| err.to_string()),
-        Err(_) => Err("something went wrong".to_string()),
+        Err(_) => Err(t("mcp.failed").to_string()),
     }
 }
 
@@ -190,7 +191,7 @@ impl Attachments {
     /// Tell the user why the message waits, if it does.
     pub fn wait_for_pending(&self, toasts: &adw::ToastOverlay) -> bool {
         if self.is_pending() {
-            toasts.add_toast(adw::Toast::new("Still adding files"));
+            toasts.add_toast(adw::Toast::new(t("common.loading")));
         }
         self.is_pending()
     }
@@ -219,7 +220,10 @@ impl Attachments {
         let mut now = Vec::new();
         for file in self.files() {
             let Some(current) = look_at(&gio::File::for_path(&file.path)).await else {
-                return Err(format!("{} can't be read anymore", file.name));
+                return Err(tf(
+                    "chat.couldNotOpenAttachment",
+                    &[("filename", &file.name)],
+                ));
             };
             now.push(Attached {
                 name: file.name,
@@ -228,9 +232,9 @@ impl Attachments {
         }
         let sizes: Vec<u64> = now.iter().map(|file| file.size).collect();
         if let Some(at) = within_limits(&sizes, 0).iter().position(|fits| !fits) {
-            return Err(format!(
-                "{} has grown past the limit: files up to 100 MB each, 150 MB in all",
-                now[at].name
+            return Err(tf(
+                "composer.attachmentGrewTooLarge",
+                &[("name", &now[at].name)],
             ));
         }
         Ok(now)
@@ -242,8 +246,8 @@ impl Attachments {
             return;
         }
         let dialog = gtk::FileDialog::builder()
-            .title("Attach Files")
-            .accept_label("Attach")
+            .title(t("composer.actions.attachFiles"))
+            .accept_label(t("composer.actions.attachFiles"))
             .modal(true)
             .build();
         let (this, toasts) = (self.downgrade(), toasts.clone());
@@ -302,7 +306,7 @@ impl Attachments {
                     Ok(Some(path)) => this.add(vec![gio::File::for_path(path)], toasts),
                     Ok(None) => {}
                     Err(err) => {
-                        toasts.add_toast(adw::Toast::new("Couldn't paste the picture"));
+                        toasts.add_toast(adw::Toast::new(t("chat.filesNotAttached")));
                         eprintln!("meron-gnome: cannot paste a picture: {err}");
                     }
                 }
@@ -327,9 +331,7 @@ impl Attachments {
     pub fn add(&self, files: Vec<gio::File>, toasts: adw::ToastOverlay) {
         // Chosen in a dialog that was open as sending began.
         if self.0.locked.get() {
-            toasts.add_toast(adw::Toast::new(
-                "Files can't be added while the message sends",
-            ));
+            toasts.add_toast(adw::Toast::new(t("composer.status.sending")));
             return;
         }
         self.begin_looking();
@@ -363,13 +365,9 @@ impl Attachments {
             }
             if left_out > 0 {
                 // The limits as Meron's other apps state them.
-                toasts.add_toast(adw::Toast::new(&format!(
-                    "{} not attached: only readable files on this computer, up to 100 MB each and 150 MB in all",
-                    if left_out == 1 {
-                        "1 file was".to_string()
-                    } else {
-                        format!("{left_out} files were")
-                    },
+                toasts.add_toast(adw::Toast::new(&tf(
+                    "composer.attachmentsUnreadable",
+                    &[("count", &left_out)],
                 )));
             }
             this.redraw();
@@ -399,7 +397,10 @@ impl Attachments {
             size.add_css_class("caption");
             chip.append(&size);
             let remove = gtk::Button::from_icon_name("window-close-symbolic");
-            remove.set_tooltip_text(Some(&format!("Remove {}", file.name)));
+            remove.set_tooltip_text(Some(&tf(
+                "composer.actions.removeRecipient",
+                &[("recipient", &file.name)],
+            )));
             remove.add_css_class("flat");
             remove.add_css_class("circular");
             // The chip belongs to the attachments: it holds them weakly.

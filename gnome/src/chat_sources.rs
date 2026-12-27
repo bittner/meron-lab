@@ -7,6 +7,7 @@
 use super::board::Filter;
 use super::chat_pane::{Pane, newest_of};
 use super::chats::{ChatKey, is_waiting, key_of, news_in, service_name};
+use super::i18n::t;
 use super::{Target, Window, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -113,7 +114,7 @@ impl Window {
             source: (format!("{PREFIX}{id}"), folder),
             name,
         };
-        let mut choices = vec![choice(ALL.to_string(), "All Chats".to_string())];
+        let mut choices = vec![choice(ALL.to_string(), t("chats.allChats").to_string())];
         let own = |one: &&Value| str_of(one, "account_id") == id;
         for space in self.chats.folders.borrow().iter().filter(own) {
             if let Some(id) = plain(&space["id"]) {
@@ -146,7 +147,7 @@ impl Window {
             return str_of(space, "title");
         }
         self.source_account(&source.0).map_or_else(
-            || "Chats".to_string(),
+            || t("chats.title").to_string(),
             |account| self.chat_account_label(&account),
         )
     }
@@ -193,14 +194,14 @@ impl Window {
         let error = self.chats.load_error.borrow().clone();
         if self.chats.list.borrow().is_none() {
             return if error.is_empty() {
-                "Loading chats…".to_string()
+                t("chats.loading").to_string()
             } else {
                 error
             };
         }
         match self.source_account(account) {
-            Some(_) => "No Chats Yet".to_string(),
-            None => "This chat account isn’t on this computer".to_string(),
+            Some(_) => t("chats.empty").to_string(),
+            None => t("chats.accountGone").to_string(),
         }
     }
 
@@ -290,10 +291,10 @@ impl Window {
             self.reveal_reader();
             return;
         }
-        let title = self
-            .chats
-            .chat(key)
-            .map_or_else(|| "Chat".to_string(), |chat| self.chats.title(&chat));
+        let title = self.chats.chat(key).map_or_else(
+            || t("chats.tab").to_string(),
+            |chat| self.chats.title(&chat),
+        );
         let root = Pane::open(self, key.clone(), thread, target);
         self.show(&id, &root, &title, "user-available-symbolic", place);
     }

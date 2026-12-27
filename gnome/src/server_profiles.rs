@@ -3,6 +3,7 @@
 //! beside the mail, so a server added in one is there in the other. It holds
 //! no secrets: each sign-in's token is in the core's keyring, by `token_key`.
 
+use super::i18n::{because, fill_in, t};
 use super::str_of;
 use gtk::glib;
 use serde_json::{Value, json};
@@ -71,7 +72,7 @@ impl ServerProfile {
 pub fn normalized(typed: &str) -> Result<String, String> {
     let typed = typed.trim();
     if typed.is_empty() {
-        return Err("Enter the server's address".into());
+        return Err(fill_in("profiles.serverAddress"));
     }
     let with_scheme = if typed.contains("://") {
         typed.to_string()
@@ -79,11 +80,11 @@ pub fn normalized(typed: &str) -> Result<String, String> {
         format!("https://{typed}")
     };
     // Never said back: it may hold a password.
-    let wrong = || "This isn't a server's address".to_string();
+    let wrong = || t("profiles.badAddress").to_string();
     let url = glib::Uri::parse(&with_scheme, glib::UriFlags::ENCODED).map_err(|_| wrong())?;
     let scheme = url.scheme().to_lowercase();
     if scheme != "https" && scheme != "http" {
-        return Err("The address has to start with https://".into());
+        return Err(t("profiles.badAddress").into());
     }
     let host = url.host().filter(|host| !host.is_empty());
     let host = host.ok_or_else(wrong)?.to_lowercase();
@@ -93,7 +94,7 @@ pub fn normalized(typed: &str) -> Result<String, String> {
         || url.fragment().is_some()
         || path.contains('%')
     {
-        return Err("Enter only the server's address".into());
+        return Err(t("profiles.badAddress").into());
     }
     let host = if host.contains(':') {
         format!("[{host}]")
@@ -145,7 +146,7 @@ impl ServerProfiles {
 
     /// One that can't be read is an error, so nothing is written over it.
     fn load(&self) -> Result<Value, String> {
-        let unreadable = |err: String| format!("The list of servers can't be read: {err}");
+        let unreadable = |err: String| because(t("mobile.status.loadFailed"), &err);
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -156,7 +157,7 @@ impl ServerProfiles {
         let mut file: Value =
             serde_json::from_str(&text).map_err(|err| unreadable(err.to_string()))?;
         if !file.is_object() {
-            return Err(unreadable("it isn't a list of servers".into()));
+            return Err(unreadable(t("mobile.status.loadFailed").into()));
         }
         if !file["servers"].is_array() {
             file["servers"] = json!([]);
@@ -184,7 +185,7 @@ impl ServerProfiles {
             to.sync_all()?;
             std::fs::rename(&tmp, &self.path)
         };
-        write().map_err(|err| format!("The list of servers can't be written: {err}"))
+        write().map_err(|err| because(t("mobile.android.fileSaveFailed"), &err))
     }
 
     fn entries(file: &mut Value) -> &mut Vec<Value> {
@@ -219,7 +220,7 @@ impl ServerProfiles {
         } else if known {
             file["active"] = json!(id);
         } else {
-            return Err("This server isn't in the list anymore".into());
+            return Err(t("mobile.status.accountNotFound").into());
         }
         self.save(&file)
     }
@@ -278,7 +279,7 @@ impl ServerProfiles {
         let entry = Self::entries(&mut file)
             .iter_mut()
             .find(|server| str_of(server, "id") == id)
-            .ok_or("This server isn't in the list anymore")?;
+            .ok_or(t("mobile.status.accountNotFound"))?;
         let mut profile = ServerProfile::read(entry);
         change(&mut profile);
         profile.write(entry);

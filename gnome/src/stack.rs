@@ -3,6 +3,7 @@
 //! newest and those not read yet. A closed one is opened with a click, an
 //! open one closed with a click on its head.
 
+use super::i18n::t;
 use super::reader::{is_draft, sender_name, split_at_utf16};
 use super::{label, long_date, str_of};
 use adw::prelude::*;
@@ -117,7 +118,7 @@ impl Stack {
                 time.set_label(&long_date(message["date"].as_i64().unwrap_or(0)));
             }
         }
-        head.set_tooltip_text(Some("Collapse"));
+        head.set_tooltip_text(Some(t("chat.collapseMessage")));
         let click = gtk::GestureClick::new();
         let row = row.downgrade();
         click.connect_released(move |_, presses, _, _| {
@@ -200,7 +201,7 @@ fn summary(message: &Value) -> gtk::Button {
     ));
     gtk::Button::builder()
         .child(&line)
-        .tooltip_text("Expand")
+        .tooltip_text(t("kanban.actions.expand"))
         .css_classes(["stacked-line"])
         .build()
 }

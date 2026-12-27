@@ -3,6 +3,7 @@
 
 use super::accounts::AddAccountTab;
 use super::chats::service_name;
+use super::i18n::{Msg, msg, t};
 use super::{Window, is_feeds, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -174,208 +175,234 @@ const ADVANCED_PAGES: [&str; 3] = ["sync", "servers", "mcp"];
 
 /// Static search index of settings across all pages, matching Meron desktop's
 /// settings search.
-const SETTINGS_INDEX: &[(&str, &str, &str, &str)] = &[
+const SETTINGS_INDEX: &[(&str, Msg, Msg, &str)] = &[
     // (page_id, page_title, setting_title, keywords)
     (
         "general",
-        "General",
-        "Theme",
+        msg("settings.sections.general"),
+        msg("common.theme"),
         "appearance dark light system color",
     ),
     (
         "general",
-        "General",
-        "Show Sender Avatars",
+        msg("settings.sections.general"),
+        msg("settings.language.label"),
+        "translation locale",
+    ),
+    (
+        "general",
+        msg("settings.sections.general"),
+        msg("settings.appearance.showSenderImages"),
         "gravatar duckduckgo pictures images photos",
     ),
     (
         "general",
-        "General",
-        "Show Avatars in Message Lists",
+        msg("settings.sections.general"),
+        msg("settings.appearance.showThreadAvatars"),
         "compact density rows thread avatars",
     ),
-    ("general", "General", "Preview Line", "snippet thread list"),
     (
         "general",
-        "General",
-        "Monochrome Tray Icon",
+        msg("settings.sections.general"),
+        msg("settings.appearance.threadPreviewLine"),
+        "snippet thread list",
+    ),
+    (
+        "general",
+        msg("settings.sections.general"),
+        msg("settings.appearance.monochromeTrayIcon"),
         "tray icon monochrome dark light",
     ),
     (
         "general",
-        "General",
-        "Quiet Hours",
+        msg("settings.sections.general"),
+        msg("settings.quietHours.title"),
         "notifications do not disturb mute schedule",
     ),
     (
         "general",
-        "General",
-        "Sidebar",
+        msg("settings.sections.general"),
+        msg("settings.sections.sideNav"),
         "unified inbox calendar unread counts badges accounts",
     ),
-    ("general", "General", "Proxy", "network socks http"),
     (
         "general",
-        "General",
-        "Keyboard Shortcuts",
+        msg("settings.sections.general"),
+        msg("settings.network.proxy"),
+        "network socks http",
+    ),
+    (
+        "general",
+        msg("settings.sections.general"),
+        msg("shortcuts.title"),
         "hotkeys keys bindings",
     ),
     (
         "general",
-        "General",
-        "Run in the Background",
+        msg("settings.sections.general"),
+        msg("settings.window.closeToTray"),
         "tray close quit",
     ),
     (
         "general",
-        "General",
-        "Check for Updates",
+        msg("settings.sections.general"),
+        msg("updates.checkForUpdates"),
         "auto update release",
     ),
     (
         "general",
-        "General",
-        "Backup & Restore",
+        msg("settings.sections.general"),
+        msg("settings.backup.fileTitle"),
         "export import accounts",
     ),
-    ("general", "General", "Cache & Storage", "clear disk space"),
-    ("general", "General", "Log", "troubleshooting debug sync"),
+    (
+        "general",
+        msg("settings.sections.general"),
+        msg("settings.storage.cacheLabel"),
+        "clear disk space",
+    ),
+    (
+        "general",
+        msg("settings.sections.general"),
+        msg("settings.sections.logs"),
+        "troubleshooting debug sync",
+    ),
     (
         "messages",
-        "Messages",
-        "Conversation Layout",
+        msg("settings.sections.messages"),
+        msg("settings.appearance.conversationLayout"),
         "chat traditional bubbles stack",
     ),
     (
         "messages",
-        "Messages",
-        "Mark as Read After",
+        msg("settings.sections.messages"),
+        msg("settings.messages.markAsReadAfter"),
         "delay seconds immediately never",
     ),
     (
         "messages",
-        "Messages",
-        "Several Conversation Tabs",
+        msg("settings.sections.messages"),
+        msg("settings.messages.conversationTabs"),
         "tabs open",
     ),
     (
         "messages",
-        "Messages",
-        "Long Messages",
+        msg("settings.sections.messages"),
+        msg("settings.appearance.chatLongMessages"),
         "fold scroll full collapse",
     ),
     (
         "messages",
-        "Messages",
-        "Dark Message Bodies",
+        msg("settings.sections.messages"),
+        msg("settings.appearance.darkMessageBodies"),
         "dark mode html email",
     ),
     (
         "messages",
-        "Messages",
-        "Fit Wide Messages",
+        msg("settings.sections.messages"),
+        msg("settings.appearance.autoFitMessages"),
         "shrink zoom width",
     ),
     (
         "messages",
-        "Messages",
-        "Bottom of Conversation",
+        msg("settings.sections.messages"),
+        msg("settings.appearance.conversationFooter"),
         "footer reply box actions",
     ),
     (
         "messages",
-        "Messages",
-        "Conversation Toolbar",
+        msg("settings.sections.messages"),
+        msg("settings.appearance.conversationToolbar"),
         "top buttons archive delete star",
     ),
     (
         "messages",
-        "Messages",
-        "Message Text Size",
+        msg("settings.sections.messages"),
+        msg("settings.appearance.messageTextSize"),
         "font scale typography zoom",
     ),
     (
         "messages",
-        "Messages",
-        "Message Font",
+        msg("settings.sections.messages"),
+        msg("settings.appearance.messageFont"),
         "typography family serif monospace",
     ),
     (
         "messages",
-        "Messages",
-        "Translation",
+        msg("settings.sections.messages"),
+        msg("settings.messages.translation"),
         "meronpan language translate",
     ),
     (
         "messages",
-        "Messages",
-        "Detect One-Time Codes",
+        msg("settings.sections.messages"),
+        msg("settings.privacy.detectCodes"),
         "otp 2fa verification privacy",
     ),
     (
         "messages",
-        "Messages",
-        "Remote Content",
+        msg("settings.sections.messages"),
+        msg("settings.privacy.remoteSenders"),
         "remote images trusted senders privacy",
     ),
     (
         "composer",
-        "Composer",
-        "Quote Original in Replies",
+        msg("settings.sections.composer"),
+        msg("settings.composer.quoteReplies"),
         "reply writing",
     ),
     (
         "composer",
-        "Composer",
-        "Send Quick Replies With",
+        msg("settings.sections.composer"),
+        msg("settings.composer.sendMessageWith"),
         "enter ctrl shortcut",
     ),
     (
         "composer",
-        "Composer",
-        "Suggest Recipients From",
+        msg("settings.sections.composer"),
+        msg("settings.composer.suggestFrom"),
         "autocomplete contacts writing",
     ),
     (
         "rules",
-        "Rules",
-        "Mail Rules",
+        msg("rules.title"),
+        msg("rules.title"),
         "filters automatic move tag archive",
     ),
     (
         "calendars",
-        "Calendars & Tasks",
-        "Calendar & Tasks",
+        msg("settings.calendars.nav"),
+        msg("settings.calendars.nav"),
         "caldav google events reminders week numbers invites",
     ),
     (
         "contacts",
-        "Contacts",
-        "Address Books",
+        msg("contacts.title"),
+        msg("contacts.addressBooks"),
         "carddav google import export contacts",
     ),
     (
         "encryption",
-        "Encryption",
-        "OpenPGP Keys",
+        msg("crypto.account.title"),
+        msg("sync.categories.openpgp"),
         "pgp encrypt sign keyserver",
     ),
     (
         "sync",
-        "Sync",
-        "Device Sync",
+        msg("sync.title"),
+        msg("sync.title"),
         "devices join code webdav folder",
     ),
     (
         "servers",
-        "Meron Servers",
-        "Meron Servers",
+        msg("profiles.title"),
+        msg("profiles.title"),
         "server profile switch sign in",
     ),
     (
         "mcp",
-        "AI Assistants",
-        "AI Assistants (MCP)",
+        msg("mcp.title"),
+        msg("mcp.title"),
         "mcp clients claude port",
     ),
 ];
@@ -559,7 +586,7 @@ fn group_header(title: &str, add_tooltip: Option<&str>, on_add: Option<AddFn>) -
     if let Some(on_add) = on_add {
         let add = gtk::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text(add_tooltip.unwrap_or("Add"))
+            .tooltip_text(add_tooltip.unwrap_or(t("common.add")))
             .css_classes(["flat", "circular", "settings-group-add"])
             .build();
         add.connect_clicked(move |btn| on_add(btn));
@@ -616,7 +643,7 @@ impl Window {
             return;
         }
         let dialog = adw::Dialog::builder()
-            .title("Settings")
+            .title(t("settings.label"))
             .content_width(920)
             .content_height(740)
             .width_request(360)
@@ -653,7 +680,7 @@ impl Window {
         };
 
         let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search settings…")
+            .placeholder_text(t("kanban.actions.search"))
             .css_classes(["settings-search"])
             .build();
         let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -693,12 +720,12 @@ impl Window {
         sidebar_toolbar.add_top_bar(&adw::HeaderBar::new());
         sidebar_toolbar.set_content(Some(&sidebar_scroll));
         let sidebar_page = adw::NavigationPage::builder()
-            .title("Settings")
+            .title(t("settings.label"))
             .child(&sidebar_toolbar)
             .build();
 
         let content_page = adw::NavigationPage::builder()
-            .title("Settings")
+            .title(t("settings.label"))
             .child(&nav)
             .build();
         split.set_sidebar(Some(&sidebar_page));
@@ -778,7 +805,7 @@ impl Window {
                     Some(page) => (id, page),
                     None => (
                         "general".to_string(),
-                        wrap_page("General", &w.general_page(&settings)),
+                        wrap_page(t("settings.sections.general"), &w.general_page(&settings)),
                     ),
                 };
                 if let Some(chat_id) = final_id.strip_prefix("chat:")
@@ -851,19 +878,23 @@ impl Window {
                     if page_id == "mcp" && w.server().is_some() {
                         continue;
                     }
-                    if matches!(title, "Backup & Restore" | "Proxy") && w.server().is_some() {
+                    if (title == msg("settings.backup.fileTitle")
+                        || title == msg("settings.network.proxy"))
+                        && w.server().is_some()
+                    {
                         continue;
                     }
-                    if title == "Check for Updates" && !w.updates.supported() {
+                    if title == msg("updates.checkForUpdates") && !w.updates.supported() {
                         continue;
                     }
-                    if title == "Monochrome Tray Icon" && !w.tray.is_hosted() {
+                    if title == msg("settings.appearance.monochromeTrayIcon") && !w.tray.is_hosted()
+                    {
                         continue;
                     }
                     let haystack = format!(
                         "{} {} {}",
-                        title.to_lowercase(),
-                        page_title.to_lowercase(),
+                        title.t().to_lowercase(),
+                        page_title.t().to_lowercase(),
                         keywords
                     );
                     if terms.iter().all(|term| haystack.contains(term)) {
@@ -871,14 +902,14 @@ impl Window {
                         let lines = gtk::Box::new(gtk::Orientation::Vertical, 1);
                         lines.append(
                             &gtk::Label::builder()
-                                .label(title)
+                                .label(title.t())
                                 .xalign(0.0)
                                 .ellipsize(gtk::pango::EllipsizeMode::End)
                                 .build(),
                         );
                         lines.append(
                             &gtk::Label::builder()
-                                .label(page_title)
+                                .label(page_title.t())
                                 .xalign(0.0)
                                 .css_classes(["caption", "dim-label"])
                                 .build(),
@@ -898,7 +929,7 @@ impl Window {
                     }
                 }
                 if found == 0 {
-                    results_box.append(&empty_hint("No matching settings"));
+                    results_box.append(&empty_hint(t("chats.noResults")));
                 }
             });
         }
@@ -943,14 +974,26 @@ impl Window {
 
                 // Top-level sections matching Meron desktop.
                 for (id, icon, title) in [
-                    ("general", "preferences-system-symbolic", "General"),
-                    ("messages", "mail-unread-symbolic", "Messages"),
-                    ("composer", "document-edit-symbolic", "Composer"),
-                    ("rules", "meron-rules-symbolic", "Rules"),
+                    (
+                        "general",
+                        "preferences-system-symbolic",
+                        t("settings.sections.general"),
+                    ),
+                    (
+                        "messages",
+                        "mail-unread-symbolic",
+                        t("settings.sections.messages"),
+                    ),
+                    (
+                        "composer",
+                        "document-edit-symbolic",
+                        t("settings.sections.composer"),
+                    ),
+                    ("rules", "meron-rules-symbolic", t("rules.title")),
                     (
                         "calendars",
                         "x-office-calendar-symbolic",
-                        "Calendars & Tasks",
+                        t("settings.calendars.nav"),
                     ),
                 ] {
                     add_nav(&sidebar_box, id, icon_nav_button(icon, title));
@@ -960,7 +1003,7 @@ impl Window {
                     add_nav(
                         &sidebar_box,
                         "contacts",
-                        icon_nav_button("avatar-default-symbolic", "Contacts"),
+                        icon_nav_button("avatar-default-symbolic", t("contacts.title")),
                     );
                 }
 
@@ -968,7 +1011,7 @@ impl Window {
                     add_nav(
                         &sidebar_box,
                         "encryption",
-                        icon_nav_button("channel-secure-symbolic", "Encryption"),
+                        icon_nav_button("channel-secure-symbolic", t("crypto.account.title")),
                     );
                 }
 
@@ -984,7 +1027,7 @@ impl Window {
                 );
                 adv_row.append(
                     &gtk::Label::builder()
-                        .label("Advanced")
+                        .label(t("settings.sections.advanced"))
                         .xalign(0.0)
                         .hexpand(true)
                         .build(),
@@ -1012,19 +1055,19 @@ impl Window {
                     add_nav(
                         &adv_box,
                         "sync",
-                        icon_nav_button("view-refresh-symbolic", "Sync"),
+                        icon_nav_button("view-refresh-symbolic", t("sync.title")),
                     );
                 }
                 add_nav(
                     &adv_box,
                     "servers",
-                    icon_nav_button("network-server-symbolic", "Meron Servers"),
+                    icon_nav_button("network-server-symbolic", t("profiles.title")),
                 );
                 if has_mcp {
                     add_nav(
                         &adv_box,
                         "mcp",
-                        icon_nav_button("computer-symbolic", "AI Assistants"),
+                        icon_nav_button("computer-symbolic", t("mcp.title")),
                     );
                 }
                 let revealer = gtk::Revealer::builder()
@@ -1076,9 +1119,13 @@ impl Window {
                         }
                     }) as Rc<dyn Fn(&gtk::Button)>
                 };
-                sidebar_box.append(&group_header("Boards", Some("Add Board"), Some(add_board)));
+                sidebar_box.append(&group_header(
+                    t("settings.sections.kanbanBoards"),
+                    Some(t("kanban.actions.addBoardShort")),
+                    Some(add_board),
+                ));
                 if boards.is_empty() {
-                    sidebar_box.append(&empty_hint("No boards"));
+                    sidebar_box.append(&empty_hint(t("settings.sections.noBoards")));
                 } else {
                     for board in &boards {
                         let id = str_of(board, "id");
@@ -1122,12 +1169,12 @@ impl Window {
                     }) as Rc<dyn Fn(&gtk::Button)>
                 };
                 sidebar_box.append(&group_header(
-                    "Mail Accounts",
-                    Some("Add Account"),
+                    t("settings.sections.mailAccounts"),
+                    Some(t("accounts.actions.addAccount")),
                     Some(add_mail),
                 ));
                 if mail_accounts.is_empty() {
-                    sidebar_box.append(&empty_hint("No mail accounts"));
+                    sidebar_box.append(&empty_hint(t("settings.sections.noMailAccounts")));
                 } else {
                     for account in &mail_accounts {
                         let id = str_of(account, "id");
@@ -1164,12 +1211,12 @@ impl Window {
                         }) as Rc<dyn Fn(&gtk::Button)>
                     });
                     sidebar_box.append(&group_header(
-                        "Chat Accounts",
-                        Some("Add Chat Account"),
+                        t("chats.accounts"),
+                        Some(t("chats.addAccount")),
                         add_chat,
                     ));
                     if chat_accounts.is_empty() {
-                        sidebar_box.append(&empty_hint("No chat accounts"));
+                        sidebar_box.append(&empty_hint(t("chats.noAccounts")));
                     } else {
                         for account in &chat_accounts {
                             let id = str_of(account, "id");
@@ -1197,12 +1244,12 @@ impl Window {
                         }) as Rc<dyn Fn(&gtk::Button)>
                     });
                     sidebar_box.append(&group_header(
-                        "Feed Accounts",
-                        Some("Add Feed Account"),
+                        t("settings.sections.feedAccounts"),
+                        Some(t("mobile.accounts.addRssAccount")),
                         add_feed,
                     ));
                     if feed_accounts.is_empty() {
-                        sidebar_box.append(&empty_hint("No feed accounts"));
+                        sidebar_box.append(&empty_hint(t("settings.sections.noFeedAccounts")));
                     } else {
                         for account in &feed_accounts {
                             let id = str_of(account, "id");
@@ -1229,12 +1276,12 @@ impl Window {
                         }) as Rc<dyn Fn(&gtk::Button)>
                     });
                     sidebar_box.append(&group_header(
-                        "Local Folders",
-                        Some("Add Local Folders"),
+                        t("accounts.local.name"),
+                        Some(t("accounts.local.name")),
                         add_local,
                     ));
                     if local_accounts.is_empty() {
-                        sidebar_box.append(&empty_hint("No local folders"));
+                        sidebar_box.append(&empty_hint(t("settings.sections.noLocalFolders")));
                     } else {
                         for account in &local_accounts {
                             let id = str_of(account, "id");
@@ -1387,26 +1434,37 @@ impl Window {
             return Some(wrap_page(&str_of(&board, "name"), &page));
         }
         match id {
-            "general" => Some(wrap_page("General", &self.general_page(settings))),
-            "messages" => Some(wrap_page("Messages", &self.messages_page())),
-            "composer" => Some(wrap_page("Composer", &self.composer_page())),
-            "rules" => Some(wrap_page("Rules", &self.rules_page(settings))),
+            "general" => Some(wrap_page(
+                t("settings.sections.general"),
+                &self.general_page(settings),
+            )),
+            "messages" => Some(wrap_page(
+                t("settings.sections.messages"),
+                &self.messages_page(),
+            )),
+            "composer" => Some(wrap_page(
+                t("settings.sections.composer"),
+                &self.composer_page(),
+            )),
+            "rules" => Some(wrap_page(t("rules.title"), &self.rules_page(settings))),
             "calendars" => Some(wrap_page(
-                "Calendars & Tasks",
+                t("settings.calendars.nav"),
                 &self.calendars_page(settings),
             )),
-            "contacts" if self.has_contacts_settings() => {
-                Some(wrap_page("Contacts", &self.contacts_page(settings)))
-            }
-            "encryption" if self.core.offers("pgp.account.state") => {
-                Some(wrap_page("Encryption", &self.encryption_page(settings)))
-            }
+            "contacts" if self.has_contacts_settings() => Some(wrap_page(
+                t("contacts.title"),
+                &self.contacts_page(settings),
+            )),
+            "encryption" if self.core.offers("pgp.account.state") => Some(wrap_page(
+                t("crypto.account.title"),
+                &self.encryption_page(settings),
+            )),
             "sync" if self.core.offers("sync.status") => {
-                Some(wrap_page("Sync", &self.sync_page(settings)))
+                Some(wrap_page(t("sync.title"), &self.sync_page(settings)))
             }
-            "servers" => Some(wrap_page("Meron Servers", &self.servers_page(settings))),
+            "servers" => Some(wrap_page(t("profiles.title"), &self.servers_page(settings))),
             "mcp" if self.server().is_none() => {
-                Some(wrap_page("AI Assistants", &self.assistants_prefs_page()))
+                Some(wrap_page(t("mcp.title"), &self.assistants_prefs_page()))
             }
             _ => None,
         }

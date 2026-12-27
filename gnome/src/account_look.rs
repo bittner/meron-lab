@@ -2,6 +2,7 @@
 //! background and formatting of its conversations, its place in the list, and
 //! where its sent mail and accepted invitations go.
 
+use super::i18n::{because, t, tf};
 use super::{Window, ask, is_feeds, str_of};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -18,19 +19,19 @@ const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 /// patterns are the other apps' own; an account set to one shows plain here.
 const WALLPAPERS: [(&str, &str); 14] = [
     ("aurora", "Aurora"),
-    ("breeze", "Soft Breeze"),
-    ("desert", "Desert Dunes"),
-    ("forest", "Forest Mist"),
-    ("galaxy", "Spiral Galaxy"),
-    ("marble", "Sleek Marble"),
-    ("mountain", "Mountain Range"),
+    ("breeze", "Soft breeze"),
+    ("desert", "Desert dunes"),
+    ("forest", "Forest mist"),
+    ("galaxy", "Spiral galaxy"),
+    ("marble", "Sleek marble"),
+    ("mountain", "Mountain range"),
     ("nebula", "Nebula"),
-    ("ocean", "Tranquil Ocean"),
+    ("ocean", "Tranquil ocean"),
     ("raindrops", "Raindrops"),
-    ("sakura", "Sakura Watercolor"),
-    ("shapes", "Abstract Shapes"),
-    ("sunset", "Sunset Glow"),
-    ("vintage", "Vintage Parchment"),
+    ("sakura", "Sakura watercolor"),
+    ("shapes", "Abstract shapes"),
+    ("sunset", "Sunset glow"),
+    ("vintage", "Vintage parchment"),
 ];
 
 /// What a picture is by its first bytes, whatever its name says.
@@ -161,15 +162,17 @@ impl Window {
         avatar: &adw::Avatar,
         set: impl Fn(String) -> F + 'static,
     ) -> adw::ActionRow {
-        let row = adw::ActionRow::builder().title("Picture").build();
+        let row = adw::ActionRow::builder()
+            .title(t("settings.account.chooseAvatarImage"))
+            .build();
         row.add_prefix(avatar);
         let choose = gtk::Button::builder()
-            .label("Choose…")
+            .label(t("buttons.select"))
             .valign(gtk::Align::Center)
             .build();
         let remove = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
-            .tooltip_text("Remove Picture")
+            .tooltip_text(t("settings.account.removeAvatar"))
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .visible(avatar.custom_image().is_some())
@@ -218,10 +221,16 @@ impl Window {
     /// Have the user pick a picture, and keep it with the account's others.
     /// The address the account refers to it by.
     async fn pick_picture(&self, account: &str, kind: &str, most: usize) -> Option<String> {
-        let path = ask::open_file(&self.window, "Choose a Picture", "Pictures", PICTURES).await?;
+        let path = ask::open_file(
+            &self.window,
+            t("settings.account.chooseAvatarImage"),
+            t("chat.attachments"),
+            PICTURES,
+        )
+        .await?;
         let kept = match ask::read_bytes(&path).await {
             Ok(bytes) if bytes.len() > most => {
-                Err(format!("choose one of {} MB or less", most / 1024 / 1024))
+                Err(tf("avatar.tooLarge", &[("most", &(most / 1024 / 1024))]))
             }
             Ok(bytes) => match picture_type(&bytes) {
                 Some(ext) => self
@@ -229,14 +238,14 @@ impl Window {
                     .profile
                     .keep_picture(kind, account, &bytes, ext)
                     .map_err(|err| err.to_string()),
-                None => Err("choose a PNG, JPEG, GIF or WebP picture".to_string()),
+                None => Err(t("avatar.wrongType").to_string()),
             },
             Err(err) => Err(err),
         };
         match kept {
             Ok(url) => Some(url),
             Err(err) => {
-                self.say_in_front(&format!("Couldn't use this picture: {err}"));
+                self.say_in_front(&because(t("views.imageFailed"), &err));
                 None
             }
         }
@@ -244,8 +253,8 @@ impl Window {
 
     pub fn color_row(self: &Rc<Self>, account: &Value) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
-            .title("Color")
-            .subtitle("Marks its messages with a colored bar in lists that mix accounts")
+            .title(t("settings.account.color"))
+            .subtitle(t("settings.account.colorHint"))
             .build();
         let current = account["color"].as_str().unwrap_or_default().to_string();
         let button = gtk::ColorDialogButton::new(Some(
@@ -257,7 +266,7 @@ impl Window {
         );
         let clear = gtk::Button::builder()
             .icon_name("edit-clear-symbolic")
-            .tooltip_text("No Color")
+            .tooltip_text(t("settings.account.colorNone"))
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .visible(!current.is_empty())
@@ -297,9 +306,14 @@ impl Window {
             .unwrap_or(0);
         let (w, id) = (Rc::downgrade(self), str_of(account, "id"));
         ask::combo(
-            "Keep a Copy of Sent Mail",
-            "Some providers keep one themselves",
-            &["Provider's Default", "Always", "Never"].map(String::from),
+            t("settings.account.saveSentCopies"),
+            t("settings.account.saveSentCopiesHint"),
+            &[
+                t("settings.signature.default"),
+                t("mcp.always"),
+                t("settings.messages.markAsReadNever"),
+            ]
+            .map(String::from),
             at,
             move |picked| {
                 let params = json!({ "id": id, "value": values[picked] });
@@ -318,14 +332,17 @@ impl Window {
     /// are read.
     pub fn invite_calendar_row(self: &Rc<Self>, account: &Value) -> adw::ActionRow {
         let slot = adw::ActionRow::builder()
-            .title("Calendar for Accepted Invitations")
+            .title(t("settings.calendar.inviteCalendar"))
             .build();
         let (w, account, row) = (Rc::downgrade(self), account.clone(), slot.downgrade());
         glib::spawn_future_local(async move {
             let Some(w) = w.upgrade() else { return };
             let known = w.core.call("caldav.calendars", json!({})).await;
             let known = known.unwrap_or_default();
-            let mut names = vec!["Default".to_string(), w.kept_here().to_string()];
+            let mut names = vec![
+                t("settings.signature.default").to_string(),
+                w.kept_here().to_string(),
+            ];
             let mut values = vec![Value::Null, json!("")];
             for calendar in known["calendars"].as_array().into_iter().flatten() {
                 if calendar["writable"] == true {
@@ -366,7 +383,7 @@ impl Window {
     pub fn wallpaper_row(self: &Rc<Self>, account: &Value) -> adw::ComboRow {
         let (w, id) = (Rc::downgrade(self), str_of(account, "id"));
         self.wallpaper_choice(
-            "Conversation Background",
+            t("settings.account.chatBackground"),
             &str_of(account, "id"),
             &account["chat_wallpaper"],
             move |wallpaper| {
@@ -391,15 +408,13 @@ impl Window {
         current: &Value,
         set: impl Fn(Value) -> F + 'static,
     ) -> adw::ComboRow {
-        let mut names = vec!["Plain".to_string()];
+        let mut names = vec![t("wallpaper.plain").to_string()];
         names.extend(WALLPAPERS.iter().map(|(_, name)| name.to_string()));
         let last = names.len();
         // A picture from here can't be put on a server; one it has can stay.
         let had = (self.server().is_some() && current["kind"] == "custom").then(|| current.clone());
-        if had.is_some() {
-            names.push("Your Picture".to_string());
-        } else if self.server().is_none() {
-            names.push("Your Picture…".to_string());
+        if had.is_some() || self.server().is_none() {
+            names.push(t("avatar.yours").to_string());
         }
         let at = match current["kind"].as_str() {
             Some("custom") => last,
@@ -470,13 +485,13 @@ impl Window {
     /// The group of how the account's conversations look.
     pub fn look_group(self: &Rc<Self>, account: &Value) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Conversations")
+            .title(t("shortcuts.threads"))
             .build();
         if !is_feeds(account) {
             group.add(&self.switch_row(
                 account,
-                "Show Original Formatting",
-                "Turned off, messages show as plain text",
+                t("settings.account.renderHtmlMessages"),
+                "",
                 "conversation_html",
                 "account.setConversationHtml",
                 false,

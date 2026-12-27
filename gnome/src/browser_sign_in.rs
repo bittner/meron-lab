@@ -3,6 +3,7 @@
 //! or tasks. Signed in on another computer, whose browser then finds no Meron
 //! to come back to, the address it ended on can be pasted here.
 
+use super::i18n::{because, t, tf};
 use super::sign_in::{Loopback, answer_at, challenge, random_token};
 use super::{Window, open_uri};
 use adw::prelude::*;
@@ -11,17 +12,16 @@ use std::rc::Rc;
 
 impl Window {
     /// Sign in with `provider`, the core's name for it or for one of
-    /// Google's services, which people know as `name`. The account's tokens
+    /// Google's services. The account's tokens
     /// and address, or None when given up. `scopes` are those the core asked
     /// the sign-in to cover.
     pub async fn browser_sign_in(
         self: &Rc<Self>,
         provider: &str,
-        name: &str,
         hint: &str,
         scopes: &Value,
     ) -> Result<Option<Value>, String> {
-        let start = |err: String| format!("Couldn't start the sign-in: {err}");
+        let start = |err: String| because(t("mobile.android.oauthBrowserLaunchFailed"), &err);
         let (state, verifier) = (random_token(), random_token());
         let (loopback, answer) =
             Loopback::start(state.clone()).map_err(|err| start(err.to_string()))?;
@@ -44,27 +44,25 @@ impl Window {
 
         let page = adw::StatusPage::builder()
             .icon_name("web-browser-symbolic")
-            .title("Continue in Your Browser")
-            .description(format!(
-                "Sign in with {name} in the browser, then come back here."
-            ))
+            .title(t("web.signIn.title"))
+            .description(t("chats.browserNote"))
             .build();
         let again = gtk::Button::builder()
-            .label("Open Browser Again")
+            .label(t("chats.openBrowser"))
             .css_classes(["pill"])
             .halign(gtk::Align::Center)
             .build();
         // feature: accounts.oauth-paste
         let pasted = adw::EntryRow::builder()
-            .title("Address the Browser Ended On")
+            .title(t("web.signIn.address"))
             .show_apply_button(true)
             .build();
         let elsewhere = adw::ExpanderRow::builder()
-            .title("Signed In on Another Computer?")
+            .title(t("gnome.signIn.otherComputer"))
             .build();
         elsewhere.add_row(&pasted);
         let copy = adw::ButtonRow::builder()
-            .title("Copy Sign-In Address")
+            .title(t("chat.actions.copyLinkAddress"))
             .build();
         elsewhere.add_row(&copy);
         let list = gtk::ListBox::builder()
@@ -76,13 +74,13 @@ impl Window {
         choices.append(&again);
         choices.append(&list);
         page.set_child(Some(&choices));
-        let banner = adw::Banner::new("That address isn't from this sign-in.");
+        let banner = adw::Banner::new(t("chats.wrongCallback"));
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::new());
         view.add_top_bar(&banner);
         view.set_content(Some(&page));
         let dialog = adw::Dialog::builder()
-            .title("Sign In")
+            .title(t("sync.account.signIn"))
             .content_width(420)
             .content_height(520)
             .child(&view)
@@ -110,7 +108,7 @@ impl Window {
         let Ok(answer) = answer.recv().await else {
             return Ok(None);
         };
-        page.set_title("Signing In…");
+        page.set_title(t("settings.account.aliasSmtpChecking"));
         page.set_description(None);
         choices.set_visible(false);
         let result = match answer.get("code").filter(|_| !answer.contains_key("error")) {
@@ -124,9 +122,9 @@ impl Window {
                 let profile = self.core.call("oauth.exchangeCode", exchange).await;
                 profile
                     .map(Some)
-                    .map_err(|err| format!("Couldn't sign in: {err}"))
+                    .map_err(|err| because(t("web.signIn.failed"), &err))
             }
-            None => Err(format!("{name} didn't sign you in. Try again.")),
+            None => Err(t("web.signIn.failed").to_string()),
         };
         // Closed meanwhile: given up after all.
         if dialog.parent().is_none() {
@@ -153,14 +151,17 @@ impl Window {
             return Ok(Some(answer));
         }
         let profile = self
-            .browser_sign_in(provider, "Google", email, &answer["scopes"])
+            .browser_sign_in(provider, email, &answer["scopes"])
             .await?;
         let Some(profile) = profile else {
             return Ok(None);
         };
         let signed_in = profile["email"].as_str().unwrap_or_default().trim();
         if !signed_in.eq_ignore_ascii_case(email) {
-            return Err(format!("Sign in as {email}, not {signed_in}."));
+            return Err(tf(
+                "accounts.wrongAddress",
+                &[("email", &email), ("signedIn", &signed_in)],
+            ));
         }
         params["email"] = json!(signed_in);
         for key in ["access_token", "refresh_token", "expires_in", "scope"] {

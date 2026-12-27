@@ -2,6 +2,7 @@
 //! something, and which file. Each waits for its answer.
 
 use super::Window;
+use super::i18n::t;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::Cell;
@@ -20,7 +21,7 @@ pub async fn confirm(
     destructive: bool,
 ) -> bool {
     let ask = adw::AlertDialog::new(Some(title), (!body.is_empty()).then_some(body));
-    ask.add_responses(&[("cancel", "_Cancel"), ("go", action)]);
+    ask.add_responses(&[("cancel", t("buttons.cancel")), ("go", action)]);
     ask.set_response_appearance(
         "go",
         if destructive {
@@ -82,7 +83,7 @@ async fn with_field(
 ) -> Option<String> {
     let ask = adw::AlertDialog::new(Some(title), (!hint.is_empty()).then_some(hint));
     ask.set_extra_child(Some(entry));
-    ask.add_responses(&[("cancel", "_Cancel"), ("done", action)]);
+    ask.add_responses(&[("cancel", t("buttons.cancel")), ("done", action)]);
     ask.set_response_appearance("done", adw::ResponseAppearance::Suggested);
     ask.set_default_response(Some("done"));
     ask.set_close_response("cancel");
@@ -145,7 +146,7 @@ pub async fn choose(
         .child(&list)
         .build();
     ask.set_extra_child(Some(&scroll));
-    ask.add_responses(&[("cancel", "_Cancel"), ("done", action)]);
+    ask.add_responses(&[("cancel", t("buttons.cancel")), ("done", action)]);
     ask.set_response_appearance("done", adw::ResponseAppearance::Suggested);
     ask.set_default_response(Some("done"));
     ask.set_close_response("cancel");
@@ -203,13 +204,16 @@ pub async fn new_passphrase(
             .activates_default(true)
             .build()
     };
-    let (first, again) = (field("Passphrase"), field("Passphrase Again"));
+    let (first, again) = (
+        field(t("crypto.enable.passphrase")),
+        field(t("settings.backup.passphraseConfirm")),
+    );
     let fields = gtk::Box::new(gtk::Orientation::Vertical, 6);
     fields.append(&first);
     fields.append(&again);
     let ask = adw::AlertDialog::new(Some(title), Some(hint));
     ask.set_extra_child(Some(&fields));
-    ask.add_responses(&[("cancel", "_Cancel"), ("done", action)]);
+    ask.add_responses(&[("cancel", t("buttons.cancel")), ("done", action)]);
     ask.set_response_appearance("done", adw::ResponseAppearance::Suggested);
     ask.set_default_response(Some("done"));
     ask.set_close_response("cancel");
@@ -246,7 +250,7 @@ pub async fn open_file(
             filter.add_suffix(pattern);
         }
         let all = gtk::FileFilter::new();
-        all.set_name(Some("All Files"));
+        all.set_name(Some(t("chat.files")));
         all.add_pattern("*");
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
@@ -274,17 +278,17 @@ pub async fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
             .map_err(|err| err.to_string())?
             .len();
         if size > MAX_READ {
-            return Err("the file is too large".to_string());
+            return Err(t("chat.tooLargeToKeep").to_string());
         }
         std::fs::read(&path).map_err(|err| err.to_string())
     })
     .await
-    .unwrap_or_else(|_| Err("something went wrong".into()))
+    .unwrap_or_else(|_| Err(t("mcp.failed").into()))
 }
 
 /// The text of a picked file.
 pub async fn read_text(path: &Path) -> Result<String, String> {
-    String::from_utf8(read_bytes(path).await?).map_err(|_| "it isn't a text file".to_string())
+    String::from_utf8(read_bytes(path).await?).map_err(|_| t("errors.notTextFile").to_string())
 }
 
 /// Write a picked file whole, so a failure leaves what was there. `private`
@@ -293,7 +297,7 @@ pub async fn write_file(path: &Path, data: Vec<u8>, private: bool) -> Result<(),
     let path = path.to_path_buf();
     gio::spawn_blocking(move || write_whole(&path, &data, private).map_err(|err| err.to_string()))
         .await
-        .unwrap_or_else(|_| Err("something went wrong".into()))
+        .unwrap_or_else(|_| Err(t("mcp.failed").into()))
 }
 
 pub fn write_whole(path: &Path, data: &[u8], private: bool) -> std::io::Result<()> {
@@ -335,7 +339,11 @@ pub fn file_name(name: &str, extension: &str) -> String {
         .collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = name.trim_matches('.').trim();
-    let name = if name.is_empty() { "Untitled" } else { name };
+    let name = if name.is_empty() {
+        t("common.untitled")
+    } else {
+        name
+    };
     // File systems count bytes, up to 255 with what is put around the name.
     let end = (0..=name.len().min(180))
         .rev()

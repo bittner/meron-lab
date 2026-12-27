@@ -2,6 +2,7 @@
 //! address to copy, and the pictures and files the messages carry, each
 //! with a way back to the message it came in.
 
+use super::i18n::{t, tf};
 use crate::compose::{address_name, bare_address, split_addresses};
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -118,7 +119,10 @@ pub fn panel(subject: &str, messages: &[Value], own: &[String], actions: &Action
 
     // People.
     let people = people(messages, own);
-    let list = section(&panel, &format!("People ({})", people.len()));
+    let list = section(
+        &panel,
+        &format!("{} ({})", t("chat.peopleLabel"), people.len()),
+    );
     for person in people {
         list.append(&person_row(&person, actions));
     }
@@ -140,12 +144,9 @@ pub fn panel(subject: &str, messages: &[Value], own: &[String], actions: &Action
         .into_iter()
         .partition(|(_, file)| text(file, "mime").starts_with("image/"));
 
-    let media = section(&panel, &format!("Media ({})", pictures.len()));
+    let media = section(&panel, &format!("{} ({})", t("chat.media"), pictures.len()));
     if pictures.is_empty() {
-        media.append(&small_label(
-            "No pictures in this conversation",
-            &["dim-label"],
-        ));
+        media.append(&small_label(t("chat.noMedia"), &["dim-label"]));
     } else {
         let grid = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -161,18 +162,15 @@ pub fn panel(subject: &str, messages: &[Value], own: &[String], actions: &Action
         media.append(&grid);
     }
 
-    let list = section(&panel, &format!("Files ({})", others.len()));
+    let list = section(&panel, &format!("{} ({})", t("chat.files"), others.len()));
     if others.is_empty() {
-        list.append(&small_label(
-            "No files in this conversation",
-            &["dim-label"],
-        ));
+        list.append(&small_label(t("chat.noFiles"), &["dim-label"]));
     }
     for (id, file) in others {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let name = text(&file, "filename");
         let name = if name.is_empty() {
-            "Attachment".to_string()
+            t("chat.attachment").to_string()
         } else {
             name
         };
@@ -187,7 +185,7 @@ pub fn panel(subject: &str, messages: &[Value], own: &[String], actions: &Action
                     .halign(gtk::Align::Start)
                     .build(),
             )
-            .tooltip_text(format!("Save {name}…"))
+            .tooltip_text(tf("chat.saveFile", &[("filename", &name)]))
             .hexpand(true)
             .build();
         save.add_css_class("flat");
@@ -213,12 +211,12 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
     let first = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     first.append(&small_label(&person.name, &[]));
     if person.you {
-        first.append(&small_label("You", &["you-badge"]));
+        first.append(&small_label(t("chat.you"), &["you-badge"]));
     }
     names.append(&first);
     // The address, with a button to copy it while pointing at the person.
     let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
-    copy.set_tooltip_text(Some("Copy Email Address"));
+    copy.set_tooltip_text(Some(t("chat.copyEmailAddress")));
     copy.add_css_class("flat");
     copy.add_css_class("copy-address");
     copy.add_css_class("on-hover");
@@ -226,7 +224,7 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
     let (address, tell) = (person.address.clone(), actions.tell.clone());
     copy.connect_clicked(move |button| {
         button.clipboard().set_text(&address);
-        tell("Address copied");
+        tell(t("common.copied"));
     });
     // Always its own line, as in Meron, even when it is all there is.
     let second = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -235,13 +233,13 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
     names.append(&second);
     row.append(&names);
 
-    let contact = icon_button("avatar-default-symbolic", "Open Contact");
+    let contact = icon_button("avatar-default-symbolic", t("contacts.open"));
     let (address, open) = (person.address.clone(), actions.contact.clone());
     contact.connect_clicked(move |_| open(&address));
     row.append(&contact);
     let write = icon_button(
         "document-edit-symbolic",
-        &format!("New Message to {}", person.address),
+        &tf("chat.newMessageTo", &[("email", &person.address)]),
     );
     write.add_css_class("on-hover");
     let (name, address, writing) = (
@@ -273,7 +271,7 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
         menu_box.append(&button);
         button
     };
-    let open_item = item("avatar-default-symbolic", "Open Contact");
+    let open_item = item("avatar-default-symbolic", t("contacts.open"));
     let (address, open, closing) = (
         person.address.clone(),
         actions.contact.clone(),
@@ -287,7 +285,7 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
     });
     let with_item = item(
         "system-search-symbolic",
-        &format!("View Messages with {}", person.name),
+        &tf("chat.viewMessagesWith", &[("name", &person.name)]),
     );
     let (address, finding, closing) = (
         person.address.clone(),
@@ -300,7 +298,7 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
         }
         finding(&address);
     });
-    let copy_item = item("edit-copy-symbolic", "Copy Email Address");
+    let copy_item = item("edit-copy-symbolic", t("chat.copyEmailAddress"));
     let (address, tell, closing) = (
         person.address.clone(),
         actions.tell.clone(),
@@ -311,7 +309,7 @@ fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
             closing.popdown();
         }
         button.clipboard().set_text(&address);
-        tell("Address copied");
+        tell(t("common.copied"));
     });
     let click = gtk::GestureClick::builder().button(3).build();
     let shown = menu.downgrade();
@@ -429,7 +427,7 @@ fn picture(id: &str, file: &Value, actions: &Actions) -> gtk::Widget {
 }
 
 fn show_button(id: &str, actions: &Actions) -> gtk::Button {
-    let button = icon_button("find-location-symbolic", "Show in Conversation");
+    let button = icon_button("find-location-symbolic", t("chat.showInConversation"));
     let (id, show) = (id.to_string(), actions.show.clone());
     button.connect_clicked(move |_| show(&id));
     button

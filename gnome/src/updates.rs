@@ -2,6 +2,7 @@
 //! and it is downloaded and installed only when asked for.
 
 use super::here::{DISMISSED_UPDATE, UPDATE_CHECKS};
+use super::i18n::{because, t, tf};
 use super::server_profiles::ServerProfile;
 use super::update_install::{Asset, Channel, is_newer, offered, proxy_address, start_after_exit};
 use super::{Window, label};
@@ -90,13 +91,13 @@ impl Banner {
             .action_name("win.update-go")
             .build();
         let details = gtk::Button::builder()
-            .label("Details")
+            .label(t("updates.details"))
             .css_classes(["flat"])
             .action_name("win.update-details")
             .build();
         let close = gtk::Button::builder()
             .icon_name("window-close-symbolic")
-            .tooltip_text("Dismiss")
+            .tooltip_text(t("connectivity.dismiss"))
             .css_classes(["flat", "circular"])
             .action_name("win.update-dismiss")
             .build();
@@ -213,24 +214,24 @@ impl Updates {
 /// What the state is called, with the version it is about.
 fn title(state: State, version: &str, failed: bool) -> String {
     match state {
-        State::Idle => "Meron GNOME is up to date".into(),
-        State::Checking => "Checking for updates…".into(),
-        State::Available => format!("Meron GNOME {version} is available"),
-        State::Downloading => format!("Downloading Meron GNOME {version}…"),
-        State::Ready if failed => "Update failed".into(),
-        State::Ready => format!("Meron GNOME {version} is ready to install"),
-        State::Installing => "Installing…".into(),
-        State::Failed => "Update failed".into(),
+        State::Idle => t("updates.upToDate").into(),
+        State::Checking => t("updates.checking").into(),
+        State::Available => tf("updates.available", &[("version", &version)]),
+        State::Downloading => tf("updates.downloading", &[("version", &version)]),
+        State::Ready if failed => t("updates.failed").into(),
+        State::Ready => tf("updates.ready", &[("version", &version)]),
+        State::Installing => t("updates.installing").into(),
+        State::Failed => t("updates.failed").into(),
     }
 }
 
 /// What can be done about it.
 fn choice(state: State) -> Option<&'static str> {
     match state {
-        State::Idle => Some("Check Now"),
-        State::Available => Some("Download"),
-        State::Ready => Some("Restart and Install"),
-        State::Failed => Some("Try Again"),
+        State::Idle => Some(t("updates.check")),
+        State::Available => Some(t("updates.download")),
+        State::Ready => Some(t("updates.restartAndInstall")),
+        State::Failed => Some(t("updates.retry")),
         State::Checking | State::Downloading | State::Installing => None,
     }
 }
@@ -295,11 +296,8 @@ impl Window {
             return None;
         }
         let row = adw::SwitchRow::builder()
-            .title("Check for Updates Automatically")
-            .subtitle(
-                "Look for new releases in the background. Updates are never installed without \
-                 asking.",
-            )
+            .title(t("settings.updates.autoCheck"))
+            .subtitle(t("settings.updates.autoCheckHint"))
             .active(self.here.get(UPDATE_CHECKS) != false)
             .build();
         let w = Rc::downgrade(self);
@@ -339,8 +337,8 @@ impl Window {
             None => gio::ProxyResolver::default(),
         };
         self.updates.http.set_proxy_resolver(Some(&resolver));
-        let message = soup::Message::new("GET", url)
-            .map_err(|_| "The update's address isn't valid".to_string())?;
+        let message =
+            soup::Message::new("GET", url).map_err(|_| t("updates.damaged").to_string())?;
         let stream = self
             .updates
             .http
@@ -349,7 +347,7 @@ impl Window {
             .map_err(|err| err.message().to_string())?;
         match message.status_code() {
             200 => Ok(stream),
-            status => Err(format!("The server answered with {status}")),
+            status => Err(format!("HTTP {status}")),
         }
     }
 
@@ -409,7 +407,7 @@ impl Window {
             }
             manifest.extend_from_slice(&bytes);
             if manifest.len() > 1024 * 1024 {
-                return Err("The release's description is too long".into());
+                return Err(t("updates.damaged").into());
             }
         }
     }
@@ -438,7 +436,7 @@ impl Window {
     /// The file, once it is all there and the one the release tells of.
     async fn download(&self, asset: &Asset) -> Result<PathBuf, String> {
         let folder = self.core.profile.updates();
-        let said = |err: std::io::Error| format!("Couldn't save the update: {err}");
+        let said = |err: std::io::Error| because(t("mobile.android.fileSaveFailed"), &err);
         std::fs::create_dir_all(&folder).map_err(said)?;
         let path = folder.join("update");
         let mut file = std::fs::File::create(&path).map_err(said)?;
@@ -461,7 +459,7 @@ impl Window {
             self.show_update_state();
         }
         if had != asset.size || sum.string().as_deref() != Some(asset.sha256.as_str()) {
-            return Err("The download isn't the file the release tells of".into());
+            return Err(t("updates.damaged").into());
         }
         Ok(path)
     }
@@ -475,7 +473,7 @@ impl Window {
         let w = self.clone();
         glib::spawn_future_local(async move {
             let replaced = gio::spawn_blocking(move || channel.replace(&payload)).await;
-            match replaced.unwrap_or_else(|_| Err("The installation broke off".into())) {
+            match replaced.unwrap_or_else(|_| Err(t("updates.failed").into())) {
                 Ok(()) => {
                     w.updates.restart.set(true);
                     w.quit();
@@ -500,7 +498,8 @@ impl Window {
             self.updates.restart.set(false);
             return;
         }
-        if self.updates.restart.replace(false) {
+        // Nor is there a new version where only the language was changed.
+        if self.updates.restart.replace(false) && self.updates.payload.borrow().is_some() {
             self.set_update_state(State::Ready, "");
         }
     }
@@ -535,7 +534,7 @@ impl Window {
             .css_classes(["error", "caption"])
             .build();
         let by_hand = gtk::Button::builder()
-            .label("Download Manually")
+            .label(t("updates.downloadManually"))
             .css_classes(["flat"])
             .halign(gtk::Align::Center)
             .build();
@@ -566,7 +565,7 @@ impl Window {
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&content));
         let dialog = adw::Dialog::builder()
-            .title("Updates")
+            .title(t("updates.checkForUpdates"))
             .content_width(460)
             .child(&view)
             .build();
@@ -606,8 +605,7 @@ impl Window {
         let page = u.page.borrow();
         let Some(page) = &*page else { return };
         if u.managed {
-            page.row
-                .set_title("Updates for this build are handled by your package manager.");
+            page.row.set_title(t("updates.managedExternally"));
             for part in [
                 page.spinner.upcast_ref::<gtk::Widget>(),
                 page.go.upcast_ref(),
@@ -624,9 +622,9 @@ impl Window {
         let downloading = state == State::Downloading;
         page.row.set_subtitle(&if downloading {
             let had = glib::format_size(u.downloaded.get());
-            format!("{had} of {}", glib::format_size(size))
+            format!("{had} / {}", glib::format_size(size))
         } else {
-            format!("You have {VERSION}")
+            tf("about.version", &[("version", &VERSION)])
         });
         page.spinner
             .set_visible(matches!(state, State::Checking | State::Installing));

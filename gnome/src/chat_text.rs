@@ -3,6 +3,7 @@
 //! it is uncovered.
 
 use super::chats::has_style;
+use super::i18n::t;
 use super::str_of;
 use adw::prelude::*;
 use gtk::glib;
@@ -168,7 +169,8 @@ fn run_markup(run: &Value, names: bool, uncovered: bool, people: &mut People) ->
             .map(|c| if c.is_whitespace() { c } else { '▒' })
             .collect();
         return format!(
-            "<a href=\"{SPOILER}\" title=\"Hidden text. Click to show it.\">{hidden}</a>"
+            "<a href=\"{SPOILER}\" title=\"{}\">{hidden}</a>",
+            glib::markup_escape_text(t("chats.spoiler"))
         );
     }
     let actor = str_of(run, "actor");
@@ -253,7 +255,7 @@ fn code_block(text: &str) -> gtk::Overlay {
         .build();
     let copy = gtk::Button::builder()
         .icon_name("edit-copy-symbolic")
-        .tooltip_text("Copy")
+        .tooltip_text(t("common.copy"))
         .halign(gtk::Align::End)
         .valign(gtk::Align::Start)
         .css_classes(["flat", "chat-copy"])

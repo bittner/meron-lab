@@ -15,6 +15,7 @@
 //! A core that ends by itself can be started again (see `restart`): calls go
 //! to the new one from then on.
 
+use super::i18n::t;
 use super::server::Server;
 use super::server_calls::is_local;
 use super::server_profiles::ServerProfiles;
@@ -155,7 +156,7 @@ impl Core {
             _ => self
                 .profile
                 .media_file(key)
-                .ok_or_else(|| "This attachment isn't available".into()),
+                .ok_or_else(|| t("mobile.status.attachmentNotCached").into()),
         }
     }
 
@@ -188,13 +189,13 @@ impl Core {
             if let Err(err) = writeln!(stdin, "{line}").and_then(|_| stdin.flush()) {
                 running.pending.lock().unwrap().remove(&id);
                 eprintln!("meron-gnome: {method}: {err}");
-                return Err("the mail engine stopped".into());
+                return Err(t("gnome.engine.stopped").into());
             }
         }
         response
             .recv()
             .await
-            .map_err(|_| "the mail engine stopped".to_string())?
+            .map_err(|_| t("gnome.engine.stopped").to_string())?
     }
 }
 
@@ -260,7 +261,7 @@ impl Running {
             // The core is gone: fail whatever is still waiting, and say so.
             up.close();
             for (_, reply) in reader_pending.lock().unwrap().drain() {
-                let _ = reply.send_blocking(Err("the mail engine stopped".into()));
+                let _ = reply.send_blocking(Err(t("gnome.engine.stopped").into()));
             }
             let _ = announce.send_blocking((STOPPED.to_string(), Value::Null));
         });
@@ -295,6 +296,8 @@ pub struct Profile {
     /// The GNOME app's window size (see window_state.rs), apart from the
     /// desktop app's window.json, which shares the folder.
     pub window_state: PathBuf,
+    /// The language last chosen (see i18n.rs), known before the core is asked.
+    pub language: PathBuf,
 }
 
 /// The `/media/<kind>/…` files kept in `user_media`.
@@ -310,6 +313,7 @@ impl Profile {
             secure_media: dir.join("secure-media"),
             user_media: dir.join("media"),
             window_state: dir.join("gnome-window.json"),
+            language: dir.join("gnome-language"),
         }
     }
 
@@ -327,6 +331,7 @@ impl Profile {
         Profile {
             user_media: config.join(name).join("media"),
             window_state: config.join(name).join("gnome-window.json"),
+            language: config.join(name).join("gnome-language"),
             db: config.join(name).join("meron.db"),
             media: cache.join(name).join("attachments"),
             secure_media: runtime.join(name).join("secure-media"),
@@ -563,6 +568,7 @@ echo '{"id":2,"result":"listed"}'
             secure_media: "/run/secure-media".into(),
             user_media: "/config/media".into(),
             window_state: "/config/gnome-window.json".into(),
+            language: "/config/gnome-language".into(),
         };
         assert_eq!(
             profile.media_file("avatars/ann-x-com/a.png"),

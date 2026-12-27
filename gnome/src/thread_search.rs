@@ -4,6 +4,7 @@
 //! before. The match it is on shows: a folded message opens for it (see
 //! fold), and so does a folded quote.
 
+use super::i18n::t;
 use crate::fold::{Bodies, FoldBox};
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -672,12 +673,12 @@ const PAGE_SEARCH_SCRIPT: &str = r#"
 /// folds out into the field, with the count, the steps, and a way out.
 pub fn search_field(search: &Rc<ThreadSearch>) -> gtk::Box {
     let open = gtk::Button::from_icon_name("system-search-symbolic");
-    open.set_tooltip_text(Some("Search in Conversation"));
+    open.set_tooltip_text(Some(t("chat.searchThread")));
     open.add_css_class("flat");
     open.add_css_class("circular");
 
     let entry = gtk::SearchEntry::builder()
-        .placeholder_text("Search in Conversation")
+        .placeholder_text(t("chat.searchThread"))
         .width_chars(18)
         .valign(gtk::Align::Center)
         .build();
@@ -693,8 +694,8 @@ pub fn search_field(search: &Rc<ThreadSearch>) -> gtk::Box {
         button.set_sensitive(false);
         button
     };
-    let previous = step("go-up-symbolic", "Previous Match (Shift+Enter)");
-    let next = step("go-down-symbolic", "Next Match (Enter)");
+    let previous = step("go-up-symbolic", t("chat.previousMatch"));
+    let next = step("go-down-symbolic", t("chat.nextMatch"));
     let field = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     field.append(&entry);
     field.append(&count);

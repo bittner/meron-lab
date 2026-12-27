@@ -4,6 +4,7 @@
 //! quote's with "> ". So the plain text that goes out beside the formatting is
 //! what was written, and only marks on the letters are kept apart from it.
 
+use super::i18n::{fill_in, t, with_keys};
 use super::{Window, ask};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -790,24 +791,48 @@ impl Rich {
             line
         };
         for (name, icon, tooltip) in [
-            (BOLD, "format-text-bold-symbolic", "Bold (Ctrl+B)"),
-            (ITALIC, "format-text-italic-symbolic", "Italic (Ctrl+I)"),
+            (
+                BOLD,
+                "format-text-bold-symbolic",
+                with_keys("composer.toolbar.bold", "Ctrl+B"),
+            ),
+            (
+                ITALIC,
+                "format-text-italic-symbolic",
+                with_keys("composer.toolbar.italic", "Ctrl+I"),
+            ),
             (
                 UNDERLINE,
                 "format-text-underline-symbolic",
-                "Underline (Ctrl+U)",
+                with_keys("composer.toolbar.underline", "Ctrl+U"),
             ),
             (
                 STRIKE,
                 "format-text-strikethrough-symbolic",
-                "Strikethrough",
+                t("composer.toolbar.strikethrough").to_string(),
             ),
-            ("", "", ""),
-            (HEADING, "", "Heading"),
-            ("bullets", "view-list-bullet-symbolic", "Bullet List"),
-            ("numbers", "view-list-ordered-symbolic", "Numbered List"),
-            ("quote", "format-indent-more-symbolic", "Quote"),
-            (LINK, "insert-link-symbolic", "Link (Ctrl+K)"),
+            ("", "", String::new()),
+            (HEADING, "", t("composer.toolbar.heading").to_string()),
+            (
+                "bullets",
+                "view-list-bullet-symbolic",
+                t("composer.toolbar.bulletList").to_string(),
+            ),
+            (
+                "numbers",
+                "view-list-ordered-symbolic",
+                t("composer.toolbar.numberedList").to_string(),
+            ),
+            (
+                "quote",
+                "format-indent-more-symbolic",
+                t("composer.toolbar.quote").to_string(),
+            ),
+            (
+                LINK,
+                "insert-link-symbolic",
+                with_keys("composer.toolbar.link", "Ctrl+K"),
+            ),
         ] {
             if name.is_empty() {
                 self.bar.append(&spacer());
@@ -840,13 +865,13 @@ impl Rich {
             .build();
         let hint = gtk::Box::new(gtk::Orientation::Vertical, 6);
         hint.append(&super::label(
-            "Type these and they format as you write",
+            t("composer.toolbar.markdownHint"),
             &["dim-label", "caption"],
         ));
         hint.append(&typed);
         let help = gtk::MenuButton::builder()
             .icon_name("help-about-symbolic")
-            .tooltip_text("Markdown")
+            .tooltip_text(t("composer.toolbar.markdown"))
             .css_classes(["flat"])
             .halign(gtk::Align::End)
             .hexpand(true)
@@ -1221,7 +1246,9 @@ impl Rich {
         let had = buffer.text(&from, &to, false).to_string();
         let (from, to) = (from.offset(), to.offset());
         let old = here.map(|(link, _, _)| link);
-        let text = adw::EntryRow::builder().title("Text").build();
+        let text = adw::EntryRow::builder()
+            .title(t("composer.link.text"))
+            .build();
         // One line can't hold several: they stay as they are.
         let several = had.contains('\n');
         if several {
@@ -1230,7 +1257,7 @@ impl Rich {
             text.set_text(&had);
         }
         let address = adw::EntryRow::builder()
-            .title("Link Address")
+            .title(t("composer.link.url"))
             .text(old.as_deref().unwrap_or_default())
             .input_purpose(gtk::InputPurpose::Url)
             .build();
@@ -1243,7 +1270,7 @@ impl Rich {
             let link = address_of(&to_where.text());
             let text = typed.text().to_string();
             let done = match link {
-                None => Err("Type an address, such as https://example.org".to_string()),
+                None => Err(fill_in("composer.link.url")),
                 Some(link) => {
                     if let Some(this) = this.upgrade() {
                         let text = if text.trim().is_empty() {
@@ -1259,10 +1286,16 @@ impl Rich {
             };
             async move { done }
         };
-        let action = if old.is_some() { "Save" } else { "Add" };
-        let (dialog, _) = crate::feeds::form("Link", action, &[&group], send);
+        let action = if old.is_some() {
+            t("buttons.save")
+        } else {
+            t("common.add")
+        };
+        let (dialog, _) = crate::feeds::form(t("composer.toolbar.link"), action, &[&group], send);
         if old.is_some() {
-            let remove = adw::ButtonRow::builder().title("Remove Link").build();
+            let remove = adw::ButtonRow::builder()
+                .title(t("composer.link.remove"))
+                .build();
             remove.add_css_class("destructive-action");
             let (this, closing) = (Rc::downgrade(self), dialog.downgrade());
             remove.connect_activated(move |_| {
@@ -1398,9 +1431,9 @@ impl Window {
             .build();
         let say = |switch: &gtk::ToggleButton| {
             switch.set_tooltip_text(Some(if switch.is_active() {
-                "Switch to Plain Text"
+                t("composer.actions.switchToPlainText")
             } else {
-                "Switch to Formatted Text"
+                t("composer.actions.switchToRichText")
             }));
         };
         say(&switch);
@@ -1420,9 +1453,9 @@ impl Window {
             }
             let switch = switch.clone();
             glib::spawn_future_local(async move {
-                let title = "Switch to Plain Text?";
-                let body = "The message loses its formatting.";
-                if ask::confirm(&w.front(), title, body, "_Switch", true).await {
+                let title = t("composer.actions.switchToPlainText");
+                let body = t("composer.losesFormatting");
+                if ask::confirm(&w.front(), title, body, t("common.change"), true).await {
                     rich.set_on(false);
                 } else {
                     switch.set_active(true);

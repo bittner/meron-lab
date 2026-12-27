@@ -1,6 +1,7 @@
 //! Recording a voice message. GStreamer's own `gst-launch-1.0` does it: GTK
 //! plays sound with GStreamer already, but has nothing to record with.
 
+use crate::i18n::t;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::os::unix::process::CommandExt;
@@ -129,7 +130,7 @@ impl Recording {
         folder: &Path,
         ended: impl FnOnce() + 'static,
     ) -> Result<Rc<Recording>, String> {
-        let kind = kind().ok_or("Recording needs GStreamer’s tools and an AAC or Opus encoder")?;
+        let kind = kind().ok_or(t("composer.voiceNote.failed"))?;
         let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
         // In a folder of its own: another may begin within the same second.
         let folder = folder.join(glib::uuid_string_random());
@@ -216,12 +217,12 @@ impl Recording {
             // SAFETY: as in `interrupt`.
             unsafe { libc::kill(self.pid, libc::SIGKILL) };
             remove(&self.path);
-            return Err("The recording couldn’t be finished".into());
+            return Err(t("composer.voiceNote.failed").into());
         }
         // Without its end, a file cut short can't be played.
         if !std::fs::metadata(&self.path).is_ok_and(|file| file.len() > 0) {
             remove(&self.path);
-            return Err("Couldn’t record. Is a microphone connected?".into());
+            return Err(t("composer.voiceNote.failed").into());
         }
         Ok(Voice {
             path: self.path.clone(),

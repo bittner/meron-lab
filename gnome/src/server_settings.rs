@@ -2,6 +2,7 @@
 //! of this computer's mail, and what follows from one being open: its events,
 //! and being signed out by it.
 
+use super::i18n::{because, t, tf};
 use super::server::{self, Server};
 use super::server_profiles::{ServerProfile, ServerProfiles, SignedIn, in_the_clear, normalized};
 use super::settings::SettingsDialog;
@@ -23,7 +24,7 @@ fn whereabouts(profile: &ServerProfile) -> String {
     let at = profile.url.strip_prefix("https://").unwrap_or(&profile.url);
     let who = &profile.signed_in_as;
     if profile.token_key.is_empty() {
-        format!("Signed out · {who} · {at}")
+        format!("{} · {who} · {at}", t("profiles.signedOutLabel"))
     } else {
         format!("{who} · {at}")
     }
@@ -42,16 +43,16 @@ impl Window {
     /// What the mail and events kept with no other account's are called.
     pub fn kept_here(&self) -> &'static str {
         if self.server().is_some() {
-            "On the Server"
+            t("profiles.onServer")
         } else {
-            "On This Computer"
+            t("accounts.local.subtitle")
         }
     }
 
     // feature: app.server
     pub fn servers_page(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Servers")
+            .title(t("settings.account.serverTitle"))
             .name("servers")
             .icon_name("network-server-symbolic")
             .build();
@@ -82,31 +83,28 @@ impl Window {
 
     fn servers_list(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Mail to Open")
-            .description(
-                "A Meron server keeps your accounts and mail for all your devices. The app shows \
-                 one of these at a time, and starts again to open another.",
-            )
+            .title(t("profiles.switch"))
+            .description(t("profiles.intro"))
             .build();
         let open = self.server().map(|server| server.profile.id.clone());
         let check = |row: &adw::ActionRow, id: Option<&str>| {
             let mark = gtk::Image::builder()
                 .icon_name("object-select-symbolic")
-                .tooltip_text("Open")
+                .tooltip_text(t("profiles.open"))
                 .visible(open.as_deref() == id)
                 .build();
             row.add_suffix(&mark);
         };
         let here = adw::ActionRow::builder()
-            .title("This Computer")
-            .subtitle("Accounts you added in this app")
+            .title(t("sync.thisDevice"))
+            .subtitle(t("profiles.localHint"))
             .activatable(open.is_some())
             .build();
         check(&here, None);
         let w = Rc::downgrade(self);
         here.connect_activated(move |_| {
             if let Some(w) = w.upgrade() {
-                w.offer_opening("", "This Computer's Mail");
+                w.offer_opening("", t("profiles.local"));
             }
         });
         group.add(&here);
@@ -142,18 +140,18 @@ impl Window {
             };
             row.add_suffix(&ask::menu(
                 "view-more-symbolic",
-                "Server Actions",
+                t("common.more"),
                 vec![
                     (
-                        "Rename…",
+                        t("folders.rename.confirmButton"),
                         choice(|w, dialog, of| w.rename_server(dialog, of)),
                     ),
                     (
-                        "Sign In Again…",
+                        t("chats.signInAgain"),
                         choice(|w, dialog, of| w.sign_in_to_server(dialog.as_dialog(), Some(of))),
                     ),
                     (
-                        "Sign Out and Remove…",
+                        t("profiles.signOut"),
                         choice(|w, dialog, of| w.remove_server(dialog, of)),
                     ),
                 ],
@@ -172,7 +170,7 @@ impl Window {
             group.add(&row);
         }
         let add = adw::ButtonRow::builder()
-            .title("Sign In to a Server…")
+            .title(t("profiles.addServer"))
             .start_icon_name("list-add-symbolic")
             .build();
         let (w, dialog) = (Rc::downgrade(self), dialog.downgrade());
@@ -193,11 +191,10 @@ impl Window {
     }
 
     fn offer_opening(self: &Rc<Self>, id: &str, name: &str) {
-        let (w, id, title) = (self.clone(), id.to_string(), format!("Open {name}?"));
+        let (w, id, title) = (self.clone(), id.to_string(), name.to_string());
         glib::spawn_future_local(async move {
-            let body = "Meron closes and starts again to open it. What you are writing is saved \
-                        as drafts first.";
-            if ask::confirm(&w.front(), &title, body, "_Open", false).await {
+            let body = t("gnome.server.openHint");
+            if ask::confirm(&w.front(), &title, body, t("profiles.open"), false).await {
                 w.open_server(&id);
             }
         });
@@ -220,7 +217,15 @@ impl Window {
         let (w, dialog, profile) = (self.clone(), dialog.clone(), profile.clone());
         glib::spawn_future_local(async move {
             let old = profile.title();
-            let name = ask::text(dialog.as_dialog(), "Rename", "", "Name", &old, "_Rename").await;
+            let name = ask::text(
+                dialog.as_dialog(),
+                t("folders.rename.confirmButton"),
+                "",
+                t("contacts.editorName"),
+                &old,
+                t("folders.rename.confirmButton"),
+            )
+            .await;
             let Some(name) = name else { return };
             if let Err(err) = w.server_profiles().rename(&profile.id, &name) {
                 w.say_in_front(&err);
@@ -232,14 +237,18 @@ impl Window {
     fn remove_server(self: &Rc<Self>, dialog: &SettingsDialog, profile: &ServerProfile) {
         let (w, dialog, profile) = (self.clone(), dialog.clone(), profile.clone());
         glib::spawn_future_local(async move {
-            let title = format!("Sign Out of {}?", profile.title());
+            let title = t("settings.signOut.title");
+            let body = tf("profiles.signOutConfirm", &[("server", &profile.title())]);
             let is_open = w.server().is_some_and(|open| open.profile.id == profile.id);
-            let body = if is_open {
-                "Your mail stays on the server. Meron starts again with this computer's mail."
-            } else {
-                "Your mail stays on the server."
-            };
-            if !ask::confirm(dialog.as_dialog(), &title, body, "_Sign Out", true).await {
+            if !ask::confirm(
+                dialog.as_dialog(),
+                title,
+                &body,
+                t("settings.signOut.title"),
+                true,
+            )
+            .await
+            {
                 return;
             }
             if is_open {
@@ -287,14 +296,16 @@ impl Window {
         known: Option<&ServerProfile>,
     ) {
         let address = adw::EntryRow::builder()
-            .title("Server Address")
+            .title(t("profiles.serverAddress"))
             .input_purpose(gtk::InputPurpose::Url)
             .build();
-        let name = adw::EntryRow::builder().title("Email or User Name").build();
-        let password = adw::PasswordEntryRow::builder().title("Password").build();
-        let who = adw::PreferencesGroup::builder()
-            .description("As on the server's web page")
+        let name = adw::EntryRow::builder()
+            .title(t("profiles.userName"))
             .build();
+        let password = adw::PasswordEntryRow::builder()
+            .title(t("accounts.fields.password"))
+            .build();
+        let who = adw::PreferencesGroup::builder().description("").build();
         for row in [
             address.upcast_ref::<gtk::Widget>(),
             name.upcast_ref(),
@@ -308,12 +319,16 @@ impl Window {
         }
         let w = self.clone();
         let (at, user, secret) = (address.clone(), name.clone(), password.clone());
-        let (form, done) =
-            crate::feeds::form("Sign In to a Server", "Sign In", &[&who], move || {
+        let (form, done) = crate::feeds::form(
+            t("profiles.addServer"),
+            t("sync.account.signIn"),
+            &[&who],
+            move || {
                 let w = w.clone();
                 let (at, user, secret) = (at.text(), user.text(), secret.text());
                 async move { w.sign_in_at(&at, user.trim(), &secret).await }
-            });
+            },
+        );
         let ready = {
             let done = done.downgrade();
             let rows = (address.clone(), name.clone(), password.clone());
@@ -351,10 +366,9 @@ impl Window {
     ) -> Result<(), String> {
         let url = normalized(address)?;
         if in_the_clear(&url) {
-            let body = "Others on the network can read your password and mail on their way to \
-                        this address. Use one that starts with https:// if there is one.";
-            let title = "Sign In Without Encryption?";
-            if !ask::confirm(&self.front(), title, body, "_Sign In", true).await {
+            let body = t("profiles.plainHttp");
+            let title = t("sync.account.signIn");
+            if !ask::confirm(&self.front(), title, body, t("sync.account.signIn"), true).await {
                 return Err(String::new());
             }
         }
@@ -389,7 +403,7 @@ impl Window {
             Ok(kept) => kept,
             Err(err) => {
                 server::sign_out(&url, &token).await;
-                return Err(format!("The sign-in couldn't be kept: {err}"));
+                return Err(because(t("mobile.android.fileSaveFailed"), &err));
             }
         };
         server::keep_info(self.core.profile.folder(), &profile.id, &said);
@@ -456,20 +470,20 @@ impl Window {
             core.profile.forget_server_files(&profile.token_key);
         });
         let profile = server.profile.clone();
-        let title = format!("Signed Out of {}", profile.title());
+        let title = tf("profiles.signedOut", &[("server", &profile.title())]);
         let body = if detail["reason"] == "no_token" {
-            "The sign-in to this server isn't in this computer's keyring anymore."
+            t("profiles.passwordAgain")
         } else {
-            "The server ended this app's sign-in. Your mail is still there."
+            t("gnome.server.signedOut")
         };
-        let here = startup::button("Open _This Computer's Mail", false);
+        let here = startup::button(t("profiles.local"), false);
         let w = Rc::downgrade(self);
         here.connect_clicked(move |_| {
             if let Some(w) = w.upgrade() {
                 w.open_server("");
             }
         });
-        let again = startup::button("_Sign In Again…", true);
+        let again = startup::button(t("chats.signInAgain"), true);
         let w = Rc::downgrade(self);
         again.connect_clicked(move |_| {
             if let Some(w) = w.upgrade() {

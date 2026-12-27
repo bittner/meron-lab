@@ -2,6 +2,7 @@
 //! what each shows and looks like, and what dropping a card on a column does.
 
 use super::chat_sources::{Source, chat_account_of, is_chat};
+use super::i18n::{Msg, because, msg, t, tf};
 use super::{FOLDERS, Folder, Window, ask, folders, is_feeds, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -15,7 +16,7 @@ const LOCK_SCROLL: &str = "kanban_lock_scroll";
 const MINIMIZED: &str = "kanban_minimized_columns";
 
 /// What a board is called until it is named.
-const NAME: &str = "Kanban board";
+const NAME: Msg = msg("kanban.board.defaultName");
 
 /// The account of a column that spans every account.
 const UNIFIED: &str = "unified";
@@ -143,7 +144,7 @@ fn known(stored: &Value) -> Option<Vec<Value>> {
         let mut board = board.clone();
         let name = str_of(&board, "name");
         let name = name.trim();
-        board["name"] = json!(if name.is_empty() { NAME } else { name });
+        board["name"] = json!(if name.is_empty() { NAME.t() } else { name });
         let mut kept: Vec<ColumnSpec> = Vec::new();
         for column in columns(&board) {
             if !kept.contains(&column) {
@@ -222,7 +223,7 @@ pub enum Dropped {
     Refused(&'static str),
 }
 
-const NO_SEARCH: &str = "This column only shows what its search finds. Drop on a folder's column";
+const NO_SEARCH: Msg = msg("kanban.drop.savedSearchTarget");
 
 /// As Meron decides it. `copy` is a drag with Ctrl held; feeds have no
 /// copies, so theirs moves all the same.
@@ -237,9 +238,7 @@ pub fn dropped(
         return Dropped::Nothing;
     }
     if target.of_chats() {
-        return Dropped::Refused(
-            "Chats stay in their own service, so mail can't be moved into this column",
-        );
+        return Dropped::Refused(t("kanban.drop.chatTarget"));
     }
     let account = |id: &str| accounts.iter().find(|account| str_of(account, "id") == id);
     let feeds = |id: &str| account(id).is_some_and(is_feeds);
@@ -250,7 +249,7 @@ pub fn dropped(
             return Dropped::Nothing;
         }
         if feeds(&card.account) {
-            return Dropped::Refused("Feeds can only move to another feed account");
+            return Dropped::Refused(t("kanban.drop.feedToMail"));
         }
         // Where the column would never list it: a tag search skips mail
         // thrown away.
@@ -260,7 +259,7 @@ pub fn dropped(
             target.account == card.account
         };
         if !listed || card.role == "trash" || card.role == "junk" {
-            return Dropped::Refused(NO_SEARCH);
+            return Dropped::Refused(NO_SEARCH.t());
         }
         return Dropped::Tag {
             add: Some(tag),
@@ -268,10 +267,10 @@ pub fn dropped(
         };
     }
     if target.unified() {
-        return Dropped::Refused("This column spans every account. Drop on one account's column");
+        return Dropped::Refused(t("kanban.drop.unifiedTarget"));
     }
     if target.query.is_some() {
-        return Dropped::Refused(NO_SEARCH);
+        return Dropped::Refused(NO_SEARCH.t());
     }
     if there {
         return match source_tag {
@@ -283,8 +282,8 @@ pub fn dropped(
         };
     }
     match (feeds(&card.account), feeds(&target.account)) {
-        (true, false) => Dropped::Refused("Feeds can only move to another feed account"),
-        (false, true) => Dropped::Refused("Mail can't move to a feed account"),
+        (true, false) => Dropped::Refused(t("kanban.drop.feedToMail")),
+        (false, true) => Dropped::Refused(t("kanban.drop.mailToFeed")),
         (false, false) if copy => Dropped::Copy,
         _ => Dropped::Move { untag: source_tag },
     }
@@ -369,7 +368,7 @@ impl Window {
         }
         let mut boards = self.board.boards.borrow_mut();
         if boards.is_empty() {
-            boards.push(new_board(NAME, &shown));
+            boards.push(new_board(NAME.t(), &shown));
         } else {
             set_columns(&mut boards[0], &shown);
         }
@@ -466,8 +465,15 @@ impl Window {
     pub fn new_board(self: &Rc<Self>) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let Some(name) =
-                ask::text(&w.window, "Add Kanban Board", "", "Name", NAME, "Create").await
+            let Some(name) = ask::text(
+                &w.window,
+                t("kanban.actions.addBoard"),
+                "",
+                t("kanban.board.name"),
+                NAME.t(),
+                t("settings.calendars.create"),
+            )
+            .await
             else {
                 return;
             };
@@ -499,9 +505,10 @@ impl Window {
         id: &str,
     ) -> bool {
         let name = self.board_of(id).map(|board| str_of(&board, "name"));
-        let title = format!("Delete {}?", name.unwrap_or_default());
-        let body = "Its columns go with it. No mail is deleted.";
-        let sure = ask::confirm(over, &title, body, "_Delete", true).await;
+        let name = name.unwrap_or_default();
+        let title = tf("folders.delete.confirmTitle", &[("folder", &name)]);
+        let body = tf("kanban.board.deleteMessage", &[("name", &name)]);
+        let sure = ask::confirm(over, &title, &body, t("buttons.delete"), true).await;
         if sure {
             self.delete_board(id);
         }
@@ -755,7 +762,7 @@ impl Window {
             return;
         };
         let dialog = adw::PreferencesDialog::builder()
-            .title("Board Settings")
+            .title(t("kanban.board.settings"))
             .search_enabled(false)
             .content_width(480)
             .build();
@@ -788,7 +795,7 @@ impl Window {
         let group = adw::PreferencesGroup::new();
 
         let name = adw::EntryRow::builder()
-            .title("Name")
+            .title(t("kanban.board.name"))
             .text(str_of(board, "name"))
             .show_apply_button(true)
             .build();
@@ -841,15 +848,18 @@ impl Window {
             async { true }
         }));
         let set = look("wallpaper");
-        group.add(
-            &self.wallpaper_choice("Background", &id, &board["wallpaper"], move |chosen| {
+        group.add(&self.wallpaper_choice(
+            t("theme.fields.background"),
+            &id,
+            &board["wallpaper"],
+            move |chosen| {
                 set(chosen);
                 async { true }
-            }),
-        );
+            },
+        ));
         let badge = adw::SwitchRow::builder()
-            .title("Show Unread Count")
-            .subtitle("On the board's icon, for the folders it shows")
+            .title(t("settings.appearance.showUnreadAccountBadge"))
+            .subtitle(t("kanban.board.showUnreadBadgeHint"))
             .active(board["showUnreadBadge"] == true)
             .build();
         let (set, w) = (look("showUnreadBadge"), Rc::downgrade(self));
@@ -862,11 +872,11 @@ impl Window {
         group.add(&badge);
 
         let place = adw::ActionRow::builder()
-            .title("Place Among the Boards")
+            .title(t("common.dragToReorder"))
             .build();
         for (icon, tooltip, step) in [
-            ("go-up-symbolic", "Move Up", -1),
-            ("go-down-symbolic", "Move Down", 1),
+            ("go-up-symbolic", t("rules.moveUp"), -1),
+            ("go-down-symbolic", t("rules.moveDown"), 1),
         ] {
             let button = gtk::Button::builder()
                 .icon_name(icon)
@@ -889,7 +899,9 @@ impl Window {
         group.add(&place);
 
         let end = adw::PreferencesGroup::new();
-        let delete = adw::ButtonRow::builder().title("Delete Board…").build();
+        let delete = adw::ButtonRow::builder()
+            .title(t("kanban.board.delete"))
+            .build();
         delete.add_css_class("destructive-action");
         let (w, over) = (Rc::downgrade(self), over.downgrade());
         delete.connect_activated(move |_| {
@@ -933,7 +945,7 @@ impl Window {
         });
         // Nothing found to move is told as an answer, not as an error.
         let some = |result: Value, key: &str| match result[key].as_i64() {
-            Some(..=0) => Err("its messages weren't found".to_string()),
+            Some(..=0) => Err(t("kanban.move.noMatchingMessages").to_string()),
             _ => Ok(()),
         };
         let done = match &what {
@@ -943,7 +955,9 @@ impl Window {
                 result.map(|_| String::new())
             }
             Dropped::Copy => match self.core.call("mail.copy", place).await {
-                Ok(result) => some(result, "copied").map(|()| format!("Copied to {name}")),
+                Ok(result) => {
+                    some(result, "copied").map(|()| tf("common.copiedTo", &[("place", &name)]))
+                }
                 Err(err) => Err(err),
             },
             Dropped::Move { .. } if feeds => {
@@ -954,7 +968,7 @@ impl Window {
                     "folder": folder,
                 });
                 let result = self.core.call("rss.moveFeed", params).await;
-                result.map(|_| format!("Moved to {name}"))
+                result.map(|_| tf("common.movedTo", &[("place", &name)]))
             }
             Dropped::Move { untag } => {
                 // First, while the conversation still has this ID.
@@ -972,7 +986,7 @@ impl Window {
                 if moved.is_err() && untag.is_some() {
                     let _ = self.core.call("mail.setTags", tags(untag, &None)).await;
                 }
-                moved.map(|()| format!("Moved to {name}"))
+                moved.map(|()| tf("common.movedTo", &[("place", &name)]))
             }
         };
         match done {
@@ -985,7 +999,14 @@ impl Window {
                     self.say(&text);
                 }
             }
-            Err(err) => self.say(&format!("Couldn't drop it there: {err}")),
+            Err(err) => {
+                let failed = match what {
+                    Dropped::Copy => t("mail.toast.copyFailed"),
+                    Dropped::Tag { .. } => t("mobile.status.messageUpdateFailed"),
+                    _ => t("kanban.move.failed"),
+                };
+                self.say(&because(failed, &err));
+            }
         }
         self.reload_quiet();
     }
@@ -1011,7 +1032,7 @@ mod tests {
         ]);
         let boards = known(&stored).unwrap();
         assert_eq!(boards.len(), 1);
-        assert_eq!(boards[0]["name"], NAME);
+        assert_eq!(boards[0]["name"], NAME.t());
         // What another version keeps in it stays.
         assert_eq!(boards[0]["later"], 1);
         let shown = columns(&boards[0]);

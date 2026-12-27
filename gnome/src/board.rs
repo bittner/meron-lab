@@ -4,9 +4,11 @@
 
 use super::boards::{Card, ColumnSpec, Dropped, columns, dropped, one_line};
 use super::chat_sources::Source;
+use super::i18n::{because, t, tf};
 use super::more::Pager;
 use super::{
     FOLDER_FILTER_FROM, FOLDERS, Load, Target, Window, ask, folders, is_feeds, label, str_of,
+    unified_title,
 };
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -201,23 +203,29 @@ pub struct Board {
 /// settings. Returns the button and the width stepper's parts.
 fn board_menu() -> (gtk::MenuButton, gtk::Label, gtk::Button, gtk::Button) {
     let filter = gio::Menu::new();
-    filter.append(Some("Has Attachment"), Some("board.has-attachment"));
+    filter.append(
+        Some(t("filters.hasAttachment")),
+        Some("board.has-attachment"),
+    );
     let actions = gio::Menu::new();
     actions.append(
-        Some("Mark All Columns as Read"),
+        Some(t("kanban.actions.markAllColumnsRead")),
         Some("board.mark-all-read"),
     );
-    actions.append(Some("Add Column…"), Some("board.add-column"));
+    actions.append(
+        Some(t("kanban.actions.addColumn")),
+        Some("board.add-column"),
+    );
     let layout = gio::Menu::new();
     let width_item = gio::MenuItem::new(None, None);
     width_item.set_attribute_value("custom", Some(&"column-width".to_variant()));
     layout.append_item(&width_item);
     layout.append(
-        Some("Lock Scroll While Dragging"),
+        Some(t("settings.kanban.lockScroll")),
         Some("board.lock-scroll"),
     );
     let settings = gio::Menu::new();
-    settings.append(Some("Board Settings…"), Some("board.settings"));
+    settings.append(Some(t("kanban.board.settings")), Some("board.settings"));
     let menu = gio::Menu::new();
     for section in [&filter, &actions, &layout, &settings] {
         menu.append_section(None, section);
@@ -231,13 +239,13 @@ fn board_menu() -> (gtk::MenuButton, gtk::Label, gtk::Button, gtk::Button) {
         button.add_css_class("circular");
         button
     };
-    let narrower = stepper("list-remove-symbolic", "Narrower Columns");
-    let wider = stepper("list-add-symbolic", "Wider Columns");
+    let narrower = stepper("list-remove-symbolic", t("kanban.actions.narrowColumns"));
+    let wider = stepper("list-add-symbolic", t("kanban.actions.widenColumns"));
     let width_label = gtk::Label::new(None);
     width_label.add_css_class("numeric");
     width_label.set_width_chars(7);
     let name = gtk::Label::builder()
-        .label("Column Width")
+        .label(t("settings.kanban.columnWidth"))
         .xalign(0.0)
         .hexpand(true)
         .build();
@@ -252,7 +260,7 @@ fn board_menu() -> (gtk::MenuButton, gtk::Label, gtk::Button, gtk::Button) {
     popover.add_child(&row, "column-width");
     let button = gtk::MenuButton::builder()
         .icon_name("view-more-horizontal-symbolic")
-        .tooltip_text("Board Menu")
+        .tooltip_text(t("kanban.actions.boardOptions"))
         .popover(&popover)
         .valign(gtk::Align::Center)
         .build();
@@ -265,9 +273,9 @@ impl Board {
         let save = &self.search_field.options.save;
         save.set_sensitive(column);
         save.set_tooltip_text(Some(if column {
-            "Add a column showing what this search finds"
+            t("kanban.actions.saveSearchAsColumn")
         } else {
-            "Pick a folder's column under \"Search In\" first: a saved search lives in its folder"
+            t("kanban.actions.saveSearchNeedsColumn")
         }));
     }
 
@@ -292,7 +300,7 @@ impl Board {
     }
 
     pub fn new() -> Board {
-        let search_field = super::search::search_field("Search board");
+        let search_field = super::search::search_field(t("kanban.searchBoardAction"));
         let search = search_field.entry.clone();
         search_field.options.save.set_visible(true);
 
@@ -319,9 +327,9 @@ impl Board {
                 .css_classes(["flat"])
                 .build()
         };
-        let all = filter_button("meron-inbox-symbolic", "All");
-        let unread = filter_button("mail-unread-symbolic", "Unread");
-        let starred = filter_button("starred-symbolic", "Starred");
+        let all = filter_button("meron-inbox-symbolic", t("filters.all"));
+        let unread = filter_button("mail-unread-symbolic", t("filters.unread"));
+        let starred = filter_button("starred-symbolic", t("filters.starred"));
         unread.set_group(Some(&all));
         starred.set_group(Some(&all));
         all.set_active(true);
@@ -351,7 +359,7 @@ impl Board {
             .child(&add_list)
             .build();
         let add_filter = gtk::SearchEntry::builder()
-            .placeholder_text("Filter Folders")
+            .placeholder_text(t("folders.searchPlaceholder"))
             .visible(false)
             .build();
         add_filter.add_css_class("folder-filter");
@@ -360,7 +368,7 @@ impl Board {
         add_content.append(&add_scroll);
         let add_button = gtk::MenuButton::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("Add Column")
+            .tooltip_text(t("kanban.actions.addColumn"))
             .popover(&gtk::Popover::builder().child(&add_content).build())
             .valign(gtk::Align::Center)
             .halign(gtk::Align::Center)
@@ -412,7 +420,7 @@ impl Board {
             search,
             search_field,
             search_column: RefCell::default(),
-            scope_choice: gtk::DropDown::from_strings(&["All Columns"]),
+            scope_choice: gtk::DropDown::from_strings(&[t("kanban.searchScope.allColumns")]),
             columns_box,
             name,
             tile,
@@ -527,7 +535,7 @@ impl Window {
         let field = &self.board.search_field;
         self.wire_search_options(field);
         let label = gtk::Label::builder()
-            .label("Search In")
+            .label(t("search.searchIn"))
             .hexpand(true)
             .xalign(0.0)
             .build();
@@ -574,7 +582,7 @@ impl Window {
             .expect("options have a popover")
             .connect_show(move |_| {
                 let columns = w.board.columns.borrow();
-                let mut names = vec!["All Columns".to_string()];
+                let mut names = vec![t("kanban.searchScope.allColumns").to_string()];
                 names.extend(columns.iter().map(|column| w.column_place(&column.spec)));
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
                 let chosen = w.board.search_column.borrow().as_ref().and_then(|column| {
@@ -739,15 +747,18 @@ impl Window {
         glib::spawn_future_local(async move {
             for (method, params) in calls {
                 if let Err(err) = this.core.call(method, params).await {
-                    this.say(&format!("Couldn't mark it all as read: {err}"));
+                    this.say(&because(t("mobile.status.markAllReadFailed"), &err));
                     // Some of it may be.
                     return this.mail_changed();
                 }
             }
             if !chats.is_empty() && !this.mark_chats_read(&chats).await {
-                this.say("Couldn't mark every chat as read");
+                this.say(t("mobile.status.markAllReadFailed"));
             } else {
-                this.say("All marked as read");
+                this.say(&because(
+                    t("threads.actions.markAllAsRead"),
+                    &t("buttons.done"),
+                ));
             }
             this.mail_changed();
         });
@@ -784,11 +795,13 @@ impl Window {
             return self.chat_source_title(&spec.source());
         }
         if spec.starred() {
-            return "Unified starred".to_string();
+            return t("kanban.columns.unifiedStarred").to_string();
         }
         if spec.unified() {
-            let label = spec.role().map_or(spec.folder.as_str(), |role| role.label);
-            return format!("Unified {}", label.to_lowercase());
+            return match spec.role() {
+                Some(role) => unified_title(role).to_string(),
+                None => spec.folder.clone(),
+            };
         }
         if spec.inbox() {
             return match self.account(&spec.account) {
@@ -1036,18 +1049,18 @@ impl Window {
                 .build();
             if spec.as_ref().is_some_and(|spec| there.contains(spec)) {
                 row.set_sensitive(false);
-                row.set_tooltip_text(Some("On the board already"));
+                row.set_tooltip_text(Some(t("kanban.columns.alreadyThere")));
             }
             list.append(&row);
             rows.push((depth, text.to_string(), spec));
         };
-        add(0, "", "Unified", None);
+        add(0, "", t("accounts.unified"), None);
         for (at, folder) in FOLDERS.iter().enumerate() {
             let spec = ColumnSpec::everywhere(folder.role);
-            add(1, folder.icon, folder.label, Some(spec));
+            add(1, folder.icon, folder.label.t(), Some(spec));
             if at == 0 {
                 let spec = ColumnSpec::everywhere("starred");
-                add(1, "starred-symbolic", "Starred", Some(spec));
+                add(1, "starred-symbolic", t("filters.starred"), Some(spec));
             }
         }
         let listed = self.board.listed.borrow();
@@ -1106,7 +1119,7 @@ impl Window {
                 let picture = str_of(&account, "avatar");
                 self.chat_avatar(&str_of(&account, "name"), &picture, 28)
             }
-            None => adw::Avatar::new(28, Some("Unified"), true),
+            None => adw::Avatar::new(28, Some(t("accounts.unified")), true),
         };
         let title = label(&self.column_title(&spec), &["heading"]);
         title.set_tooltip_text(Some(&self.column_place(&spec)));
@@ -1122,7 +1135,7 @@ impl Window {
         count.set_halign(gtk::Align::Center);
         count.set_visible(false);
         let minimize = gtk::Button::from_icon_name("list-remove-symbolic");
-        minimize.set_tooltip_text(Some("Minimize Column"));
+        minimize.set_tooltip_text(Some(t("kanban.actions.minimizeColumn")));
         minimize.add_css_class("flat");
         minimize.add_css_class("circular");
         minimize.set_valign(gtk::Align::Center);
@@ -1299,7 +1312,10 @@ impl Window {
                 let Some(c) = c.upgrade().filter(|c| c.minimized.get()) else {
                     return false;
                 };
-                tooltip.set_text(Some(&format!("Expand {}", c.title.label())));
+                tooltip.set_text(Some(&tf(
+                    "kanban.actions.expandColumnNamed",
+                    &[("label", &c.title.label())],
+                )));
                 true
             });
         column
@@ -1312,7 +1328,7 @@ impl Window {
         if self.marking_read(spec).is_some() || spec.of_chats() {
             let (w, spec) = (Rc::downgrade(self), spec.clone());
             items.push((
-                "Mark All as Read",
+                t("threads.actions.markAllAsRead"),
                 Rc::new(move || {
                     let Some(w) = w.upgrade() else { return };
                     w.mark_read(vec![spec.clone()]);
@@ -1322,13 +1338,20 @@ impl Window {
         if let Some(query) = spec.query.clone() {
             let (w, spec) = (Rc::downgrade(self), spec.clone());
             items.push((
-                "Edit Search…",
+                t("kanban.actions.editSearch"),
                 Rc::new(move || {
                     let Some(w) = w.upgrade() else { return };
                     let (spec, query) = (spec.clone(), query.clone());
                     glib::spawn_future_local(async move {
-                        let typed =
-                            ask::text(&w.window, "Edit Search", "", "Search", &query, "Save").await;
+                        let typed = ask::text(
+                            &w.window,
+                            t("kanban.actions.editSearch"),
+                            "",
+                            t("kanban.actions.search"),
+                            &query,
+                            t("buttons.save"),
+                        )
+                        .await;
                         let Some(typed) = typed.map(|typed| one_line(&typed)) else {
                             return;
                         };
@@ -1349,7 +1372,7 @@ impl Window {
         }
         let (w, spec) = (Rc::downgrade(self), spec.clone());
         items.push((
-            "Remove Column",
+            t("kanban.actions.hideColumn"),
             Rc::new(move || {
                 if let Some(w) = w.upgrade() {
                     w.change_columns(|columns| columns.retain(|other| *other != spec));
@@ -1357,7 +1380,11 @@ impl Window {
                 }
             }),
         ));
-        ask::menu("view-more-symbolic", "Column Menu", items)
+        ask::menu(
+            "view-more-symbolic",
+            t("kanban.actions.columnActions"),
+            items,
+        )
     }
 
     /// While a card or a column is held at the board's edge, the board
@@ -1669,13 +1696,16 @@ impl Window {
         let says = if all.is_empty() {
             self.no_chats_text(&spec.account)
         } else if words.is_empty() {
-            "No Unread Chats".to_string()
+            t("empty.noChats").to_string()
         } else {
-            "Nothing Found".to_string()
+            t("chats.noResults").to_string()
         };
         // Chats have no stars: filtered by them, there are none to show.
         let says = match board.filter.get() {
-            Filter::Starred if !all.is_empty() => "Nothing Starred".to_string(),
+            Filter::Starred if !all.is_empty() => t("empty.noStarredItems").to_string(),
+            Filter::Unread if !all.is_empty() && words.is_empty() => {
+                t("kanban.emptyUnreadColumn").to_string()
+            }
             _ => says,
         };
         let chats = self.chats_passing(all, board.filter.get(), words);
@@ -1809,9 +1839,16 @@ impl Window {
             column.count.set_visible(unread > 0);
             let kept = self.clone().fill_list(&column.list, &shown, &threads);
             // Emptied, a list lets go of what it says when empty.
-            column
-                .list
-                .set_placeholder(Some(&nothing_here("No Messages")));
+            let says = if !query.is_empty() || attachments {
+                t("empty.noMatchingMail")
+            } else {
+                match filter {
+                    Filter::Unread => t("kanban.emptyUnreadColumn"),
+                    Filter::Starred => t("kanban.emptyStarredColumn"),
+                    Filter::All => t("empty.nothingHereYet"),
+                }
+            };
+            column.list.set_placeholder(Some(&nothing_here(says)));
             *column.threads.borrow_mut() = threads;
             self.carry_cards(&column, kept);
         });

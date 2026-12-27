@@ -3,6 +3,7 @@
 //! way back.
 
 use super::chat_sources::is_chat;
+use super::i18n::{because, t, tf};
 use super::reader::{MailThread, Place};
 use super::{Target, Window, ask, folders, is_feed_thread, label, str_of, thread_name};
 use adw::prelude::*;
@@ -58,17 +59,17 @@ impl Default for Picks {
             running: Cell::default(),
             undo: glib::WeakRef::new(),
             count,
-            read: button("mail-read-symbolic", "Mark as Read"),
-            star: button("non-starred-symbolic", "Star"),
-            archive: button("folder-symbolic", "Archive"),
-            delete: button("user-trash-symbolic", "Delete"),
+            read: button("mail-read-symbolic", t("notification.actionMarkRead")),
+            star: button("non-starred-symbolic", t("chat.star")),
+            archive: button("folder-symbolic", t("notification.actionArchive")),
+            delete: button("user-trash-symbolic", t("buttons.delete")),
             place: gtk::MenuButton::builder()
                 .icon_name("go-jump-symbolic")
-                .tooltip_text("Move or Copy to Folder")
+                .tooltip_text(t("threads.moveConversation"))
                 .direction(gtk::ArrowType::Up)
                 .build(),
             more,
-            close: button("window-close-symbolic", "Clear Selection"),
+            close: button("window-close-symbolic", t("mobile.actions.clearSelection")),
             bar,
         };
         picks.bar.pack_start(&picks.close);
@@ -166,40 +167,33 @@ impl Deed {
     }
 
     fn done(&self, count: usize) -> String {
-        let many = conversations(count);
         match self {
-            Deed::Read(true) => format!("{many} marked as read"),
-            Deed::Read(false) => format!("{many} marked as unread"),
-            Deed::Star(true) => format!("{many} starred"),
-            Deed::Star(false) => format!("{many} unstarred"),
-            Deed::Mute(true) => format!("{many} muted"),
-            Deed::Mute(false) => format!("{many} unmuted"),
-            Deed::Archive => format!("{many} archived"),
-            Deed::Delete => format!("{many} deleted"),
-            Deed::Place(to) if to.copy => format!("{many} copied to {}", to.path),
-            Deed::Place(to) => format!("{many} moved to {}", to.path),
+            Deed::Read(true) => tf("mail.toast.markedReadCount", &[("count", &count)]),
+            Deed::Read(false) => tf("mail.toast.markedUnreadCount", &[("count", &count)]),
+            Deed::Star(true) => t("mail.toast.starredSelected").to_string(),
+            Deed::Star(false) => t("mail.toast.unstarredSelected").to_string(),
+            Deed::Mute(true) => t("chats.muted").to_string(),
+            Deed::Mute(false) => t("threads.unmuted").to_string(),
+            Deed::Archive => tf("mail.toast.archivedCount", &[("count", &count)]),
+            Deed::Delete => tf("mail.toast.deletedCount", &[("count", &count)]),
+            Deed::Place(to) if to.copy => tf("mail.toast.copiedCount", &[("count", &count)]),
+            Deed::Place(_) => tf("mail.toast.movedCount", &[("count", &count)]),
         }
-    }
-}
-
-fn conversations(count: usize) -> String {
-    match count {
-        1 => "1 conversation".to_string(),
-        n => format!("{n} conversations"),
     }
 }
 
 /// Why nothing came of what the core was asked, when it found nothing to do.
 fn nothing_done(result: &Value) -> Option<&'static str> {
     if result["already_archived"] == true {
-        return Some("it is archived already");
+        return Some(t("mail.toast.alreadyArchived"));
     }
     // A move of Local Folders counts what it copied too, which is none.
     let counts: Vec<i64> = ["moved", "copied", "deleted"]
         .iter()
         .filter_map(|key| result[key].as_i64())
         .collect();
-    (!counts.is_empty() && counts.iter().all(|n| *n <= 0)).then_some("its messages weren't found")
+    (!counts.is_empty() && counts.iter().all(|n| *n <= 0))
+        .then_some(t("kanban.move.noMatchingMessages"))
 }
 
 /// What puts the mail `result` tells was moved back where it was: exactly the
@@ -293,14 +287,16 @@ impl Window {
             (text, Rc::new(run))
         };
         let mut choices = vec![
-            choice("Select All", |w| w.pick_all()),
-            choice("Mark as Unread", |w| w.do_to_picks(Deed::Read(false))),
-            choice("Unstar", |w| w.do_to_picks(Deed::Star(false))),
+            choice(t("threads.actions.selectAll"), |w| w.pick_all()),
+            choice(t("threads.actions.markAsUnread"), |w| {
+                w.do_to_picks(Deed::Read(false))
+            }),
+            choice(t("chat.unstar"), |w| w.do_to_picks(Deed::Star(false))),
         ];
         if self.core.offers("messages.saveRaw") {
-            choices.push(choice("Save as Files…", |w| w.save_picks()));
+            choices.push(choice(t("chat.actions.saveAsEml"), |w| w.save_picks()));
         }
-        let more = ask::menu("view-more-symbolic", "More Actions", choices);
+        let more = ask::menu("view-more-symbolic", t("chat.moreActions"), choices);
         picks.more.append(&more);
     }
 
@@ -568,7 +564,9 @@ impl Window {
         if count == 0 {
             return;
         }
-        picks.count.set_label(&format!("{count} Selected"));
+        picks
+            .count
+            .set_label(&tf("mobile.mail.selectedCount", &[("count", &count)]));
         let unread = self.any_unread();
         picks.read.set_icon_name(if unread {
             "mail-read-symbolic"
@@ -576,9 +574,9 @@ impl Window {
             "mail-unread-symbolic"
         });
         picks.read.set_tooltip_text(Some(if unread {
-            "Mark as Read"
+            t("notification.actionMarkRead")
         } else {
-            "Mark as Unread"
+            t("threads.actions.markAsUnread")
         }));
         let unstarred = self.any_unstarred();
         picks.star.set_icon_name(if unstarred {
@@ -586,9 +584,11 @@ impl Window {
         } else {
             "starred-symbolic"
         });
-        picks
-            .star
-            .set_tooltip_text(Some(if unstarred { "Star" } else { "Unstar" }));
+        picks.star.set_tooltip_text(Some(if unstarred {
+            t("chat.star")
+        } else {
+            t("chat.unstar")
+        }));
         let picked = picks.picked.borrow();
         let any = |deed: Deed| picked.values().any(|thread| deed.suits(thread));
         let idle = !picks.running.get();
@@ -635,7 +635,7 @@ impl Window {
             }
         }
         if targets.is_empty() {
-            self.say("There is nothing to do for these");
+            self.say(t("kanban.move.noMatchingMessages"));
             return;
         }
         let w = self.clone();
@@ -645,17 +645,24 @@ impl Window {
                 .filter(|thread| Place::in_list(thread).is_some_and(|place| place.delete_is_final))
                 .count();
             if matches!(deed, Deed::Delete) && last > 0 {
-                let what = if last == targets.len() {
-                    format!("{} will be deleted for good.", conversations(last))
-                } else {
-                    format!(
-                        "{} will be deleted for good; the rest will move to Trash.",
-                        conversations(last)
-                    )
-                };
-                let body = format!("{what} This can't be undone.");
+                let body = tf(
+                    if last == targets.len() {
+                        "threads.deleteForever"
+                    } else {
+                        "threads.deleteForeverSome"
+                    },
+                    &[("count", &last)],
+                );
                 let front = w.front();
-                if !ask::confirm(&front, "Delete Forever?", &body, "_Delete", true).await {
+                if !ask::confirm(
+                    &front,
+                    t("threads.actions.deleteForever"),
+                    &body,
+                    t("buttons.delete"),
+                    true,
+                )
+                .await
+                {
                     return;
                 }
             }
@@ -689,11 +696,15 @@ impl Window {
                     w.picks.picked.borrow_mut().clear();
                     w.say(&deed.done(finished));
                 }
-                Some(err) if finished == 0 => w.say(&format!("Couldn't do it: {err}")),
-                Some(err) => w.say(&format!(
-                    "Only {} of {} done: {err}",
-                    finished,
-                    targets.len()
+                Some(err) if finished == 0 => {
+                    w.say(&because(t("mobile.status.messageUpdateFailed"), &err))
+                }
+                Some(err) => w.say(&because(
+                    &tf(
+                        "threads.partlyDone",
+                        &[("finished", &finished), ("count", &targets.len())],
+                    ),
+                    &err,
                 )),
             }
             w.show_picks();
@@ -719,11 +730,13 @@ impl Window {
                 };
                 match w.read_thread(&ids).await {
                     Ok(messages) => all.extend(messages),
-                    Err(err) => return w.say(&format!("Couldn't read the messages: {err}")),
+                    Err(err) => {
+                        return w.say(&because(t("mobile.status.loadFailed"), &err));
+                    }
                 }
             }
             if all.is_empty() {
-                w.say("There are no messages to save");
+                w.say(t("kanban.move.noMatchingMessages"));
             } else {
                 w.save_messages(&all);
             }
@@ -794,28 +807,34 @@ impl Window {
         };
         let read = if is_unread(thread) {
             (
-                "Mark as Read",
+                t("notification.actionMarkRead"),
                 run(|w, t| w.do_to(t, None, Deed::Read(true))),
             )
         } else {
             (
-                "Mark as Unread",
+                t("threads.actions.markAsUnread"),
                 run(|w, t| w.do_to(t, None, Deed::Read(false))),
             )
         };
         let star = if is_starred(thread) {
-            ("Unstar", run(|w, t| w.do_to(t, None, Deed::Star(false))))
+            (
+                t("chat.unstar"),
+                run(|w, t| w.do_to(t, None, Deed::Star(false))),
+            )
         } else {
-            ("Star", run(|w, t| w.do_to(t, None, Deed::Star(true))))
+            (
+                t("chat.star"),
+                run(|w, t| w.do_to(t, None, Deed::Star(true))),
+            )
         };
         let tab = (
-            "Open in New Tab",
+            t("threads.actions.openInNewTab"),
             run(|w, t| w.clone().open_thread(t.clone(), Target::NewTab)),
         );
         let select: ask::Choice = {
             let (w, thread, list) = (Rc::downgrade(self), thread.clone(), list.downgrade());
             (
-                "Select",
+                t("buttons.select"),
                 Rc::new(move || {
                     if let (Some(w), Some(list)) = (w.upgrade(), list.upgrade()) {
                         w.toggle_pick(&list, &thread);
@@ -844,9 +863,9 @@ impl Window {
         let local = ids.account == "local";
         let mut marks = vec![read, star];
         if self.prefs.tasks() {
-            marks.push(("Add to Tasks", run(|w, t| w.file_task(t))));
+            marks.push((t("tasks.addFromMessage"), run(|w, t| w.file_task(t))));
             marks.push((
-                "Remind Me…",
+                t("tasks.remindMe"),
                 run(|w, t| {
                     let (account, id) = (str_of(t, "account_id"), str_of(t, "thread_id"));
                     w.ask_to_remind(&task_title(t), &account, &id);
@@ -855,7 +874,7 @@ impl Window {
         }
         if !local {
             marks.push((
-                "Tags…",
+                t("tags.title"),
                 run(|w, t| {
                     let tags = super::mail_actions::tags_on(std::slice::from_ref(t));
                     if let Some(ids) = MailThread::parse(&str_of(t, "thread_id")) {
@@ -866,14 +885,20 @@ impl Window {
         }
         if Deed::Mute(true).suits(thread) && self.core.offers("mail.setMuted") {
             marks.push(if thread["muted"] == true {
-                ("Unmute", run(|w, t| w.do_to(t, None, Deed::Mute(false))))
+                (
+                    t("chats.unmute"),
+                    run(|w, t| w.do_to(t, None, Deed::Mute(false))),
+                )
             } else {
-                ("Mute", run(|w, t| w.do_to(t, None, Deed::Mute(true))))
+                (
+                    t("chats.mute"),
+                    run(|w, t| w.do_to(t, None, Deed::Mute(true))),
+                )
             });
         }
         let mut open = vec![
             (
-                "Open in New Window",
+                t("threads.actions.openInNewWindow"),
                 run(|w, t| {
                     let ids = MailThread::parse(&str_of(t, "thread_id"));
                     if let (Some(ids), Some(place)) = (ids, Place::in_list(t)) {
@@ -889,17 +914,26 @@ impl Window {
         let role = str_of(thread, "folder_role");
         let mut places = Vec::new();
         if self.core.offers("messages.saveRaw") {
-            places.push(("Save as File…", run(|w, t| w.save_threads(vec![t.clone()]))));
+            places.push((
+                t("chat.actions.saveAsEml"),
+                run(|w, t| w.save_threads(vec![t.clone()])),
+            ));
         }
         if place.archivable {
-            places.push(("Archive", run(|w, t| w.do_to(t, None, Deed::Archive))));
+            places.push((
+                t("notification.actionArchive"),
+                run(|w, t| w.do_to(t, None, Deed::Archive)),
+            ));
         }
         if place.spammable {
-            places.push(("Mark as Spam", run(|w, t| w.mark_spam(t, None))));
+            places.push((
+                t("threads.actions.markAsSpam"),
+                run(|w, t| w.mark_spam(t, None)),
+            ));
         }
         let (w, moved, spot) = (Rc::downgrade(self), thread.clone(), *spot);
         places.push((
-            "Move or Copy to Folder…",
+            t("threads.moveConversation"),
             Rc::new(move || {
                 let Some(w) = w.upgrade() else { return };
                 let (weak, thread) = (Rc::downgrade(&w), moved.clone());
@@ -913,11 +947,11 @@ impl Window {
             }),
         ));
         let delete = if role == "drafts" {
-            "Discard Draft…"
+            t("chat.actions.discardDraft")
         } else if place.delete_is_final {
-            "Delete Forever…"
+            t("threads.actions.deleteForever")
         } else {
-            "Move to Trash"
+            t("threads.actions.moveToTrash")
         };
         let gone = vec![(delete, run(|w, t| w.do_to(t, None, Deed::Delete)))];
         vec![marks, open, places, gone]
@@ -931,18 +965,26 @@ impl Window {
             let place = Place::in_list(&thread);
             let for_good = place.is_some_and(|place| place.delete_is_final);
             if matches!(deed, Deed::Delete) && for_good {
-                let body = "This conversation will be deleted for good. This can't be undone.";
-                if !ask::confirm(&w.front(), "Delete Forever?", body, "_Delete", true).await {
+                let body = t("chat.deleteConversationForeverText");
+                if !ask::confirm(
+                    &w.front(),
+                    t("threads.actions.deleteForever"),
+                    body,
+                    t("buttons.delete"),
+                    true,
+                )
+                .await
+                {
                     return;
                 }
             }
             let (method, params) = deed.call(&thread);
             if deed.takes_away() {
                 let done = match &deed {
-                    Deed::Archive => "Archived".to_string(),
-                    Deed::Place(to) => format!("Moved to {}", to.path),
-                    _ if for_good => "Deleted".to_string(),
-                    _ => "Moved to Trash".to_string(),
+                    Deed::Archive => t("notification.archivedTitle").to_string(),
+                    Deed::Place(to) => tf("common.movedTo", &[("place", &to.path)]),
+                    _ if for_good => tf("mail.toast.deletedCount", &[("count", &1)]),
+                    _ => t("mail.toast.threadMovedToTrash").to_string(),
                 };
                 if let Some(ids) = MailThread::parse(&str_of(&thread, "thread_id")) {
                     w.take_away(&ids, from.as_ref(), method, params, &done)
@@ -953,8 +995,8 @@ impl Window {
             match (w.core.call(method, params).await, &deed) {
                 (Err(err), _) => w.say(&err),
                 (Ok(result), Deed::Place(to)) => w.say(&match nothing_done(&result) {
-                    None => format!("Copied to {}", to.path),
-                    Some(why) => format!("Couldn't copy it: {why}"),
+                    None => tf("common.copiedTo", &[("place", &to.path)]),
+                    Some(why) => because(t("mail.toast.copyFailed"), &why),
                 }),
                 _ => {}
             }
@@ -978,11 +1020,11 @@ impl Window {
                     Deed::Place(Destination {
                         account,
                         folder,
-                        path: "Junk".to_string(),
+                        path: t("folders.roles.junk").to_string(),
                         copy: false,
                     }),
                 ),
-                None => w.say("This account has no Junk folder"),
+                None => w.say(t("sync.status.folderNotFound")),
             }
         });
     }
@@ -1020,7 +1062,7 @@ impl Window {
                     if let Some(from) = from {
                         from.set_sensitive(true);
                     }
-                    self.say(&format!("Nothing was changed: {why}"));
+                    self.say(why);
                     self.clone().reload_quiet();
                     return;
                 }
@@ -1100,10 +1142,10 @@ impl Window {
                 match w.core.call("mail.move", back).await {
                     Ok(result) => {
                         if let Some(why) = nothing_done(&result) {
-                            w.say(&format!("Couldn't undo it: {why}"));
+                            w.say(&because(t("notification.undoFailed"), &why));
                         }
                     }
-                    Err(err) => w.say(&format!("Couldn't undo it: {err}")),
+                    Err(err) => w.say(&because(t("notification.undoFailed"), &err)),
                 }
                 w.clone().reload_quiet();
             });
@@ -1120,7 +1162,7 @@ impl Window {
         let toast = adw::Toast::builder()
             .title(text)
             .use_markup(false)
-            .button_label("Undo")
+            .button_label(t("buttons.undo"))
             .timeout(UNDO_SECONDS)
             .build();
         toast.connect_button_clicked(move |_| undo());
@@ -1260,7 +1302,7 @@ mod tests {
         assert_eq!(nothing_done(&json!({ "moved": 0, "copied": 2 })), None);
         assert!(nothing_done(&json!({ "moved": 0, "copied": 0 })).is_some());
         let archived = json!({ "moved": 0, "already_archived": true });
-        assert_eq!(nothing_done(&archived), Some("it is archived already"));
+        assert_eq!(nothing_done(&archived), Some("Already archived"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! What changed in Meron's releases, looked up when asked for, as in Meron.
 
+use super::i18n::t;
 use super::{Window, label, scrolled, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -29,7 +30,7 @@ fn release_group(release: &Value) -> adw::PreferencesGroup {
         .map(|note| format!("• {note}"))
         .collect();
     let text = if notes.is_empty() {
-        "No notes".to_string()
+        t("changelog.empty").to_string()
     } else {
         notes.join("\n")
     };
@@ -59,7 +60,7 @@ impl Window {
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&stack));
         let dialog = adw::Dialog::builder()
-            .title("What's New")
+            .title(t("changelog.title"))
             .content_width(520)
             .content_height(600)
             .child(&view)
@@ -85,7 +86,7 @@ impl Window {
                 Ok(answer) => {
                     let releases = answer["releases"].as_array().cloned().unwrap_or_default();
                     if releases.is_empty() {
-                        failed("No Releases Yet", "").upcast()
+                        failed(t("changelog.empty"), "").upcast()
                     } else {
                         let list = gtk::Box::builder()
                             .orientation(gtk::Orientation::Vertical)
@@ -102,9 +103,9 @@ impl Window {
                     }
                 }
                 Err(err) => {
-                    let page = failed("Couldn't Load the Releases", &err);
+                    let page = failed(t("changelog.error"), &err);
                     let again = gtk::Button::builder()
-                        .label("Try Again")
+                        .label(t("updates.retry"))
                         .css_classes(["pill"])
                         .halign(gtk::Align::Center)
                         .build();

@@ -2,6 +2,7 @@
 //! where to go, and press Enter.
 
 use super::here::{COLORS, color_scheme};
+use super::i18n::{t, tf};
 use super::{Load, RAIL_MAIL, Window, label, str_of};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -136,14 +137,14 @@ impl Window {
         }
         let commands = Rc::new(self.commands());
         let search = gtk::SearchEntry::builder()
-            .placeholder_text("Type a Command")
+            .placeholder_text(t("palette.placeholder"))
             .hexpand(true)
             .build();
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Browse)
             .css_classes(["navigation-sidebar"])
             .build();
-        let empty = label("No Such Command", &["dim-label"]);
+        let empty = label(t("palette.noMatches"), &["dim-label"]);
         empty.set_xalign(0.5);
         empty.set_margin_top(24);
         let scroll = gtk::ScrolledWindow::builder()
@@ -158,7 +159,7 @@ impl Window {
         content.append(&search);
         content.append(&scroll);
         let dialog = adw::Dialog::builder()
-            .title("Command Palette")
+            .title(t("palette.label"))
             .content_width(520)
             .content_height(440)
             .child(&content)
@@ -272,20 +273,20 @@ impl Window {
         let mut all = self.conversation_commands();
         all.extend([
             action(
-                "New Message",
+                t("composer.actions.newMessage"),
                 "document-edit-symbolic",
                 "write compose email",
                 "win.compose",
             )
             .keys(self.accelerator("compose.new")),
             action(
-                "Sync Mailbox",
+                t("threads.actions.syncMailbox"),
                 "view-refresh-symbolic",
                 "refresh fetch check mail",
                 "win.sync",
             ),
             doing(
-                "Search",
+                t("kanban.actions.search"),
                 "edit-find-symbolic",
                 "find messages",
                 Rc::new(|w| {
@@ -300,44 +301,44 @@ impl Window {
             )
             .keys(self.accelerator("search.global")),
             action(
-                "Open EML File…",
+                t("eml.open"),
                 "document-open-symbolic",
                 "eml email file",
                 "win.open-eml",
             ),
             action(
-                "Settings",
+                t("settings.label"),
                 "emblem-system-symbolic",
                 "preferences config",
                 "win.preferences",
             )
             .keys(self.accelerator("settings.open")),
             action(
-                "Add Account",
+                t("accounts.actions.addAccount"),
                 "list-add-symbolic",
                 "new mailbox connect",
                 "win.add-account",
             ),
             action(
-                "Add Smart Folder",
+                t("views.add"),
                 "list-add-symbolic",
                 "new create view saved search merge folders",
                 "win.new-view",
             ),
             action(
-                "Add Kanban Board",
+                t("kanban.actions.addBoard"),
                 "list-add-symbolic",
                 "new create kanban columns",
                 "win.new-board",
             ),
             action(
-                "New Contact…",
+                t("contacts.newContact"),
                 "avatar-default-symbolic",
                 "create person address",
                 "win.new-contact",
             ),
             action(
-                "Keyboard Shortcuts",
+                t("shortcuts.title"),
                 "input-keyboard-symbolic",
                 "keys help bindings",
                 "win.shortcuts",
@@ -346,15 +347,27 @@ impl Window {
         ]);
         if on_board && !on_calendar {
             let filters = [
-                ("Filter: All", "meron-inbox-symbolic", "show everything"),
-                ("Filter: Unread", "mail-unread-symbolic", ""),
-                ("Filter: Starred", "starred-symbolic", "favorite flag"),
+                (
+                    format!("{}: {}", t("filters.label"), t("filters.all")),
+                    "meron-inbox-symbolic",
+                    "show everything",
+                ),
+                (
+                    format!("{}: {}", t("filters.label"), t("filters.unread")),
+                    "mail-unread-symbolic",
+                    "",
+                ),
+                (
+                    format!("{}: {}", t("filters.label"), t("filters.starred")),
+                    "starred-symbolic",
+                    "favorite flag",
+                ),
             ];
             for (at, (label, icon, words)) in filters.into_iter().enumerate() {
                 let shown = self.board.filters[at].is_active();
                 all.push(
                     doing(
-                        label,
+                        &label,
                         icon,
                         words,
                         Rc::new(move |w| w.board.filters[at].set_active(true)),
@@ -363,19 +376,19 @@ impl Window {
                 );
             }
             all.push(action(
-                "Mark All Columns as Read",
+                t("kanban.actions.markAllColumnsRead"),
                 "mail-read-symbolic",
                 "clear unread board",
                 "board.mark-all-read",
             ));
             all.push(action(
-                "Add Column…",
+                t("kanban.actions.addColumn"),
                 "list-add-symbolic",
                 "board folder",
                 "board.add-column",
             ));
             all.push(action(
-                "Board Settings…",
+                t("kanban.board.settings"),
                 "meron-board-symbolic",
                 "preferences kanban background picture rename delete",
                 "board.settings",
@@ -386,7 +399,7 @@ impl Window {
         let names: Vec<(String, &str, &str)> = {
             let named = |item: crate::views::Rail| match item {
                 crate::views::Rail::Unified => (
-                    "Unified Inbox".to_string(),
+                    t("kanban.columns.unifiedInbox").to_string(),
                     "mail-unread-symbolic",
                     "all mail accounts",
                 ),
@@ -404,7 +417,7 @@ impl Window {
                     "account mailbox",
                 ),
                 crate::views::Rail::Chats => (
-                    "Chats".to_string(),
+                    t("chats.title").to_string(),
                     "chat-message-new-symbolic",
                     "messages all chat accounts",
                 ),
@@ -430,7 +443,7 @@ impl Window {
             let at = at as i32 + RAIL_MAIL;
             all.push(
                 doing(
-                    &format!("Go to {name}"),
+                    &tf("palette.goTo", &[("name", &name)]),
                     icon,
                     words,
                     Rc::new(move |w| {
@@ -446,7 +459,7 @@ impl Window {
         let accounts = self.chats.accounts.borrow();
         if accounts.iter().any(|account| account["can_join"] == true) {
             all.push(doing(
-                "New Chat…",
+                t("chats.joinChat"),
                 "chat-message-new-symbolic",
                 "write join group message",
                 Rc::new(|w| w.join_chat()),
@@ -455,14 +468,14 @@ impl Window {
         drop(accounts);
         if self.prefs.calendar() {
             all.push(action(
-                "New Event…",
+                t("calendar.newEvent"),
                 "x-office-calendar-symbolic",
                 "create calendar appointment meeting",
                 "win.new-event",
             ));
             all.push(
                 action(
-                    "Go to Calendar",
+                    &tf("palette.goTo", &[("name", &t("calendar.title"))]),
                     "x-office-calendar-symbolic",
                     "events month",
                     "win.calendar-full",
@@ -478,7 +491,10 @@ impl Window {
                 let Some(shown) = row.shown.clone() else {
                     continue;
                 };
-                let (label, icon) = (format!("Folder: {}", shown.label()), shown.icon());
+                let (label, icon) = (
+                    format!("{}: {}", t("rules.field.folder"), shown.label()),
+                    shown.icon(),
+                );
                 let active = shown == now;
                 all.push(
                     doing(
@@ -498,14 +514,14 @@ impl Window {
 
         let chosen = self.here.get(COLORS);
         for (scheme, name, icon) in [
-            ("system", "Same as the System", "computer-symbolic"),
-            ("light", "Light", "weather-clear-symbolic"),
-            ("dark", "Dark", "weather-clear-night-symbolic"),
+            ("system", t("settings.language.system"), "computer-symbolic"),
+            ("light", t("theme.light"), "weather-clear-symbolic"),
+            ("dark", t("theme.dark"), "weather-clear-night-symbolic"),
         ] {
             let active = chosen == scheme || (scheme == "system" && chosen.is_null());
             all.push(
                 doing(
-                    &format!("Appearance: {name}"),
+                    &format!("{}: {name}", t("settings.pages.appearance")),
                     icon,
                     "theme mode colors",
                     Rc::new(move |w| {
@@ -521,34 +537,42 @@ impl Window {
         for (page, name, words) in [
             (
                 "general",
-                "General",
+                t("settings.sections.general"),
                 "appearance theme avatars sender pictures preview sidebar quiet hours notifications background shortcuts proxy network backup restore storage cache log",
             ),
             (
                 "messages",
-                "Messages",
+                t("settings.sections.messages"),
                 "reading layout tabs mark read remote images dark size font typography translation meronpan privacy codes",
             ),
             (
                 "composer",
-                "Composer",
+                t("settings.sections.composer"),
                 "writing compose quote reply send enter suggestions",
             ),
-            ("rules", "Rules", "filters automatic move tag"),
+            ("rules", t("rules.title"), "filters automatic move tag"),
             (
                 "calendars",
-                "Calendars & Tasks",
+                t("settings.calendars.nav"),
                 "caldav google events reminders",
             ),
-            ("contacts", "Contacts", "carddav google address books"),
-            ("encryption", "Encryption", "openpgp keys sign keyserver"),
-            ("sync", "Sync", "devices join code"),
+            (
+                "contacts",
+                t("contacts.title"),
+                "carddav google address books",
+            ),
+            (
+                "encryption",
+                t("crypto.account.title"),
+                "openpgp keys sign keyserver",
+            ),
+            ("sync", t("sync.title"), "devices join code"),
             (
                 "servers",
-                "Meron Servers",
+                t("profiles.title"),
                 "meron server switch sign in profiles",
             ),
-            ("mcp", "AI Assistants", "mcp assistants claude clients"),
+            ("mcp", t("mcp.title"), "mcp assistants claude clients"),
         ] {
             // Left out of the settings as well.
             if page == "mcp" && self.server().is_some() {
@@ -567,7 +591,7 @@ impl Window {
             }
             all.push(
                 doing(
-                    &format!("Settings: {name}"),
+                    &format!("{}: {name}", t("settings.label")),
                     "emblem-system-symbolic",
                     &format!("settings preferences {words}"),
                     Rc::new(move |w| w.preferences_on(page)),
@@ -577,7 +601,7 @@ impl Window {
         }
         all.push(
             action(
-                "What's New",
+                t("changelog.title"),
                 "help-about-symbolic",
                 "changes release",
                 "win.whats-new",
@@ -587,7 +611,7 @@ impl Window {
         if self.updates.shown() {
             all.push(
                 action(
-                    "Check for Updates",
+                    t("updates.checkForUpdates"),
                     "software-update-available-symbolic",
                     "upgrade new version release",
                     "win.updates",
@@ -595,10 +619,18 @@ impl Window {
                 .typed_for(),
             );
         }
-        all.push(action("About Meron", "help-about-symbolic", "version", "win.about").typed_for());
         all.push(
             action(
-                "Quit",
+                t("about.title"),
+                "help-about-symbolic",
+                "version",
+                "win.about",
+            )
+            .typed_for(),
+        );
+        all.push(
+            action(
+                t("store.newer.quit"),
                 "application-exit-symbolic",
                 "exit close",
                 "win.quit",
@@ -641,7 +673,7 @@ impl Window {
         let close = Rc::downgrade(self);
         found.push(
             Command::new(
-                "Close Tab",
+                t("chat.closeTab"),
                 "window-close-symbolic",
                 "conversation",
                 move || {
@@ -664,7 +696,7 @@ fn command_row(command: &Command) -> gtk::ListBoxRow {
     line.append(&text);
     if command.active {
         let mark = gtk::Image::from_icon_name("object-select-symbolic");
-        mark.set_tooltip_text(Some("Current"));
+        mark.set_tooltip_text(Some(t("chat.current")));
         line.append(&mark);
     }
     if let Some((key, held)) =

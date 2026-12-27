@@ -1,6 +1,7 @@
 //! Which AI assistants may work with mail, and the question before one sends
 //! or deletes, as in Meron. The server itself is in mcp.rs.
 
+use super::i18n::{t, tf};
 use super::mcp::is_feeds;
 use super::{ICON_NAME, Window, ask, feeds, keys, label, str_of};
 use adw::prelude::*;
@@ -24,48 +25,45 @@ fn setup_text(url: &str, token: &str) -> String {
 /// What a client may do, in a line.
 fn grant_text(client: &Value, name_of: impl Fn(&str) -> String) -> String {
     let accounts = if client["all_accounts"] == true {
-        "All accounts".to_string()
+        t("kanban.allAccounts").to_string()
     } else {
         let accounts = client["accounts"].as_array().into_iter().flatten();
         let names: Vec<String> = accounts.filter_map(Value::as_str).map(name_of).collect();
         if names.is_empty() {
-            "No accounts".to_string()
+            t("common.notSelected").to_string()
         } else {
             names.join(", ")
         }
     };
-    let mut may = vec!["read"];
-    for (key, what) in [("organize", "organize"), ("drafts", "write drafts")] {
-        if client[key] == true {
-            may.push(what);
-        }
-    }
-    for (key, unasked, what, alone) in [
-        (
-            "send",
-            "send_without_confirmation",
-            "send",
-            "send without asking",
-        ),
-        (
-            "delete",
-            "delete_without_confirmation",
-            "delete",
-            "delete without asking",
-        ),
+    let mut may = vec![t("mcp.read").to_string()];
+    for (key, what) in [
+        ("organize", t("mcp.organize")),
+        ("drafts", t("folders.roles.drafts")),
     ] {
         if client[key] == true {
-            may.push(if client[unasked] == true { alone } else { what });
+            may.push(what.to_string());
         }
     }
-    format!("{accounts} · May {}", may.join(", "))
+    for (key, unasked, what) in [
+        ("send", "send_without_confirmation", t("buttons.send")),
+        ("delete", "delete_without_confirmation", t("mcp.delete")),
+    ] {
+        if client[key] == true {
+            may.push(if client[unasked] == true {
+                format!("{what} ({})", t("mcp.withoutAsking"))
+            } else {
+                what.to_string()
+            });
+        }
+    }
+    format!("{accounts} · {}", may.join(", "))
 }
 
 /// A message's sender and day, under its subject.
 fn message_line(message: &Value) -> gtk::Box {
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let subject = match str_of(message, "subject") {
-        subject if subject.trim().is_empty() => "(No subject)".to_string(),
+        subject if subject.trim().is_empty() => t("threads.noSubject").to_string(),
         subject => subject,
     };
     let day = message["date"]
@@ -107,30 +105,25 @@ impl Window {
     /// The AI Assistants page under Settings → Advanced.
     pub fn assistants_prefs_page(self: &Rc<Self>) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("AI Assistants")
+            .title(t("mcp.title"))
             .name("mcp")
             .icon_name("computer-symbolic")
             .build();
         let server = adw::PreferencesGroup::builder()
-            .description(
-                "Clients that speak MCP can search and read the accounts you choose for them. \
-                 They may pass what they read on to their AI provider. Meron has to be running.",
-            )
+            .description(t("mcp.description"))
             .build();
         let on = adw::SwitchRow::builder()
-            .title("Allow Assistants")
+            .title(t("mcp.enable"))
             .active(self.assistants.enabled())
             .build();
         server.add(&on);
         let port = adw::SpinRow::with_range(1024.0, 65535.0, 1.0);
-        port.set_title("Port");
-        port.set_subtitle(
-            "Change it only if another program uses it: clients need the new address",
-        );
+        port.set_title(t("accounts.fields.port"));
+        port.set_subtitle(t("mcp.portHint"));
         port.set_value(f64::from(self.assistants.port()));
         server.add(&port);
         let address = adw::ActionRow::builder()
-            .title("Address")
+            .title(t("mcp.endpoint"))
             .subtitle(self.assistants.url())
             .css_classes(["property"])
             .build();
@@ -204,7 +197,7 @@ impl Window {
                         if let Some(old) = copy.take() {
                             address.remove(&old);
                         }
-                        let button = keys::copy_button(&url, "Copy Address");
+                        let button = keys::copy_button(&url, t("common.copy"));
                         address.add_suffix(&button);
                         copy.replace(Some(button));
                         address.set_subtitle(&url);
@@ -244,7 +237,9 @@ impl Window {
     }
 
     fn clients_group(self: &Rc<Self>, clients: &[Value]) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("Clients").build();
+        let group = adw::PreferencesGroup::builder()
+            .title(t("mcp.clients"))
+            .build();
         for client in clients {
             let row = adw::ActionRow::builder()
                 .title(str_of(client, "name"))
@@ -261,20 +256,20 @@ impl Window {
             };
             row.add_suffix(&ask::menu(
                 "view-more-symbolic",
-                "Client Options",
+                t("common.more"),
                 vec![
-                    ("Edit…", on(|w, client| w.edit_client(client))),
+                    (t("buttons.edit"), on(|w, client| w.edit_client(client))),
                     (
-                        "Replace Credential…",
+                        t("mcp.regenerate"),
                         on(|w, client| w.replace_credential(client)),
                     ),
-                    ("Revoke…", on(|w, client| w.ask_revoke(client))),
+                    (t("mcp.revoke"), on(|w, client| w.ask_revoke(client))),
                 ],
             ));
             group.add(&row);
         }
         let add = adw::ButtonRow::builder()
-            .title("Add Client…")
+            .title(t("mcp.addClient"))
             .start_icon_name("list-add-symbolic")
             .build();
         let w = Rc::downgrade(self);
@@ -289,8 +284,8 @@ impl Window {
 
     fn activity_group(&self, activity: &[Value]) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Recent Activity")
-            .description("Since Meron started")
+            .title(t("rules.activity"))
+            .description(t("mcp.activity"))
             .visible(!activity.is_empty())
             .build();
         for one in activity.iter().rev().take(RECENT) {
@@ -308,7 +303,7 @@ impl Window {
                 .use_markup(false)
                 .build();
             if one["ok"] != true {
-                row.add_suffix(&label("Failed", &["error", "caption"]));
+                row.add_suffix(&label(t("mcp.failed"), &["error", "caption"]));
             }
             if let Ok(time) = time {
                 row.add_suffix(&label(&time, &["dim-label", "caption"]));
@@ -332,18 +327,18 @@ impl Window {
         };
         let about = adw::PreferencesGroup::new();
         let name = adw::EntryRow::builder()
-            .title("Name")
+            .title(t("mcp.name"))
             .text(str_of(&client, "name"))
             .build();
         about.add(&name);
 
         let accounts = adw::PreferencesGroup::builder()
-            .title("Accounts It Can Read")
+            .title(t("mcp.accounts"))
             .build();
         let all = switch(
             &accounts,
-            "All Accounts",
-            "Also those you add later",
+            t("kanban.allAccounts"),
+            t("mcp.allAccounts"),
             client["all_accounts"] == true,
         );
         let picked = |id: &str| {
@@ -362,33 +357,33 @@ impl Window {
         }
 
         let may = adw::PreferencesGroup::builder()
-            .title("What It May Do There")
-            .description("Reading is always allowed. These work in mail accounts.")
+            .title(t("mcp.permissions"))
+            .description(t("mcp.readPermission"))
             .build();
         let is = |key: &str| client[key] == true;
         let organize = switch(
             &may,
-            "Organize",
-            "Mark as read, star, tag, archive, move, and move to Trash",
+            t("mcp.organize"),
+            t("mcp.organizePermission"),
             is("organize"),
         );
-        let drafts = switch(&may, "Write Drafts", "", is("drafts"));
-        let send = switch(&may, "Send", "Email, replies and forwards", is("send"));
+        let drafts = switch(&may, t("folders.roles.drafts"), "", is("drafts"));
+        let send = switch(&may, t("buttons.send"), t("mcp.sendPermission"), is("send"));
         let ask_send = switch(
             &may,
-            "Ask Before Sending",
+            t("mcp.sendConfirmation"),
             "",
             !is("send_without_confirmation"),
         );
         let delete = switch(
             &may,
-            "Delete Permanently",
-            "Picked messages, or everything in Trash",
+            t("mcp.approveDelete"),
+            t("mcp.deletePermission"),
             is("delete"),
         );
         let ask_delete = switch(
             &may,
-            "Ask Before Deleting",
+            t("mcp.deleteConfirmation"),
             "",
             !is("delete_without_confirmation"),
         );
@@ -405,12 +400,20 @@ impl Window {
             });
         }
 
-        let title = if new { "Add Client" } else { "Edit Client" };
+        let title = if new {
+            t("mcp.addClient")
+        } else {
+            t("mcp.editClient")
+        };
         let rows = Rc::new(rows);
         let (w, called, every, listed) = (self.clone(), name.clone(), all.clone(), rows.clone());
         let (form, done) = feeds::form(
             title,
-            if new { "Add" } else { "Save" },
+            if new {
+                t("common.add")
+            } else {
+                t("buttons.save")
+            },
             &[&about, &accounts, &may],
             move || {
                 // What this app has no switch for stays as it was.
@@ -488,15 +491,10 @@ impl Window {
             .build();
         let card = gtk::Box::builder().css_classes(["card"]).build();
         card.append(&shown);
-        let ask = adw::AlertDialog::new(
-            Some("Set Up the Client"),
-            Some(
-                "Copy this into a client that supports MCP servers over HTTP. The credential is \
-                 shown only now: keep it private, and revoke the client if it gets out.",
-            ),
-        );
+        let ask =
+            adw::AlertDialog::new(Some(t("mcp.configuration")), Some(t("mcp.credentialHint")));
         ask.set_extra_child(Some(&card));
-        ask.add_responses(&[("close", "_Close"), ("copy", "Co_py")]);
+        ask.add_responses(&[("close", t("buttons.close")), ("copy", t("common.copy"))]);
         ask.set_response_appearance("copy", adw::ResponseAppearance::Suggested);
         ask.set_default_response(Some("copy"));
         ask.set_close_response("close");
@@ -505,7 +503,7 @@ impl Window {
         glib::spawn_future_local(async move {
             if ask.choose_future(Some(&w.window)).await == "copy" {
                 w.window.clipboard().set_text(&text);
-                w.say_in_front("Copied");
+                w.say_in_front(t("common.copied"));
             }
         });
     }
@@ -513,10 +511,17 @@ impl Window {
     fn replace_credential(self: &Rc<Self>, client: Value) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let title = format!("Replace the Credential for “{}”?", str_of(&client, "name"));
-            let body = "The one it has stops working at once. It keeps its accounts and \
-                        permissions, and connects again once you give it the new one.";
-            if !ask::confirm(&w.front(), &title, body, "_Replace", true).await {
+            let title = tf("mcp.regenerateTitle", &[("name", &str_of(&client, "name"))]);
+            let body = t("mcp.regenerateMessage");
+            if !ask::confirm(
+                &w.front(),
+                &title,
+                body,
+                t("crypto.account.replaceAction"),
+                true,
+            )
+            .await
+            {
                 return;
             }
             match w.renew_client(&str_of(&client, "id")) {
@@ -529,9 +534,9 @@ impl Window {
     fn ask_revoke(self: &Rc<Self>, client: Value) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let title = format!("Revoke “{}”?", str_of(&client, "name"));
-            let body = "It loses access at once, and its credential stops working.";
-            if ask::confirm(&w.front(), &title, body, "_Revoke", true).await
+            let title = tf("mcp.revokeTitle", &[("name", &str_of(&client, "name"))]);
+            let body = t("mcp.revokeMessage");
+            if ask::confirm(&w.front(), &title, body, t("mcp.revoke"), true).await
                 && let Err(err) = w.revoke_client(&str_of(&client, "id"))
             {
                 w.say_in_front(&err);
@@ -569,16 +574,26 @@ impl Window {
         };
         let sending = tool == "send_message";
         let title = if sending {
-            "Send This Message?"
+            t("mcp.approveSendTitle")
         } else {
-            "Permanently Delete These Messages?"
+            t("mcp.approveDeleteTitle")
         };
-        let from = format!("“{client}” asks, for {}", self.address_of(&account));
+        let from = tf(
+            "mcp.asks",
+            &[("client", &client), ("address", &self.address_of(&account))],
+        );
         let ask = adw::AlertDialog::new(Some(title), Some(&from));
         ask.set_extra_child(Some(&asked_for(sending, &preview)));
         ask.add_responses(&[
-            ("no", "_Reject"),
-            ("yes", if sending { "_Send" } else { "_Delete" }),
+            ("no", t("mcp.reject")),
+            (
+                "yes",
+                if sending {
+                    t("buttons.send")
+                } else {
+                    t("buttons.delete")
+                },
+            ),
         ]);
         ask.set_response_appearance(
             "yes",
@@ -602,11 +617,11 @@ impl Window {
             .asking
             .replace(Some((id.clone(), ask.clone())));
         if let Some(app) = app.filter(|_| !self.window.is_active()) {
-            let notice = gio::Notification::new(&format!("{client} is waiting for you"));
+            let notice = gio::Notification::new(&tf("mcp.waiting", &[("client", &client)]));
             notice.set_body(Some(if sending {
-                "Review a message before it is sent"
+                t("mcp.approveSendTitle")
             } else {
-                "Review messages before they are deleted"
+                t("mcp.approveDeleteTitle")
             }));
             notice.set_icon(&gio::ThemedIcon::new(ICON_NAME));
             app.send_notification(Some("assistant-asks"), &notice);
@@ -625,12 +640,12 @@ impl Window {
             w.assistants.asking.take();
             if let Some(failure) = w.resolve_request(&id, yes).await {
                 let what = if sending {
-                    "Couldn't Send the Message"
+                    t("compose.toast.sendFailed")
                 } else {
-                    "Couldn't Delete the Messages"
+                    t("notification.deleteFailed")
                 };
                 let failed = adw::AlertDialog::new(Some(what), Some(&failure));
-                failed.add_response("close", "_Close");
+                failed.add_response("close", t("buttons.close"));
                 failed.present(Some(&w.front()));
             }
             w.tend_requests();
@@ -645,34 +660,32 @@ fn asked_for(sending: bool, preview: &Value) -> gtk::ScrolledWindow {
         .spacing(8)
         .build();
     if sending {
-        for (key, title) in [("from", "From"), ("to", "To"), ("cc", "Cc"), ("bcc", "Bcc")] {
+        for (key, title) in [
+            ("from", t("composer.fields.from")),
+            ("to", t("composer.fields.to")),
+            ("cc", t("composer.fields.cc")),
+            ("bcc", t("composer.fields.bcc")),
+        ] {
             let who = str_of(preview, key);
             if !who.trim().is_empty() {
                 lines.append(&wrapped(&format!("{title}: {who}"), &[]));
             }
         }
         if preview["encrypted"] == true {
-            lines.append(&wrapped(
-                "Answers encrypted mail, so it is sent encrypted, and only if everyone it goes \
-                 to has a key.",
-                &["dim-label", "caption"],
-            ));
+            lines.append(&wrapped(t("mcp.sendsEncrypted"), &["dim-label", "caption"]));
         }
         let subject = match str_of(preview, "subject") {
-            subject if subject.trim().is_empty() => "(No subject)".to_string(),
+            subject if subject.trim().is_empty() => t("threads.noSubject").to_string(),
             subject => subject,
         };
         lines.append(&wrapped(&subject, &["heading"]));
         lines.append(&wrapped(&str_of(preview, "body"), &[]));
     } else {
         let messages = preview["messages"].as_array().cloned().unwrap_or_default();
-        let count = match messages.len() {
-            1 => "1 message".to_string(),
-            count => format!("{count} messages"),
-        };
+        let count = tf("chat.messagesCount", &[("count", &messages.len())]);
         let folder = str_of(preview, "folder");
         lines.append(&wrapped(
-            &format!("{count} in {folder}. This can't be undone."),
+            &format!("{count} · {folder}. {}", t("mcp.irreversible")),
             &["error"],
         ));
         for message in &messages {
@@ -696,16 +709,16 @@ mod tests {
         let named = |client: Value| grant_text(&client, |id| format!("<{id}>"));
         assert_eq!(
             named(json!({ "all_accounts": true })),
-            "All accounts · May read"
+            "All accounts · Read"
         );
         assert_eq!(
             named(json!({
                 "accounts": ["a", "b"], "send": true, "delete": true,
                 "delete_without_confirmation": true,
             })),
-            "<a>, <b> · May read, send, delete without asking"
+            "<a>, <b> · Read, Send, Permanently delete (Allow without asking)"
         );
-        assert_eq!(named(json!({})), "No accounts · May read");
+        assert_eq!(named(json!({})), "Not selected · Read");
     }
 
     #[test]

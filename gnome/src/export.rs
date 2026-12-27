@@ -1,6 +1,7 @@
 //! Exporting a folder: every message the server has in it, not only those on
 //! this computer, each as an .eml file in a folder the user picks.
 
+use super::i18n::{because, t, tf};
 use super::{Window, ask};
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -162,7 +163,7 @@ impl Window {
     /// Export every message of a folder, called `name`.
     pub fn export_folder(self: &Rc<Self>, account: &str, folder: &str, name: &str) {
         if self.exporting.replace(true) {
-            return self.say("An export is already running");
+            return self.say(t("folders.exportRunning"));
         }
         let w = self.clone();
         let (account, folder, name) = (account.to_string(), folder.to_string(), name.to_string());
@@ -171,16 +172,13 @@ impl Window {
             w.exporting.set(false);
             match result {
                 Ok(None) => {}
-                Ok(Some(end)) if end.canceled => {
-                    w.say(&format!("Export canceled after {} messages", end.done))
-                }
-                Ok(Some(end)) if end.skipped > 0 => w.say(&format!(
-                    "{} messages exported, {} skipped",
-                    end.done, end.skipped
+                Ok(Some(end)) if end.canceled => w.say(t("mail.toast.exportCancelled")),
+                Ok(Some(end)) if end.skipped > 0 => w.say(&tf(
+                    "mail.toast.exportedWithSkipped",
+                    &[("count", &end.done), ("failed", &end.skipped)],
                 )),
-                Ok(Some(Exported { done: 1, .. })) => w.say("1 message exported"),
-                Ok(Some(end)) => w.say(&format!("{} messages exported", end.done)),
-                Err(err) => w.say(&format!("Couldn't export {name}: {err}")),
+                Ok(Some(end)) => w.say(&tf("mail.toast.exportedCount", &[("count", &end.done)])),
+                Err(err) => w.say(&because(t("mail.toast.exportFailed"), &err)),
             }
         });
     }
@@ -192,7 +190,7 @@ impl Window {
         name: &str,
     ) -> Result<Option<Exported>, String> {
         let dialog = gtk::FileDialog::builder()
-            .title(format!("Export {name} to a Folder"))
+            .title(t("rules.chooseFolder"))
             .modal(true)
             .build();
         let picked = dialog.select_folder_future(Some(&self.window)).await.ok();
@@ -208,7 +206,7 @@ impl Window {
             .filter_map(Value::as_u64)
             .collect();
         if uids.is_empty() {
-            return Err("there are no messages in it".to_string());
+            return Err(t("kanban.move.noMatchingMessages").to_string());
         }
         let into = folder_for(&picked, name)?;
         let passing = self.passing_folder()?;
@@ -216,7 +214,7 @@ impl Window {
         let canceled = Rc::new(Cell::new(false));
         let toast = adw::Toast::builder()
             .title(progress(0, uids.len()))
-            .button_label("Cancel")
+            .button_label(t("buttons.cancel"))
             .timeout(0)
             .build();
         let stop = canceled.clone();
@@ -257,7 +255,7 @@ impl Window {
                     let (from, to) = (passing.clone(), into.clone());
                     gio::spawn_blocking(move || put(&from, &saved, &to))
                         .await
-                        .unwrap_or_else(|_| (0, Some("something went wrong".to_string())))
+                        .unwrap_or_else(|_| (0, Some(t("mcp.failed").to_string())))
                 }
                 Err(err) => {
                     failures += 1;
@@ -281,7 +279,7 @@ impl Window {
             // Only if it is empty.
             let _ = std::fs::remove_dir(&into);
             if !end.canceled {
-                return Err(why.unwrap_or_else(|| "none could be read".to_string()));
+                return Err(why.unwrap_or_else(|| t("mobile.status.loadFailed").to_string()));
             }
         }
         Ok(Some(end))
@@ -289,7 +287,10 @@ impl Window {
 }
 
 fn progress(done: usize, total: usize) -> String {
-    format!("Exporting {done} of {total} messages…")
+    tf(
+        "mail.toast.exportProgress",
+        &[("done", &done), ("total", &total)],
+    )
 }
 
 /// A new folder in `picked` for the messages of the one called `name`.
@@ -299,7 +300,7 @@ fn folder_for(picked: &Path, name: &str) -> Result<PathBuf, String> {
     let free = std::iter::once(picked.join(name))
         .chain((2..1000).map(|n| picked.join(format!("{name} ({n})"))))
         .find(|path| !path.exists())
-        .ok_or("too many folders there have this name")?;
+        .ok_or(t("errors.fileNameTaken"))?;
     std::fs::create_dir(&free).map_err(|err| err.to_string())?;
     Ok(free)
 }

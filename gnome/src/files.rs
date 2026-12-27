@@ -3,6 +3,7 @@
 //! core keeps them by number and may drop them.
 
 use super::Window;
+use super::i18n::{because, t};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::io;
@@ -112,7 +113,7 @@ impl Window {
                 // A drag can't wait for it.
                 let (w, key) = (w.clone(), key.clone());
                 glib::spawn_future_local(async move {
-                    w.say("Downloading the file. Drag it again in a moment.");
+                    w.say(t("chats.downloading"));
                     if let Err(err) = w.core.fetch_media(&key).await {
                         w.say(&err);
                     }
@@ -160,13 +161,14 @@ impl Window {
                     .filter(|err| !err.matches(gtk::DialogError::Dismissed))
                     .map(|err| err.message().to_string()),
                 Ok(Err(err)) if err.kind() == io::ErrorKind::NotFound => {
-                    Some("it isn't on this computer anymore".to_string())
+                    Some(t("mobile.status.attachmentNotCached").to_string())
                 }
                 Ok(Err(err)) => Some(err.to_string()),
-                Err(_) => Some("something went wrong".to_string()),
+                Err(_) => Some(t("mcp.failed").to_string()),
             };
             if let Some(err) = failed {
-                let toast = adw::Toast::new(&format!("Couldn't open the attachment: {err}"));
+                let toast =
+                    adw::Toast::new(&because(t("mobile.status.attachmentOpenFailed"), &err));
                 toast.set_use_markup(false);
                 w.toasts.add_toast(toast);
             }

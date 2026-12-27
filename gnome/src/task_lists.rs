@@ -1,6 +1,7 @@
 //! The task lists behind My Tasks: which one is shown, making, renaming,
 //! deleting and clearing them, and putting tasks in another order.
 
+use super::i18n::{t, tf};
 use super::{Window, ask, str_of};
 use crate::task_notice::Notice;
 use adw::prelude::*;
@@ -59,7 +60,7 @@ impl Window {
         }
         menu.append_section(None, &choices);
         let more = gio::Menu::new();
-        more.append(Some("New List…"), Some("win.task-list-new"));
+        more.append(Some(t("tasks.newList")), Some("win.task-list-new"));
         menu.append_section(None, &more);
         panels.tasks_switch.set_menu_model(Some(&menu));
         panels.task_list_action.set_state(&shown.to_variant());
@@ -136,8 +137,15 @@ impl Window {
 
     fn new_task_list(self: Rc<Self>) {
         glib::spawn_future_local(async move {
-            let Some(title) =
-                ask::text(&self.front(), "New List", "", "List Name", "", "Create").await
+            let Some(title) = ask::text(
+                &self.front(),
+                t("tasks.newList"),
+                "",
+                t("tasks.listNamePlaceholder"),
+                "",
+                t("settings.calendars.create"),
+            )
+            .await
             else {
                 return;
             };
@@ -166,11 +174,11 @@ impl Window {
         glib::spawn_future_local(async move {
             let title = ask::text(
                 &self.front(),
-                "Rename List",
+                t("tasks.renameList"),
                 "",
-                "List Name",
+                t("tasks.listNamePlaceholder"),
                 &old,
-                "Rename",
+                t("folders.rename.confirmButton"),
             )
             .await;
             let Some(title) = title.filter(|title| *title != old) else {
@@ -188,13 +196,17 @@ impl Window {
     /// this doesn't ask first.
     fn delete_task_list(self: Rc<Self>) {
         let id = self.panels.list_id.borrow().clone();
+        let name = self.panels.tasks_title.text();
         glib::spawn_future_local(async move {
             let answer = self
                 .core
                 .call("tasks.listDelete", json!({ "list_id": id }))
                 .await;
             match answer {
-                Ok(answer) => self.notify(undoable("List deleted", &answer)),
+                Ok(answer) => self.notify(undoable(
+                    tf("tasks.listDeleted", &[("name", &name)]),
+                    &answer,
+                )),
                 Err(err) => self.task_error(&err),
             }
             self.load_tasks();
@@ -209,7 +221,9 @@ impl Window {
                 .call("tasks.clearCompleted", json!({ "list_id": id }))
                 .await;
             match answer {
-                Ok(answer) => self.notify(undoable("Completed tasks cleared", &answer)),
+                Ok(answer) => {
+                    self.notify(undoable(t("tasks.completedCleared").to_string(), &answer))
+                }
                 Err(err) => self.task_error(&err),
             }
             self.load_tasks();
@@ -296,7 +310,7 @@ impl Window {
 #[boxed_type(name = "MeronDraggedTask")]
 struct DraggedTask(String);
 
-fn undoable(text: &'static str, answer: &Value) -> Notice {
+fn undoable(text: String, answer: &Value) -> Notice {
     let restore = &answer["restore"];
     Notice {
         text,

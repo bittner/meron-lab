@@ -2,6 +2,7 @@
 //! elsewhere, in their own colours, and the button that shows and hides them
 //! and brings calendar files in and out, as in Meron.
 
+use super::i18n::{because, t};
 use super::{Window, label, str_of};
 use adw::prelude::*;
 use chrono::NaiveDate;
@@ -155,7 +156,7 @@ impl Window {
     pub fn calendars_button(self: &Rc<Self>) -> gtk::MenuButton {
         let button = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
-            .tooltip_text("Calendars")
+            .tooltip_text(t("calendar.calendars"))
             .css_classes(["flat"])
             .build();
         let popover = gtk::Popover::new();
@@ -208,15 +209,17 @@ impl Window {
             menu.append(&button);
         };
         if !self.panels.calendars.borrow().is_empty() {
-            item("Sync Now", |w| w.sync_calendars());
+            item(t("settings.calendars.syncNow"), |w| w.sync_calendars());
         }
         if self.core.offers("calendar.importIcs") {
-            item("Import…", |w| w.import_calendar());
+            item(t("common.import"), |w| w.import_calendar());
         }
         if self.core.offers("calendar.exportIcs") {
-            item("Export…", |w| w.export_some_calendar());
+            item(t("common.export"), |w| w.export_some_calendar());
         }
-        item("Calendar Accounts…", |w| w.preferences_on("calendars"));
+        item(t("calendar.manageCalendars"), |w| {
+            w.preferences_on("calendars")
+        });
         menu
     }
 
@@ -334,9 +337,9 @@ impl Window {
                 Err(err) => err,
             };
             if error.is_empty() {
-                w.say("Calendars synced");
+                w.say(t("mail.toast.synced"));
             } else {
-                w.say(&format!("Couldn't sync: {error}"));
+                w.say(&because(t("mail.toast.syncFailed"), &error));
             }
             w.calendar_changed();
         });

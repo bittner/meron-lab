@@ -3,6 +3,7 @@
 //! Title and details save when the editor closes; a due date or time saves at
 //! once, taking along whatever was typed so far.
 
+use super::i18n::{date, t};
 use adw::prelude::*;
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
 use gtk::{gdk, glib};
@@ -75,7 +76,7 @@ pub fn editor(
 
     let title = gtk::Entry::builder()
         .text(&fields.title)
-        .placeholder_text("What needs doing?")
+        .placeholder_text(t("tasks.titlePlaceholder"))
         .hexpand(true)
         // Narrow at least, so the panel keeps its width.
         .width_chars(4)
@@ -114,7 +115,7 @@ pub fn editor(
         .build();
     notes_scroll.add_css_class("task-notes-scroll");
     let hint = gtk::Label::builder()
-        .label("Add details")
+        .label(t("tasks.notesPlaceholder"))
         .halign(gtk::Align::Start)
         .valign(gtk::Align::Start)
         .can_target(false)
@@ -163,7 +164,7 @@ pub fn editor(
     let time = gtk::Entry::builder()
         .width_chars(5)
         .max_width_chars(5)
-        .tooltip_text("Due Time")
+        .tooltip_text(t("tasks.dueTime"))
         .build();
     time.add_css_class("flat");
     let finished = Rc::new(Cell::new(false));
@@ -192,7 +193,7 @@ pub fn editor(
     bar.set_margin_top(4);
     let add = gtk::Button::builder()
         .icon_name("x-office-calendar-symbolic")
-        .tooltip_text("Due Date")
+        .tooltip_text(t("tasks.dueDate"))
         .build();
     add.add_css_class("flat");
     let due = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -210,7 +211,7 @@ pub fn editor(
     due.append(&day);
     let add_time = gtk::Button::builder()
         .icon_name("alarm-symbolic")
-        .tooltip_text("Due Time")
+        .tooltip_text(t("tasks.dueTime"))
         .build();
     add_time.add_css_class("flat");
     add_time.add_css_class("circular");
@@ -244,9 +245,7 @@ pub fn editor(
             let shown = due_day(fields.due_at);
             add.set_visible(shown.is_none() && !adding);
             due.set_visible(shown.is_some() || adding);
-            day.set_label(&shown.map_or("Pick a Day".into(), |when| {
-                when.format("%-d %b %Y").to_string()
-            }));
+            day.set_label(&shown.map_or(t("tasks.dueDate").into(), |when| date(when, "%-d %b %Y")));
             let at = due_time(fields.due_at, fields.due_has_time);
             time.set_visible(at.is_some());
             time.set_text(
@@ -256,9 +255,9 @@ pub fn editor(
             add_time.set_visible(at.is_none() && shown.is_some() && !date_only);
             // With a time set, the first clear drops just the time.
             clear.set_tooltip_text(Some(if at.is_some() {
-                "Clear Due Time"
+                t("tasks.clearDueTime")
             } else {
-                "Clear Due Date"
+                t("tasks.clearDueDate")
             }));
             let pick = shown.unwrap_or_else(|| Local::now().date_naive());
             if let Ok(date) = glib::DateTime::from_local(
@@ -413,7 +412,7 @@ pub fn editor(
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     bar.append(&spacer);
-    let done = gtk::Button::with_label("Done");
+    let done = gtk::Button::with_label(t("buttons.done"));
     done.add_css_class("flat");
     done.add_css_class("task-done-button");
     done.connect_clicked({

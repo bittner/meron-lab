@@ -1,6 +1,7 @@
 //! Reading on at the end of a list of conversations: the pages after the
 //! first, which the core has stored or gets from the server.
 
+use super::i18n::t;
 use super::str_of;
 use adw::prelude::*;
 use gtk::glib;
@@ -51,7 +52,7 @@ impl Pager {
         let spinner = adw::Spinner::new();
         spinner.set_size_request(20, 20);
         let again = gtk::Button::builder()
-            .label("Load More")
+            .label(t("threads.actions.loadMore"))
             .halign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();

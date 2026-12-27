@@ -1,6 +1,7 @@
 //! What an update is made of: how this copy was installed, what the release's
 //! manifest has for it, and putting the new files in the old ones' place.
 
+use super::i18n::{because, t, tf};
 use super::str_of;
 use gtk::glib;
 use serde_json::Value;
@@ -58,8 +59,12 @@ impl Channel {
         // written.
         let staging = folder.join(format!(".meron-gnome-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir(&staging)
-            .map_err(|err| format!("Can't write to {}: {err}", folder.display()))?;
+        std::fs::create_dir(&staging).map_err(|err| {
+            because(
+                &tf("gnome.updates.cantWrite", &[("path", &folder.display())]),
+                &err,
+            )
+        })?;
         let done = match self {
             Channel::AppImage(image) => replace_image(image, payload, &staging),
             Channel::Tarball(prefix) => replace_tree(prefix, payload, &staging),
@@ -90,7 +95,12 @@ fn replace_image(image: &Path, payload: &Path, staging: &Path) -> Result<(), Str
     std::fs::copy(payload, &new)
         .and_then(|_| std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)))
         .and_then(|_| std::fs::rename(&new, image))
-        .map_err(|err| format!("Couldn't replace {}: {err}", image.display()))
+        .map_err(|err| {
+            because(
+                &tf("gnome.updates.cantWrite", &[("path", &image.display())]),
+                &err,
+            )
+        })
 }
 
 /// Every file of the tarball takes its place under `prefix`, or none does:
@@ -106,10 +116,10 @@ fn replace_tree(prefix: &Path, payload: &Path, staging: &Path) -> Result<(), Str
         .args(["--strip-components=1", "--no-same-owner"])
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| format!("Couldn't run tar: {err}"))?;
+        .map_err(|err| format!("tar: {err}"))?;
     if !unpacked.status.success() {
         let said = String::from_utf8_lossy(&unpacked.stderr);
-        return Err(format!("Couldn't unpack the update: {}", said.trim()));
+        return Err(because(t("updates.damaged"), &said.trim()));
     }
     let mut files = Vec::new();
     list_files(&new, Path::new(""), &mut files).map_err(|err| err.to_string())?;
@@ -117,7 +127,7 @@ fn replace_tree(prefix: &Path, payload: &Path, staging: &Path) -> Result<(), Str
         .iter()
         .all(|part| files.iter().any(|file| file == Path::new(part)))
     {
-        return Err("The update lacks the app or its core".into());
+        return Err(t("updates.damaged").into());
     }
     let mut moved: Vec<(&PathBuf, bool)> = Vec::new();
     for file in &files {
@@ -138,7 +148,10 @@ fn replace_tree(prefix: &Path, payload: &Path, staging: &Path) -> Result<(), Str
                 };
             }
             let file = prefix.join(file);
-            return Err(format!("Couldn't replace {}: {err}", file.display()));
+            return Err(because(
+                &tf("gnome.updates.cantWrite", &[("path", &file.display())]),
+                &err,
+            ));
         }
     }
     Ok(())
@@ -172,7 +185,13 @@ pub fn start_after_exit(program: &Path) -> std::io::Result<()> {
     // What an AppImage's runtime left open would keep the old image mounted.
     let script = "for fd in 3 4 5 6 7 8 9; do eval \"exec $fd<&-\"; done; \
                   while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec \"$2\"";
-    Command::new("/bin/sh")
+    let mut shell = Command::new("/bin/sh");
+    // Not the language this one was told to be in.
+    match super::i18n::systems_variable() {
+        Some(language) => shell.env("LANGUAGE", language),
+        None => shell.env_remove("LANGUAGE"),
+    };
+    shell
         .args(["-c", script, "meron-gnome-restart"])
         .arg(std::process::id().to_string())
         .arg(program)
@@ -194,11 +213,11 @@ pub struct Asset {
 /// The release a manifest (latest.json, as Meron's) tells of, and its file
 /// for a `kind` of installation.
 pub fn offered(manifest: &[u8], kind: &str) -> Result<(String, Option<Asset>), String> {
-    let manifest: Value = serde_json::from_slice(manifest)
-        .map_err(|err| format!("The release's description can't be read: {err}"))?;
+    let manifest: Value =
+        serde_json::from_slice(manifest).map_err(|err| because(t("updates.damaged"), &err))?;
     let version = str_of(&manifest, "version");
     if parts(&version).is_none() {
-        return Err("The release's description has no version".into());
+        return Err(t("updates.damaged").into());
     }
     let arch = match std::env::consts::ARCH {
         "x86_64" => "amd64",

@@ -3,6 +3,7 @@
 //! with all of its mail.
 
 use super::compose::Draft;
+use super::i18n::{Msg, because, msg, t, tf};
 use super::mcp::is_feeds;
 use super::reader::MailThread;
 use super::{Load, Mailbox, Shown, Window, ask, label, str_of};
@@ -60,7 +61,7 @@ pub fn tags_on(messages: &[Value]) -> Vec<String> {
     tags.into_iter().collect()
 }
 
-const QUOTE: &str = "Quote in Reply";
+const QUOTE: Msg = msg("chat.actions.quoteInReply");
 
 /// A conversation's action to answer one of its messages, by its ID, from the
 /// box below.
@@ -69,7 +70,7 @@ pub const CHOOSE: &str = "reply.choose";
 /// Offer it in a plain text's own menu, for what is selected in it.
 fn quote_from_label(label: &gtk::Label, quote: impl Fn(&str) + 'static) {
     let menu = gio::Menu::new();
-    menu.append(Some(QUOTE), Some("passage.quote"));
+    menu.append(Some(QUOTE.t()), Some("passage.quote"));
     label.set_extra_menu(Some(&menu));
     let action = gio::SimpleAction::new("quote", None);
     let from = label.downgrade();
@@ -125,7 +126,11 @@ fn quote_from_page(page: &webkit::WebView, quote: impl Fn(&str) + 'static) {
     });
     page.connect_context_menu(move |_, menu, hit| {
         if hit.context_is_selection() {
-            menu.append(&webkit::ContextMenuItem::from_gaction(&action, QUOTE, None));
+            menu.append(&webkit::ContextMenuItem::from_gaction(
+                &action,
+                QUOTE.t(),
+                None,
+            ));
         }
         // The reader's own look at it goes on after this.
         false
@@ -157,7 +162,7 @@ impl Window {
             // From the box below its conversation, where it is in one.
             let (w, at, answered) = (Rc::downgrade(self), at.clone(), message.clone());
             items.push((
-                "Reply",
+                t("chat.actions.reply"),
                 Rc::new(move || {
                     let known = !str_of(&answered, "message_id").is_empty();
                     let chosen = at.upgrade().filter(|_| known).is_some_and(|menu| {
@@ -170,20 +175,20 @@ impl Window {
                 }),
             ));
             if !super::compose::reply_all_extras(std::slice::from_ref(message)).is_empty() {
-                items.push(("Reply All", run(Window::reply_all_to)));
+                items.push((t("chat.actions.replyAll"), run(Window::reply_all_to)));
             }
-            items.push(("Forward", run(Window::forward_one)));
+            items.push((t("chat.actions.forward"), run(Window::forward_one)));
         }
         if let Some(translate) = self.translate_choice(message) {
-            items.push(("Translate", translate));
+            items.push((t("chat.actions.translate"), translate));
         }
         if crate::message_window::raw_of(message).is_some() && self.core.offers("messages.saveRaw")
         {
-            items.push(("View Source", run(Window::view_source)));
-            items.push(("Save as File…", run(Window::save_message)));
+            items.push((t("chat.actions.showOriginal"), run(Window::view_source)));
+            items.push((t("chat.actions.saveAsEml"), run(Window::save_message)));
         }
-        items.push(("Print…", run(Window::print_message)));
-        let menu = ask::menu("view-more-symbolic", "Message Actions", items);
+        items.push((t("chat.actions.print"), run(Window::print_message)));
+        let menu = ask::menu("view-more-symbolic", t("chat.moreMessageActions"), items);
         at.set(Some(&menu));
         menu.add_css_class("message-menu");
         // The core says which can be reacted to.
@@ -246,7 +251,7 @@ impl Window {
     fn quote_in_reply(self: &Rc<Self>, message: &Value, passage: &str, from: &gtk::Widget) {
         let quoted = super::compose::passage_quote(passage);
         if quoted.is_empty() {
-            return self.say("Select what to quote first");
+            return self.say(t("chat.selectQuote"));
         }
         let below = self
             .conversation_in_front()
@@ -359,7 +364,9 @@ impl Window {
                     }
                 })
             };
-            let new = adw::EntryRow::builder().title("New Tag").build();
+            let new = adw::EntryRow::builder()
+                .title(t("tags.placeholder"))
+                .build();
             let group = adw::PreferencesGroup::new();
             group.add(&new);
             for tag in names {
@@ -408,7 +415,8 @@ impl Window {
                     Ok(())
                 }
             };
-            let (dialog, done) = crate::feeds::form("Tags", "Save", &[&group], send);
+            let (dialog, done) =
+                crate::feeds::form(t("tags.title"), t("buttons.save"), &[&group], send);
             // The button keeps the entry, which mustn't keep the button.
             let done = done.downgrade();
             new.connect_entry_activated(move |_| {
@@ -436,15 +444,24 @@ impl Window {
                 let (tag, row, replaced) = (tag.clone(), row.clone(), replaced.clone());
                 glib::spawn_future_local(async move {
                     let to = if delete {
-                        let title = format!("Delete the Tag {tag}?");
-                        let body = "It will be taken off every message that has it.";
-                        if !ask::confirm(&w.front(), &title, body, "_Delete", true).await {
+                        let title = t("tags.manage.delete").to_string();
+                        let body = t("tags.deleteHint");
+                        if !ask::confirm(&w.front(), &title, body, t("buttons.delete"), true).await
+                        {
                             return;
                         }
                         None
                     } else {
-                        let title = format!("Rename the Tag {tag}");
-                        let typed = ask::text(&w.front(), &title, "", "Name", &tag, "Rename").await;
+                        let title = t("tags.manage.rename").to_string();
+                        let typed = ask::text(
+                            &w.front(),
+                            &title,
+                            "",
+                            t("contacts.editorName"),
+                            &tag,
+                            t("folders.rename.confirmButton"),
+                        )
+                        .await;
                         match typed.as_deref().and_then(tag_of) {
                             Some(to) if to != tag => Some(to),
                             _ => return,
@@ -460,7 +477,10 @@ impl Window {
                             w.reread_views();
                         }
                         Err(err) => {
-                            return w.say_in_front(&format!("Couldn't change the tag: {err}"));
+                            return w.say_in_front(&because(
+                                t("mobile.status.messageUpdateFailed"),
+                                &err,
+                            ));
                         }
                     }
                     replaced(&tag, to.as_deref());
@@ -469,8 +489,8 @@ impl Window {
                     if let Some(row) = row.upgrade() {
                         row.set_sensitive(false);
                         row.set_subtitle(&match &to {
-                            Some(to) => format!("Renamed to {to}"),
-                            None => "Deleted".to_string(),
+                            Some(to) => tf("folders.rename.done", &[("folder", &to)]),
+                            None => tf("settings.signature.deleted", &[("name", &tag)]),
                         });
                     }
                     w.reload_quiet();
@@ -479,8 +499,11 @@ impl Window {
         };
         ask::menu(
             "view-more-symbolic",
-            "Tag Actions",
-            vec![("Rename…", change(false)), ("Delete…", change(true))],
+            t("common.more"),
+            vec![
+                (t("folders.rename.confirmButton"), change(false)),
+                (t("buttons.delete"), change(true)),
+            ],
         )
     }
 
@@ -493,15 +516,26 @@ impl Window {
                 name if name.is_empty() => str_of(&folder, "name"),
                 name => name,
             };
-            let title = format!("Empty {name}?");
-            let body = "Every message in it will be deleted for good. This can't be undone.";
-            if !ask::confirm(&w.window, &title, body, "_Empty", true).await {
+            let title = tf("threads.emptyFolder.confirmTitle", &[("folder", &name)]);
+            let body = tf("threads.emptyFolder.confirmMessage", &[("folder", &name)]);
+            if !ask::confirm(
+                &w.window,
+                &title,
+                &body,
+                t("threads.emptyFolder.confirmButton"),
+                true,
+            )
+            .await
+            {
                 return;
             }
             let params = json!({ "account_id": account, "folder_id": folder["name"] });
             match w.core.call("mail.emptyFolder", params).await {
-                Ok(_) => w.say(&format!("{name} emptied")),
-                Err(err) => w.say(&format!("Couldn't empty {name}: {err}")),
+                Ok(_) => w.say(&tf("threads.emptyFolder.done", &[("folder", &name)])),
+                Err(err) => w.say(&because(
+                    &tf("threads.emptyFolder.failed", &[("folder", &name)]),
+                    &err,
+                )),
             }
             w.clone().load_threads(Load::Quiet);
             w.reload_folders();
@@ -522,12 +556,16 @@ impl Window {
 
     /// Whether new mail in a folder is told, as its inbox's always is.
     pub fn notify_of_folder(self: &Rc<Self>, account: &str, folder: &Value, on: bool) {
+        let name = match str_of(folder, "display_name") {
+            name if name.is_empty() => str_of(folder, "name"),
+            name => name,
+        };
         let params = json!({ "account_id": account, "folder_id": folder["name"], "enabled": on });
         let w = self.clone();
         glib::spawn_future_local(async move {
             match w.core.call("mail.folderSetNotify", params).await {
-                Ok(_) if on => w.say("You will hear of new mail in this folder"),
-                Ok(_) => w.say("New mail in this folder stays quiet"),
+                Ok(_) if on => w.say(&tf("folders.notify.enabled", &[("folder", &name)])),
+                Ok(_) => w.say(&tf("folders.notify.disabled", &[("folder", &name)])),
                 Err(err) => w.say(&err),
             }
             w.reload_folders();
@@ -639,7 +677,7 @@ impl TagLine {
         for tag in self.tags.borrow().iter() {
             let button = gtk::Button::builder()
                 .label(tag)
-                .tooltip_text("Show All with This Tag")
+                .tooltip_text(t("tags.showAll"))
                 .css_classes(["flat", "caption", "tag"])
                 .build();
             let (w, tag, account) = (Rc::downgrade(w), tag.clone(), self.account.clone());

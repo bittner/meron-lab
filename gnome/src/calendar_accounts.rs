@@ -4,6 +4,7 @@
 
 use super::dav::{self, CALENDARS};
 use super::events::{ALERT_DAYS, ALERT_MINUTES, NO_ALERT, alert_label, calendar_label};
+use super::i18n::{because, fill_in, t, tf};
 use super::settings::SettingsDialog;
 use super::{Window, ask, feeds, str_of};
 use adw::prelude::*;
@@ -39,21 +40,21 @@ struct Page {
 impl Window {
     pub fn calendars_page(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::builder()
-            .title("Calendars")
+            .title(t("calendar.calendars"))
             .name("calendars")
             .icon_name("x-office-calendar-symbolic")
             .build();
         let shown = adw::PreferencesGroup::new();
         for (title, hint, key, on) in [
             (
-                "Calendar",
-                "Your events, and invitations that arrive by mail",
+                t("calendar.title"),
+                "",
                 crate::prefs::CALENDAR,
                 self.prefs.calendar(),
             ),
             (
-                "Tasks",
-                "Lists of things to do, from mail or your own",
+                t("tasks.title"),
+                t("settings.tasks.enableHint"),
                 crate::prefs::TASKS,
                 self.prefs.tasks(),
             ),
@@ -130,7 +131,7 @@ impl Page {
             let (prefs, accounts, tasks) = match read.await {
                 Ok(read) => read,
                 Err(err) => {
-                    w.say_in_front(&format!("Couldn't read the calendar accounts: {err}"));
+                    w.say_in_front(&because(t("settings.calendars.loadFailed"), &err));
                     return;
                 }
             };
@@ -175,7 +176,9 @@ impl Page {
     }
 
     fn defaults(&self, w: &Rc<Window>, prefs: &Value) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title("Events").build();
+        let group = adw::PreferencesGroup::builder()
+            .title(t("mobile.ios.widgetAgendaEvents"))
+            .build();
         let alert = |title: &str, key: &'static str, leads: &[i64], usual: i64, all_day: bool| {
             let now = prefs[key].as_i64().unwrap_or(usual);
             let mut values = vec![NO_ALERT];
@@ -191,7 +194,7 @@ impl Page {
             let w = Rc::downgrade(w);
             ask::combo(
                 title,
-                "For events without alerts of their own",
+                t("settings.calendar.reminderLeadHint"),
                 &names,
                 at,
                 move |picked| {
@@ -206,28 +209,28 @@ impl Page {
             )
         };
         group.add(&alert(
-            "Default Alert",
+            t("settings.calendar.reminderLead"),
             "reminder_lead_minutes",
             &ALERT_MINUTES,
             10,
             false,
         ));
         group.add(&alert(
-            "Default All-Day Alert",
+            t("settings.calendar.allDayAlert"),
             "reminder_all_day_days",
             &ALERT_DAYS,
             0,
             true,
         ));
         group.add(&w.pref_switch(
-            "Week Numbers",
+            t("settings.calendar.weekNumbers"),
             "",
             crate::prefs::WEEK_NUMBERS,
             w.prefs.week_numbers(),
         ));
         let add = adw::SwitchRow::builder()
-            .title("Add Invitations Automatically")
-            .subtitle("Before you answer them. Nothing is sent to the organizer.")
+            .title(t("settings.calendar.autoAddInvites"))
+            .subtitle(t("settings.calendar.autoAddInvitesHint"))
             .active(prefs["auto_add_invites"] == true)
             .build();
         let weak = Rc::downgrade(w);
@@ -253,7 +256,7 @@ impl Page {
             let at = ids.iter().position(|id| *id == now).unwrap_or(0);
             let w = Rc::downgrade(w);
             group.add(&ask::combo(
-                "Accepted Invitations Go In",
+                t("settings.calendar.inviteCalendar"),
                 "",
                 &names,
                 at,
@@ -278,10 +281,9 @@ impl Page {
         tasks: &[Value],
     ) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title("Accounts")
+            .title(t("settings.calendars.accounts"))
             .description(if accounts.is_empty() {
-                "Sync calendars and task lists with a server or with Google. Without an account, \
-                 events stay on this computer."
+                t("settings.calendars.intro")
             } else {
                 ""
             })
@@ -300,7 +302,7 @@ impl Page {
             }
         }
         let add = adw::ButtonRow::builder()
-            .title("Add Account…")
+            .title(t("accounts.actions.addAccount"))
             .start_icon_name("list-add-symbolic")
             .build();
         let (weak, then) = (self.w.clone(), self.reload());
@@ -311,7 +313,7 @@ impl Page {
         });
         group.add(&add);
         let google = adw::ButtonRow::builder()
-            .title("Sign In with Google…")
+            .title(tf("accounts.oauth.signInWith", &[("provider", &"Google")]))
             .build();
         let (weak, then) = (self.w.clone(), self.reload());
         google.connect_activated(move |_| {
@@ -361,7 +363,7 @@ impl Page {
             .filter(|list| list["tasks"] == true || list["tasks_enabled"] == true)
         {
             row.add_row(&self.switch(
-                &format!("Tasks: {}", str_of(list, "name")),
+                &format!("{}: {}", t("tasks.title"), str_of(list, "name")),
                 list["tasks_enabled"] == true,
                 "caldav.setTasksEnabled",
                 &str_of(list, "id"),
@@ -387,12 +389,12 @@ impl Page {
         if !google {
             let account_id = id.clone();
             row.add_row(&button(
-                "New Calendar…",
+                t("settings.calendars.newCalendar"),
                 Box::new(move |this, w| this.edit_calendar(&w, Err(&account_id))),
             ));
         }
         let name = adw::EntryRow::builder()
-            .title("Name")
+            .title(t("settings.calendars.accountName"))
             .text(str_of(account, "name"))
             .show_apply_button(true)
             .build();
@@ -421,7 +423,7 @@ impl Page {
         let (account_id, email) = (id.clone(), str_of(account, "username"));
         let tasks_too = tasks.iter().any(|known| str_of(known, "email") == email);
         row.add_row(&button(
-            "Sync Now",
+            t("settings.calendars.syncNow"),
             Box::new(move |this, w| {
                 let (id, email) = (account_id.clone(), email.clone());
                 let then = this.reload();
@@ -439,9 +441,9 @@ impl Page {
         let (account_id, email) = (id.clone(), str_of(account, "username"));
         row.add_row(&button(
             if google {
-                "Sign In Again…"
+                t("chats.signInAgain")
             } else {
-                "Update Password…"
+                t("settings.calendars.updatePassword")
             },
             Box::new(move |this, w| {
                 let id = account_id.clone();
@@ -452,10 +454,10 @@ impl Page {
                 glib::spawn_future_local(async move {
                     let password = ask::secret(
                         &w.front(),
-                        "Update Password",
+                        t("settings.calendars.updatePassword"),
                         "",
-                        "Password",
-                        "_Save",
+                        t("accounts.fields.password"),
+                        t("buttons.save"),
                         false,
                     )
                     .await;
@@ -470,15 +472,15 @@ impl Page {
         ));
         let (account_id, called) = (id, str_of(account, "name"));
         let remove = button(
-            "Remove Account…",
+            t("settings.account.removeAccount"),
             Box::new(move |this, w| {
                 let (id, called) = (account_id.clone(), called.clone());
                 glib::spawn_future_local(async move {
                     let sure = ask::confirm(
                         &w.front(),
-                        &format!("Remove {called}?"),
-                        "Its events will be removed from this computer but stay on the server.",
-                        "_Remove",
+                        t("sync.removeDevice.action"),
+                        &tf("settings.calendars.removeConfirm", &[("name", &called)]),
+                        t("sync.removeDevice.action"),
                         true,
                     )
                     .await;
@@ -544,14 +546,14 @@ impl Page {
             &str_of(calendar, "id"),
         );
         if calendar["read_only"] == true {
-            row.set_subtitle("Read-only");
+            row.set_subtitle(t("calendar.readOnly"));
         }
         if let Some(dot) = super::calendars::dot(&str_of(calendar, "color")) {
             row.add_prefix(&dot);
         }
         let edit = gtk::Button::builder()
             .icon_name("document-edit-symbolic")
-            .tooltip_text("Edit Calendar")
+            .tooltip_text(t("settings.calendars.edit"))
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();
@@ -574,7 +576,7 @@ impl Page {
         let google = of.is_ok_and(|(_, google)| google);
         let old = known.clone().unwrap_or_default();
         let name = adw::EntryRow::builder()
-            .title("Name")
+            .title(t("settings.calendars.accountName"))
             .text(str_of(&old, "name"))
             .sensitive(!google)
             .build();
@@ -586,14 +588,18 @@ impl Page {
             .rgba(&start)
             .valign(gtk::Align::Center)
             .build();
-        let color_row = adw::ActionRow::builder().title("Color").build();
+        let color_row = adw::ActionRow::builder()
+            .title(t("settings.account.color"))
+            .build();
         color_row.add_suffix(&color);
         let group = adw::PreferencesGroup::new();
         group.add(&name);
         group.add(&color_row);
         let more = adw::PreferencesGroup::new();
         let mut groups = vec![&group];
-        let delete = adw::ButtonRow::builder().title("Delete Calendar…").build();
+        let delete = adw::ButtonRow::builder()
+            .title(t("settings.calendars.deleteCalendar"))
+            .build();
         delete.add_css_class("destructive-action");
         if known.is_some() && !google && old["read_only"] != true {
             more.add(&delete);
@@ -606,11 +612,15 @@ impl Page {
         let first = name.clone();
         let (dialog, _) = feeds::form(
             if is_new {
-                "New Calendar"
+                t("settings.calendars.newCalendar")
             } else {
-                "Edit Calendar"
+                t("settings.calendars.edit")
             },
-            if is_new { "Create" } else { "Save" },
+            if is_new {
+                t("settings.calendars.create")
+            } else {
+                t("buttons.save")
+            },
             &groups,
             move || {
                 let (called, picked) = (name.text().trim().to_string(), hex(&color.rgba()));
@@ -633,7 +643,7 @@ impl Page {
                 };
                 async move {
                     if called.is_empty() {
-                        return Err("Enter a name.".to_string());
+                        return Err(fill_in("views.name"));
                     }
                     if is_new || params.as_object().is_some_and(|params| params.len() > 1) {
                         w.core.call(method, params).await?;
@@ -651,11 +661,12 @@ impl Page {
                 let Some(w) = w else { return };
                 let sure = ask::confirm(
                     &w.front(),
-                    &format!("Delete “{called}”?"),
-                    "The calendar and every event in it are deleted on the server, so they \
-                     disappear from all your devices and for anyone it is shared with. This can't \
-                     be undone.",
-                    "_Delete",
+                    t("buttons.delete"),
+                    &tf(
+                        "settings.calendars.deleteCalendarConfirm",
+                        &[("name", &called)],
+                    ),
+                    t("buttons.delete"),
                     true,
                 )
                 .await;
@@ -703,15 +714,14 @@ impl Page {
                         .connect_google("google_tasks", "googleTasks.add", &email, "")
                         .await;
                     if let Err(err) = added {
-                        w.say_in_front(&format!("Couldn't connect Google Tasks: {err}"));
+                        w.say_in_front(&because(t("settings.calendars.addFailed"), &err));
                     }
                 } else {
                     let sure = ask::confirm(
                         &w.front(),
-                        &format!("Remove Google Tasks of {email}?"),
-                        "Your tasks stay in Google Tasks. Those kept on this computer, and their \
-                         links to mail, are deleted.",
-                        "_Remove",
+                        t("sync.removeDevice.action"),
+                        &tf("settings.tasks.removeGoogleConfirm", &[("email", &email)]),
+                        t("sync.removeDevice.action"),
                         true,
                     )
                     .await;

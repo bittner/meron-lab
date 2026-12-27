@@ -1,6 +1,7 @@
 //! How new mail is told: what the core's `mail.newMessages` event becomes on
 //! screen, kept apart from GTK so it can be tested.
 
+use super::i18n::{t, tf};
 use serde_json::Value;
 
 /// What to show for a batch of arrivals.
@@ -32,22 +33,25 @@ pub fn alert(detail: &Value, window_active: bool) -> Alert {
     let count = detail["count"].as_u64().unwrap_or(1).max(1);
     if window_active {
         let folder = match text("folderName") {
-            name if name.is_empty() => "Inbox".to_string(),
+            name if name.is_empty() => t("folders.roles.inbox").to_string(),
             name => name,
         };
-        return Alert::Toast(format!("New mail in {folder} (+{count})"));
+        return Alert::Toast(format!(
+            "{}: {folder} (+{count})",
+            t("mobile.android.newMailChannelName")
+        ));
     }
     let from = match text("from") {
-        from if from.is_empty() => "Unknown sender".to_string(),
+        from if from.is_empty() => t("notify.unknownSender").to_string(),
         from => from,
     };
     let subject = match text("subject") {
-        subject if subject.is_empty() => "(No subject)".to_string(),
+        subject if subject.is_empty() => t("threads.noSubject").to_string(),
         subject => subject,
     };
     let (title, body) = if count > 1 {
         (
-            format!("{count} new messages"),
+            tf("notify.newMessageCount", &[("count", &count)]),
             format!("{from}: {subject}"),
         )
     } else {
@@ -99,7 +103,7 @@ mod tests {
     fn window_in_front_gets_a_toast_naming_the_folder() {
         assert_eq!(
             alert(&one(), true),
-            Alert::Toast("New mail in Inbox (+1)".into())
+            Alert::Toast("New mail: Inbox (+1)".into())
         );
         let mut detail = one();
         detail["folder"] = json!("Work");
@@ -107,7 +111,7 @@ mod tests {
         detail["count"] = json!(3);
         assert_eq!(
             alert(&detail, true),
-            Alert::Toast("New mail in Work (+3)".into())
+            Alert::Toast("New mail: Work (+3)".into())
         );
     }
 
@@ -155,8 +159,8 @@ mod tests {
             alert(&detail, false),
             Alert::Notify {
                 id: "new-mail-ann@x.com".into(),
-                title: "Unknown sender".into(),
-                body: "(No subject)".into(),
+                title: "unknown sender".into(),
+                body: "(no subject)".into(),
             }
         );
     }

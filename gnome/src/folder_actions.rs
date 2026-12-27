@@ -1,6 +1,7 @@
 //! Working with an account's own folders: moving a conversation to one, and
 //! making, renaming and deleting them from the folder switcher.
 
+use super::i18n::{because, t, tf};
 use super::reader::MailThread;
 use super::triage::Destination;
 use super::{FOLDER_FILTER_FROM, FOLDERS, Load, Mailbox, Shown, Window, folders, label, str_of};
@@ -49,7 +50,7 @@ impl Window {
     pub fn move_button(self: &Rc<Self>, ids: &MailThread) -> gtk::MenuButton {
         let button = gtk::MenuButton::builder()
             .icon_name("go-jump-symbolic")
-            .tooltip_text("Move or Copy to Folder")
+            .tooltip_text(t("threads.moveConversation"))
             .css_classes(["flat", "circular"])
             .build();
         let (w, of, from) = (Rc::downgrade(self), ids.clone(), button.downgrade());
@@ -67,7 +68,7 @@ impl Window {
     fn place_thread(self: &Rc<Self>, ids: &MailThread, from: &gtk::MenuButton, to: Destination) {
         let params = to.params(&ids.thread_id());
         if !to.copy {
-            let done = format!("Moved to {}", to.path);
+            let done = tf("common.movedTo", &[("place", &to.path)]);
             self.clone()
                 .remove_thread(ids, from, "mail.move", params, &done);
             return;
@@ -77,10 +78,10 @@ impl Window {
             match w.core.call("mail.copy", params).await {
                 // Gone from here meanwhile: there was nothing to copy.
                 Ok(done) if done["copied"].as_i64().is_some_and(|n| n <= 0) => {
-                    w.say("Couldn't copy it: its messages weren't found");
+                    w.say(t("kanban.move.copyFailed"));
                 }
-                Ok(_) => w.say(&format!("Copied to {}", to.path)),
-                Err(err) => w.say(&format!("Couldn't copy it: {err}")),
+                Ok(_) => w.say(&tf("common.copiedTo", &[("place", &to.path)])),
+                Err(err) => w.say(&because(t("mail.toast.copyFailed"), &err)),
             }
             w.reload_quiet();
         });
@@ -99,7 +100,7 @@ impl Window {
         list.add_css_class("navigation-sidebar");
         list.add_css_class("folder-list");
         let filter = gtk::SearchEntry::builder()
-            .placeholder_text("Filter Folders")
+            .placeholder_text(t("folders.searchPlaceholder"))
             .visible(false)
             .build();
         filter.add_css_class("folder-filter");
@@ -122,8 +123,8 @@ impl Window {
         let names: Vec<&str> = accounts.iter().map(|(_, name)| name.as_str()).collect();
         let account = gtk::DropDown::from_strings(&names);
         account.set_visible(accounts.len() > 1);
-        account.set_tooltip_text(Some("Account"));
-        let copy = gtk::CheckButton::with_label("Keep It Here Too");
+        account.set_tooltip_text(Some(t("settings.account.account")));
+        let copy = gtk::CheckButton::with_label(t("folders.keepHere"));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         content.append(&account);
         content.append(&filter);
@@ -289,15 +290,23 @@ impl Window {
                 .map(|folder| str_of(folder, "delimiter"))
                 .find(|delimiter| !delimiter.is_empty());
             let hint = delimiter
-                .map(|d| format!("Use {d} to put it in another folder, as in Work{d}Reports."))
+                .map(|d| tf("folders.subfolderHint", &[("delimiter", &d)]))
                 .unwrap_or_default();
-            let Some(name) = w.ask_name("New Folder", &hint, "", "Create").await else {
+            let Some(name) = w
+                .ask_name(
+                    t("folders.newFolderOrLabel"),
+                    &hint,
+                    "",
+                    t("settings.calendars.create"),
+                )
+                .await
+            else {
                 return;
             };
             let params = json!({ "account": account, "name": name });
             match w.core.call("folders.create", params).await {
-                Ok(_) => w.say(&format!("{name} created")),
-                Err(err) => w.say(&format!("Couldn't create the folder: {err}")),
+                Ok(_) => w.say(t("mobile.status.folderCreated")),
+                Err(err) => w.say(&because(t("mobile.status.createFolderFailed"), &err)),
             }
             w.reload_folders();
         });
@@ -318,7 +327,7 @@ impl Window {
             })
         };
         let mut items: Vec<crate::ask::Choice> = vec![(
-            "Mark All as Read",
+            t("threads.actions.markAllAsRead"),
             run(Rc::new(|w, account, folder| w.read_folder(account, folder))),
         )];
         // feature: mail.folder-notify
@@ -331,9 +340,9 @@ impl Window {
             let on = folder["notify"] == true;
             items.push((
                 if on {
-                    "Stop Notifying About New Mail"
+                    t("folders.notify.disable")
                 } else {
-                    "Notify About New Mail"
+                    t("folders.notify.enable")
                 },
                 run(Rc::new(move |w, account, folder| {
                     w.notify_of_folder(account, folder, !on)
@@ -342,7 +351,7 @@ impl Window {
         }
         if matches!(role.as_str(), "trash" | "junk") {
             items.push((
-                "Empty…",
+                t("threads.emptyFolder.confirmButton"),
                 run(Rc::new(|w, account, folder| {
                     w.empty_folder(account, folder)
                 })),
@@ -350,10 +359,10 @@ impl Window {
         }
         if !feeds && self.core.offers("messages.exportUids") {
             items.push((
-                "Export Messages…",
+                t("folders.exportEml"),
                 run(Rc::new(|w, account, folder| {
                     let name = match folder["role"].as_str() {
-                        Some("inbox") => "Inbox".to_string(),
+                        Some("inbox") => t("folders.roles.inbox").to_string(),
                         _ => shown_name(folder),
                     };
                     w.export_folder(account, &str_of(folder, "name"), &name)
@@ -363,15 +372,15 @@ impl Window {
         // The server's special folders stay.
         if role == "folder" {
             items.push((
-                "Rename…",
+                t("folders.rename.confirmButton"),
                 run(Rc::new(|w, _, folder| w.rename_folder(folder))),
             ));
             items.push((
-                "Delete…",
+                t("buttons.delete"),
                 run(Rc::new(|w, _, folder| w.delete_folder(folder))),
             ));
         }
-        crate::ask::menu("view-more-symbolic", "Folder Actions", items)
+        crate::ask::menu("view-more-symbolic", t("common.more"), items)
     }
 
     fn rename_folder(self: &Rc<Self>, folder: &Value) {
@@ -380,8 +389,11 @@ impl Window {
         };
         let (w, old, wire) = (self.clone(), shown_name(folder), str_of(folder, "name"));
         glib::spawn_future_local(async move {
-            let title = format!("Rename {old}");
-            let Some(name) = w.ask_name(&title, "", &old, "Rename").await else {
+            let title = tf("folders.rename.title", &[("folder", &old)]);
+            let Some(name) = w
+                .ask_name(&title, "", &old, t("folders.rename.confirmButton"))
+                .await
+            else {
                 return;
             };
             if name == old {
@@ -404,9 +416,12 @@ impl Window {
                         w.folder.replace(Shown::Own { name, leaf });
                         w.clone().load_threads(Load::Show);
                     }
-                    w.say(&format!("Renamed to {name}"));
+                    w.say(&tf("folders.rename.done", &[("folder", &name)]));
                 }
-                Err(err) => w.say(&format!("Couldn't rename {old}: {err}")),
+                Err(err) => w.say(&because(
+                    &tf("folders.rename.failed", &[("folder", &old)]),
+                    &err,
+                )),
             }
             w.reload_folders();
         });
@@ -427,23 +442,28 @@ impl Window {
             Mailbox::Account { feeds: true, .. }
         );
         glib::spawn_future_local(async move {
-            let what = match under {
-                0 => format!("{shown} and every message in it"),
-                1 => format!("{shown}, its subfolder, and every message in them"),
-                n => format!("{shown}, its {n} subfolders, and every message in them"),
-            };
-            let place = if account == "local" {
-                "deleted for good"
-            } else {
-                "deleted from the server for good"
-            };
             let body = if feeds {
-                "Its feeds stay, in no folder.".to_string()
+                tf("folders.delete.feedsConfirmMessage", &[("folder", &shown)])
+            } else if account == "local" && under == 0 {
+                tf("folders.delete.confirmLocal", &[("folder", &shown)])
+            } else if account == "local" {
+                tf("folders.delete.confirmLocalNested", &[("folder", &shown)])
+            } else if under == 0 {
+                tf("folders.delete.confirmMessage", &[("folder", &shown)])
             } else {
-                format!("{what} will be {place}. This can't be undone.")
+                tf(
+                    "folders.delete.confirmMessageNested",
+                    &[("folder", &shown), ("count", &under)],
+                )
             };
-            let ask = adw::AlertDialog::new(Some(&format!("Delete {shown}?")), Some(&body));
-            ask.add_responses(&[("cancel", "_Cancel"), ("delete", "_Delete")]);
+            let ask = adw::AlertDialog::new(
+                Some(&tf("folders.delete.confirmTitle", &[("folder", &shown)])),
+                Some(&body),
+            );
+            ask.add_responses(&[
+                ("cancel", t("buttons.cancel")),
+                ("delete", t("buttons.delete")),
+            ]);
             ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
             ask.set_close_response("cancel");
             if ask.choose_future(Some(&w.window)).await != "delete" {
@@ -467,10 +487,13 @@ impl Window {
                     // Some of its folders may have stayed.
                     match result["warning"].as_str() {
                         Some(warning) => w.say(warning),
-                        None => w.say(&format!("{shown} deleted")),
+                        None => w.say(&tf("folders.delete.done", &[("folder", &shown)])),
                     }
                 }
-                Err(err) => w.say(&format!("Couldn't delete {shown}: {err}")),
+                Err(err) => w.say(&because(
+                    &tf("folders.delete.failed", &[("folder", &shown)]),
+                    &err,
+                )),
             }
             w.reload_folders();
         });
@@ -480,12 +503,12 @@ impl Window {
     async fn ask_name(&self, title: &str, hint: &str, old: &str, action: &str) -> Option<String> {
         let entry = gtk::Entry::builder()
             .text(old)
-            .placeholder_text("Folder Name")
+            .placeholder_text(t("folders.namePlaceholder"))
             .activates_default(true)
             .build();
         let ask = adw::AlertDialog::new(Some(title), (!hint.is_empty()).then_some(hint));
         ask.set_extra_child(Some(&entry));
-        ask.add_responses(&[("cancel", "_Cancel"), ("done", action)]);
+        ask.add_responses(&[("cancel", t("buttons.cancel")), ("done", action)]);
         ask.set_response_appearance("done", adw::ResponseAppearance::Suggested);
         ask.set_default_response(Some("done"));
         ask.set_close_response("cancel");

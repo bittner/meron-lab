@@ -4,6 +4,7 @@
 //! key only where nothing is being typed and no dialog is open.
 
 use super::chat_sources::is_chat;
+use super::i18n::{Msg, msg, t, tf};
 use super::settings::SettingsDialog;
 use super::{Target, Window};
 use adw::prelude::*;
@@ -72,8 +73,8 @@ struct Usual {
 pub struct Shortcut {
     /// Meron's name for it.
     pub id: &'static str,
-    pub title: &'static str,
-    pub group: &'static str,
+    title: Msg,
+    pub group: Msg,
     usual: Usual,
     /// The window action it runs.
     action: &'static str,
@@ -81,8 +82,8 @@ pub struct Shortcut {
 
 const fn key(
     id: &'static str,
-    title: &'static str,
-    group: &'static str,
+    title: Msg,
+    group: Msg,
     usual: Usual,
     action: &'static str,
 ) -> Shortcut {
@@ -95,155 +96,238 @@ const fn key(
     }
 }
 
-const GENERAL: &str = "General";
-const LIST: &str = "Conversations";
-const READING: &str = "Reading";
-const GO_TO: &str = "Sidebar";
+const GENERAL: Msg = msg("settings.sections.general");
+const CONVERSATIONS: Msg = msg("shortcuts.threads");
+const GO_TO: Msg = msg("settings.sections.sideNav");
 
-pub const GROUPS: [&str; 4] = [GENERAL, LIST, READING, GO_TO];
+pub const GROUPS: [Msg; 3] = [GENERAL, CONVERSATIONS, GO_TO];
 
 pub static SHORTCUTS: [Shortcut; 33] = [
     key(
         "palette.open",
-        "Command Palette",
+        msg("palette.label"),
         GENERAL,
         ctrl("k"),
         "palette",
     ),
-    key("compose.new", "New Message", GENERAL, ctrl("n"), "compose"),
-    key("eml.open", "Open EML File", GENERAL, ctrl("o"), "open-eml"),
+    key(
+        "compose.new",
+        msg("composer.actions.newMessage"),
+        GENERAL,
+        ctrl("n"),
+        "compose",
+    ),
+    key("eml.open", msg("eml.open"), GENERAL, ctrl("o"), "open-eml"),
     key(
         "mail.sync",
-        "Check for Messages",
+        msg("threads.actions.syncMailbox"),
         GENERAL,
         shifted(ctrl("r")),
         "sync",
     ),
     key(
         "search.global",
-        "Search Messages",
+        msg("threads.searchMessages"),
         GENERAL,
         shifted(ctrl("f")),
         "search",
     ),
     key(
         "view.toggle",
-        "Switch Between Mail and Board",
+        msg("shortcuts.toggleView"),
         GENERAL,
         shifted(ctrl("v")),
         "toggle-view",
     ),
     key(
         "settings.open",
-        "Settings",
+        msg("settings.label"),
         GENERAL,
         ctrl(","),
         "preferences",
     ),
     key(
         "shortcuts.help",
-        "Keyboard Shortcuts",
+        msg("shortcuts.title"),
         GENERAL,
         shifted(ctrl("?")),
         "shortcuts",
     ),
-    key("app.quit", "Quit", GENERAL, ctrl("q"), "quit"),
+    key(
+        "app.quit",
+        msg("store.newer.quit"),
+        GENERAL,
+        ctrl("q"),
+        "quit",
+    ),
     key(
         "thread.next",
-        "Next Conversation",
-        LIST,
+        msg("shortcuts.nextThread"),
+        CONVERSATIONS,
         bare("j"),
         "next-thread",
     ),
     key(
         "thread.prev",
-        "Previous Conversation",
-        LIST,
+        msg("shortcuts.previousThread"),
+        CONVERSATIONS,
         bare("k"),
         "previous-thread",
     ),
     key(
         "thread.archive",
-        "Archive",
-        LIST,
+        msg("notification.actionArchive"),
+        CONVERSATIONS,
         bare("e"),
         "press-archive",
     ),
-    key("thread.star", "Star", LIST, bare("s"), "press-star"),
+    key(
+        "thread.star",
+        msg("chat.star"),
+        CONVERSATIONS,
+        bare("s"),
+        "press-star",
+    ),
     key(
         "thread.unread",
-        "Mark as Unread",
-        LIST,
+        msg("threads.actions.markAsUnread"),
+        CONVERSATIONS,
         bare("u"),
         "press-unread",
     ),
     key(
         "thread.delete",
-        "Delete",
-        LIST,
+        msg("buttons.delete"),
+        CONVERSATIONS,
         shifted(bare("#")),
         "press-delete",
     ),
-    key("tab.close", "Close Tab", LIST, ctrl("w"), "close-tab"),
+    key(
+        "tab.close",
+        msg("chat.closeTab"),
+        CONVERSATIONS,
+        ctrl("w"),
+        "close-tab",
+    ),
     key(
         "search.thread",
-        "Find in Conversation",
-        READING,
+        msg("chat.searchThread"),
+        CONVERSATIONS,
         ctrl("f"),
         "find",
     ),
     key(
         "message.pageDown",
-        "Page Down",
-        READING,
+        msg("shortcuts.pageDown"),
+        CONVERSATIONS,
         bare(" "),
         "page-down",
     ),
     key(
         "message.pageUp",
-        "Page Up",
-        READING,
+        msg("shortcuts.pageUp"),
+        CONVERSATIONS,
         shifted(bare(" ")),
         "page-up",
     ),
     key(
         "thread.details",
-        "Conversation Details",
-        READING,
+        msg("chat.conversationDetails"),
+        CONVERSATIONS,
         bare("i"),
         "press-details",
     ),
     key(
         "thread.viewMode",
-        "Show Original Formatting",
-        READING,
+        msg("settings.account.renderHtmlMessages"),
+        CONVERSATIONS,
         bare("h"),
         "press-formatting",
     ),
-    key("reply.focus", "Reply", READING, bare("r"), "quick-reply"),
+    key(
+        "reply.focus",
+        msg("chat.actions.reply"),
+        CONVERSATIONS,
+        bare("r"),
+        "quick-reply",
+    ),
     key(
         "reply.all",
-        "Reply All",
-        READING,
+        msg("chat.actions.replyAll"),
+        CONVERSATIONS,
         bare("a"),
         "press-reply-all",
     ),
     key(
         "compose.replyFull",
-        "Reply in Full Editor",
-        READING,
+        msg("shortcuts.replyFull"),
+        CONVERSATIONS,
         ctrl("e"),
         "press-full-editor",
     ),
-    key("view.rail1", "Item 1", GO_TO, ctrl("1"), "rail-1"),
-    key("view.rail2", "Item 2", GO_TO, ctrl("2"), "rail-2"),
-    key("view.rail3", "Item 3", GO_TO, ctrl("3"), "rail-3"),
-    key("view.rail4", "Item 4", GO_TO, ctrl("4"), "rail-4"),
-    key("view.rail5", "Item 5", GO_TO, ctrl("5"), "rail-5"),
-    key("view.rail6", "Item 6", GO_TO, ctrl("6"), "rail-6"),
-    key("view.rail7", "Item 7", GO_TO, ctrl("7"), "rail-7"),
-    key("view.rail8", "Item 8", GO_TO, ctrl("8"), "rail-8"),
-    key("view.rail9", "Item 9", GO_TO, ctrl("9"), "rail-9"),
+    key(
+        "view.rail1",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("1"),
+        "rail-1",
+    ),
+    key(
+        "view.rail2",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("2"),
+        "rail-2",
+    ),
+    key(
+        "view.rail3",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("3"),
+        "rail-3",
+    ),
+    key(
+        "view.rail4",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("4"),
+        "rail-4",
+    ),
+    key(
+        "view.rail5",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("5"),
+        "rail-5",
+    ),
+    key(
+        "view.rail6",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("6"),
+        "rail-6",
+    ),
+    key(
+        "view.rail7",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("7"),
+        "rail-7",
+    ),
+    key(
+        "view.rail8",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("8"),
+        "rail-8",
+    ),
+    key(
+        "view.rail9",
+        msg("shortcuts.sideNavItem"),
+        GO_TO,
+        ctrl("9"),
+        "rail-9",
+    ),
 ];
 
 /// The other names browsers and GDK have for the same keys.
@@ -382,6 +466,14 @@ impl Chord {
 }
 
 impl Shortcut {
+    /// What it does. Those to an item of the siderail differ by its number.
+    pub fn title(&self) -> String {
+        match self.id.strip_prefix("view.rail") {
+            Some(n) => tf("shortcuts.sideNavItem", &[("n", &n)]),
+            None => self.title.t().to_string(),
+        }
+    }
+
     fn usual(&self) -> Chord {
         Chord {
             ctrl: self.usual.ctrl,
@@ -710,7 +802,7 @@ impl Window {
     /// Preferences: a row that leads to the shortcuts, to change them.
     pub fn hotkeys_row(self: &Rc<Self>, dialog: &SettingsDialog) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
-            .title("Keyboard Shortcuts")
+            .title(t("shortcuts.title"))
             .activatable(true)
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
@@ -726,7 +818,7 @@ impl Window {
     fn hotkeys_page(self: &Rc<Self>) -> adw::NavigationPage {
         let page = adw::PreferencesPage::new();
         for title in GROUPS {
-            let group = adw::PreferencesGroup::builder().title(title).build();
+            let group = adw::PreferencesGroup::builder().title(title.t()).build();
             for shortcut in SHORTCUTS.iter().filter(|known| known.group == title) {
                 group.add(&self.hotkey_row(shortcut));
             }
@@ -735,18 +827,18 @@ impl Window {
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&page));
-        adw::NavigationPage::new(&view, "Keyboard Shortcuts")
+        adw::NavigationPage::new(&view, t("shortcuts.title"))
     }
 
     fn hotkey_row(self: &Rc<Self>, shortcut: &'static Shortcut) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
-            .title(shortcut.title)
+            .title(shortcut.title())
             .activatable(true)
             .build();
         let keys = gtk::Label::builder().css_classes(["dim-label"]).build();
         let reset = gtk::Button::builder()
             .icon_name("edit-undo-symbolic")
-            .tooltip_text("Reset")
+            .tooltip_text(t("shortcuts.resetOne"))
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();
@@ -777,7 +869,7 @@ impl Window {
                     if let Some(taken) =
                         holder(&next, &overrides).filter(|taken| taken.id != shortcut.id)
                     {
-                        w.say_in_front(&format!("{} is “{}”", next.label(), taken.title));
+                        w.say_in_front(&tf("shortcuts.conflict", &[("name", &taken.title())]));
                         return;
                     }
                     if w.change_pref(OVERRIDES, changed(&overrides, shortcut, chord))
@@ -794,7 +886,7 @@ impl Window {
             let put = put.clone();
             let row = row.clone();
             glib::spawn_future_local(async move {
-                if let Some(chord) = ask_keys(&row, shortcut.title).await {
+                if let Some(chord) = ask_keys(&row, &shortcut.title()).await {
                     put(Some(chord));
                 }
             });
@@ -805,11 +897,8 @@ impl Window {
 
 /// The next keys pressed. None when canceled, as Esc does.
 async fn ask_keys(over: &impl IsA<gtk::Widget>, title: &str) -> Option<Chord> {
-    let ask = adw::AlertDialog::new(
-        Some(title),
-        Some("Press the new keys, or Esc to keep these."),
-    );
-    ask.add_response("cancel", "_Cancel");
+    let ask = adw::AlertDialog::new(Some(title), Some(t("shortcuts.pressKeys")));
+    ask.add_response("cancel", t("buttons.cancel"));
     ask.set_close_response("cancel");
     let got: Rc<RefCell<Option<Chord>>> = Rc::default();
     let done = Rc::new(Cell::new(false));
@@ -858,6 +947,17 @@ mod tests {
 
     fn none() -> gdk::ModifierType {
         gdk::ModifierType::empty()
+    }
+
+    #[test]
+    fn every_group_is_listed_once() {
+        for (at, group) in GROUPS.iter().enumerate() {
+            let same = |other: &Msg| other.t() == group.t();
+            assert!(!GROUPS[at + 1..].iter().any(same), "{group}");
+        }
+        for shortcut in &SHORTCUTS {
+            assert!(GROUPS.contains(&shortcut.group), "{}", shortcut.id);
+        }
     }
 
     #[test]

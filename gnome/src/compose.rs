@@ -3,6 +3,7 @@
 
 use super::attachments::{Attached, Attachments};
 use super::drafts::{Keeper, Saved, Writing, Written};
+use super::i18n::{because, send_with, t, tf};
 use super::lock::{Guard, Lock, Route, Secrecy};
 use super::{Mailbox, Window, signature, str_of};
 use adw::prelude::*;
@@ -516,15 +517,15 @@ pub fn with_quote(written: &str, quote: &str) -> String {
 fn forwarded_body(message: &Value) -> String {
     let date = sent_at(message);
     let subject = match text(message, "subject") {
-        subject if subject.trim().is_empty() => "(no subject)".to_string(),
+        subject if subject.trim().is_empty() => t("threads.noSubject").to_string(),
         subject => subject,
     };
     let header: Vec<String> = [
-        ("From", sender(message)),
-        ("Date", date),
-        ("Subject", subject),
-        ("To", text(message, "to")),
-        ("Cc", text(message, "cc")),
+        (t("composer.fields.from"), sender(message)),
+        (t("scheduled.date"), date),
+        (t("composer.fields.subject"), subject),
+        (t("composer.fields.to"), text(message, "to")),
+        (t("composer.fields.cc"), text(message, "cc")),
     ]
     .into_iter()
     .filter(|(_, value)| !value.trim().is_empty())
@@ -590,8 +591,9 @@ impl Window {
             .cloned()
             .collect();
         if accounts.is_empty() {
-            self.toasts
-                .add_toast(adw::Toast::new("Add a mail account to send mail"));
+            self.toasts.add_toast(adw::Toast::new(t(
+                "compose.toast.addMailAccountBeforeComposing",
+            )));
             self.clone().add_account();
             return false;
         }
@@ -601,9 +603,9 @@ impl Window {
         let bound = !draft.account.is_empty()
             && (!draft.in_reply_to.is_empty() || opening.keeper.is_some());
         if bound && !accounts.iter().any(|a| str_of(a, "id") == draft.account) {
-            self.toasts.add_toast(adw::Toast::new(&format!(
-                "Sign in to {} again to write from it",
-                draft.account
+            self.toasts.add_toast(adw::Toast::new(&tf(
+                "mobile.status.cantSignIn",
+                &[("account", &draft.account)],
             )));
             return false;
         }
@@ -623,23 +625,29 @@ impl Window {
             .or_else(|| senders.iter().position(|s| s.account == shown))
             .unwrap_or(0);
         let from = adw::ComboRow::builder()
-            .title("From")
+            .title(t("composer.fields.from"))
             .model(&gtk::StringList::new(&names))
             .selected(chosen as u32)
             .build();
 
-        let to = adw::EntryRow::builder().title("To").text(&draft.to).build();
+        let to = adw::EntryRow::builder()
+            .title(t("composer.fields.to"))
+            .text(&draft.to)
+            .build();
         let copies = gtk::ToggleButton::builder()
-            .label("Cc, Bcc")
-            .tooltip_text("Show Cc and Bcc")
+            .label(t("composer.actions.ccBcc"))
+            .tooltip_text(t("composer.actions.ccBcc"))
             .valign(gtk::Align::Center)
             .active(!draft.cc.is_empty() || !draft.bcc.is_empty())
             .build();
         copies.add_css_class("flat");
         to.add_suffix(&copies);
-        let cc = adw::EntryRow::builder().title("Cc").text(&draft.cc).build();
+        let cc = adw::EntryRow::builder()
+            .title(t("composer.fields.cc"))
+            .text(&draft.cc)
+            .build();
         let bcc = adw::EntryRow::builder()
-            .title("Bcc")
+            .title(t("composer.fields.bcc"))
             .text(&draft.bcc)
             .build();
         copies
@@ -650,7 +658,9 @@ impl Window {
             .bind_property("active", &bcc, "visible")
             .sync_create()
             .build();
-        let subject = adw::EntryRow::builder().title("Subject").build();
+        let subject = adw::EntryRow::builder()
+            .title(t("composer.fields.subject"))
+            .build();
         let fields = gtk::ListBox::new();
         fields.add_css_class("boxed-list");
         fields.set_selection_mode(gtk::SelectionMode::None);
@@ -690,20 +700,20 @@ impl Window {
         form.append(attachments.widget());
 
         let attach = gtk::Button::from_icon_name("mail-attachment-symbolic");
-        attach.set_tooltip_text(Some("Attach Files"));
+        attach.set_tooltip_text(Some(t("composer.actions.attachFiles")));
         attach.add_css_class("flat");
         let (picking, w) = (attachments.clone(), self.clone());
         attach.connect_clicked(move |_| picking.pick(&w.window, &w.toasts));
         attachments.accept_images(&body, self.core.profile.draft_files(""), &self.toasts);
-        let discard = gtk::Button::with_label("Discard");
+        let discard = gtk::Button::with_label(t("buttons.discard"));
         discard.add_css_class("flat");
         let send_label = adw::ButtonContent::builder()
             .icon_name("mail-send-symbolic")
-            .label("Send")
+            .label(t("buttons.send"))
             .build();
         let send = gtk::Button::builder()
             .child(&send_label)
-            .tooltip_text("Send (Ctrl+Enter)")
+            .tooltip_text(send_with("Ctrl+Enter"))
             .build();
         send.add_css_class("suggested-action");
         send.add_css_class("pill");
@@ -763,7 +773,7 @@ impl Window {
 
         let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let formatted = adw::Banner::builder()
-            .title("Only the text of this draft can be edited here. Its formatting goes once you change it.")
+            .title(t("gnome.compose.textOnly"))
             .revealed(opening.formatted)
             .build();
         view.append(&formatted);
@@ -771,7 +781,11 @@ impl Window {
         lock.notes().add_css_class("lock-notes");
         view.append(lock.notes());
         view.append(&actions);
-        let page = self.open_tab(&view, "New message", "document-edit-symbolic");
+        let page = self.open_tab(
+            &view,
+            t("composer.actions.newMessage"),
+            "document-edit-symbolic",
+        );
         attachments.accept_drops(&view, &self.toasts);
 
         for entry in [&to, &cc, &bcc] {
@@ -792,7 +806,7 @@ impl Window {
             let Some(named) = named.upgrade() else { return };
             let text = entry.text();
             let title = if text.is_empty() {
-                "New message".to_string()
+                t("composer.actions.newMessage").to_string()
             } else {
                 text.to_string()
             };
@@ -887,7 +901,7 @@ impl Window {
                 match ended {
                     Ok(()) => bubbles.iter().for_each(|bubble| bubble.set_visible(false)),
                     Err(err) => {
-                        w.say(&format!("Couldn't take the message out of Drafts: {err}"));
+                        w.say(&because(t("mobile.status.draftDiscardFailed"), &err));
                     }
                 }
                 w.tabs.close_page(&page);
@@ -933,18 +947,15 @@ impl Window {
                     return;
                 };
                 if draft.to.trim().is_empty() {
-                    w.toasts
-                        .add_toast(adw::Toast::new("Add someone to send it to"));
+                    w.toasts.add_toast(adw::Toast::new(t(
+                        "composer.status.addRecipientBeforeSending",
+                    )));
                     to.grab_focus();
                     return;
                 }
                 busy.set(true);
                 send.set_sensitive(false);
-                send_label.set_label(if at.is_some() {
-                    "Scheduling…"
-                } else {
-                    "Sending…"
-                });
+                send_label.set_label(t("composer.status.sending"));
                 // The files stay as they are while it goes out.
                 attachments.set_locked(true);
                 // Nor does the rest change, or go.
@@ -970,7 +981,7 @@ impl Window {
                         attachments.set_locked(false);
                         held.iter().for_each(|widget| widget.set_sensitive(true));
                         send.set_sensitive(true);
-                        send_label.set_label("Send");
+                        send_label.set_label(t("buttons.send"));
                     };
                     if at.is_some()
                         && draft.subject.trim().is_empty()
@@ -1005,9 +1016,9 @@ impl Window {
                         Err(err) => Err(err),
                     };
                     let done = if at.is_some() {
-                        "Message scheduled"
+                        t("scheduled.saved")
                     } else {
-                        "Sent"
+                        t("folders.roles.sent")
                     };
                     match result {
                         Ok(result) => {
@@ -1016,8 +1027,9 @@ impl Window {
                             let bubbles = w.bubbles_of(&keeper);
                             match keeper.end(&turn).await {
                                 Ok(()) => bubbles.iter().for_each(|b| b.set_visible(false)),
-                                Err(err) => w.say(&format!(
-                                    "{done}, but its draft is still in Drafts: {err}"
+                                Err(err) => w.say(&because(
+                                    &format!("{}. {}", done, t("composer.draftStillThere")),
+                                    &err,
                                 )),
                             }
                             drop(turn);
@@ -1029,11 +1041,7 @@ impl Window {
                             // The message stays open, to send again.
                             drop(turn);
                             unlock();
-                            w.say(&if at.is_some() {
-                                format!("Couldn't schedule it: {err}")
-                            } else {
-                                format!("Couldn't send: {err}")
-                            });
+                            w.say(&because(t("compose.toast.sendFailed"), &err));
                         }
                     }
                 });
@@ -1059,10 +1067,10 @@ impl Window {
 
         // Kept in Drafts from the first change on.
         keeper.follow(written, move |saved| match saved {
-            Saved::Kept => note.set_label("Saved to Drafts"),
+            Saved::Kept => note.set_label(t("composer.status.savedToDrafts")),
             Saved::Dropped => note.set_label(""),
             Saved::Failed(err) => {
-                note.set_label("Not saved to Drafts");
+                note.set_label(t("mobile.status.draftSaveFailed"));
                 note.set_tooltip_text(Some(&err));
             }
         });
@@ -1164,10 +1172,13 @@ impl Window {
 
     async fn sure_to_discard(&self) -> bool {
         let ask = adw::AlertDialog::new(
-            Some("Discard Message?"),
-            Some("What you wrote will be deleted. This can't be undone."),
+            Some(t("scheduled.discardMessage")),
+            Some(t("mobile.compose.discardDraftText")),
         );
-        ask.add_responses(&[("cancel", "_Cancel"), ("discard", "_Discard")]);
+        ask.add_responses(&[
+            ("cancel", t("buttons.cancel")),
+            ("discard", t("buttons.discard")),
+        ]);
         ask.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
         ask.set_close_response("cancel");
         ask.choose_future(Some(&self.window)).await == "discard"
@@ -1178,7 +1189,7 @@ impl Window {
     /// confirmed them, after the rest went out.
     pub fn warn_undelivered(&self, result: &Value) {
         if let Some(text) = undelivered_warning(result) {
-            self.toasts.add_toast(adw::Toast::new(&text));
+            self.say(&text);
         }
     }
 }
@@ -1235,12 +1246,15 @@ fn undelivered_warning(result: &Value) -> Option<String> {
     let (missed, unconfirmed) = (list("undelivered"), list("unconfirmed"));
     let mut parts = Vec::new();
     if !missed.is_empty() {
-        parts.push(format!("Not delivered to {}", missed.join(", ")));
+        parts.push(tf(
+            "compose.toast.notDeliveredTo",
+            &[("addresses", &missed.join(", "))],
+        ));
     }
     if !unconfirmed.is_empty() {
-        parts.push(format!(
-            "Delivery to {} couldn't be confirmed. They may already have it, so sending again could give them a duplicate",
-            unconfirmed.join(", ")
+        parts.push(tf(
+            "compose.toast.deliveryUnconfirmedTo",
+            &[("addresses", &unconfirmed.join(", "))],
         ));
     }
     (!parts.is_empty()).then(|| parts.join(". "))
@@ -1417,7 +1431,9 @@ mod tests {
             "unconfirmed": ["b@example.com"],
         }))
         .unwrap();
-        assert!(text.starts_with("Not delivered to a@example.com. Delivery to b@example.com"));
+        assert!(
+            text.starts_with("Sent, but not delivered to a@example.com. Delivery to b@example.com")
+        );
     }
 
     fn received(id: &str, from: &str, accepts: bool) -> Value {

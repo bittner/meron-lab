@@ -2,6 +2,7 @@
 //! Meron app has the accounts, a newer Meron used the store last, or the core
 //! couldn't start or is gone.
 
+use super::i18n::{t, tf};
 use super::{APP_NAME, core::Core, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -92,18 +93,15 @@ impl Startup {
         let app = str_of(detail, "app").trim().to_string();
         let (title, body, quit) = if app.is_empty() {
             (
-                "Another Meron app is already running".to_string(),
-                "Only one Meron app can use your accounts at a time. Quit it to continue."
-                    .to_string(),
-                "Quit the Other App".to_string(),
+                t("store.inUse.titleUnnamed").to_string(),
+                t("store.inUse.messageUnnamed").to_string(),
+                t("store.inUse.quitOtherUnnamed").to_string(),
             )
         } else {
             (
-                format!("{app} is already running"),
-                format!(
-                    "Only one Meron app can use your accounts at a time. Quit {app} to continue."
-                ),
-                format!("Quit {}", app.replace('_', "__")),
+                tf("store.inUse.title", &[("app", &app)]),
+                tf("store.inUse.message", &[("app", &app)]),
+                tf("store.inUse.quitOther", &[("app", &app.replace('_', "__"))]),
             )
         };
         let quit = button(&quit, true);
@@ -116,14 +114,13 @@ impl Startup {
             glib::spawn_future_local(async move {
                 let asked = this.core.call("store.askOtherToQuit", json!({})).await;
                 if asked.is_err() {
-                    this.notices.add_toast(adw::Toast::new(
-                        "The other app couldn't be asked to quit. Please quit it yourself.",
-                    ));
+                    this.notices
+                        .add_toast(adw::Toast::new(t("store.inUse.quitOtherFailed")));
                     button.set_sensitive(true);
                 }
             });
         });
-        let choices = [&closing("Cancel"), &quit];
+        let choices = [&closing(t("buttons.cancel")), &quit];
         self.show("window-new-symbolic", &title, &body, &choices);
     }
 
@@ -134,9 +131,9 @@ impl Startup {
     }
 
     fn ask_newer(self: &Rc<Self>, detail: &Value, failed: Option<&str>) {
-        let quit = closing("_Quit");
-        let open = button("_Open Anyway", false);
-        let backup = button("_Back Up and Open", true);
+        let quit = closing(t("store.newer.quit"));
+        let open = button(t("store.newer.openAnyway"), false);
+        let backup = button(t("store.newer.backupAndOpen"), true);
         for (choice, copy) in [(&open, false), (&backup, true)] {
             let (this, detail) = (Rc::downgrade(self), detail.clone());
             let others = [quit.clone(), open.clone(), backup.clone()];
@@ -163,7 +160,7 @@ impl Startup {
         }
         self.show(
             "dialog-warning-symbolic",
-            "Your mail data is from a newer Meron",
+            t("store.newer.title"),
             &newer_text(detail, failed),
             &[&quit, &open, &backup],
         );
@@ -173,18 +170,18 @@ impl Startup {
     pub fn fatal(&self, detail: &Value) {
         self.show(
             "dialog-error-symbolic",
-            "Meron couldn't open your mail",
+            t("store.keyLost.title"),
             &str_of(detail, "message"),
-            &[&closing("_Quit")],
+            &[&closing(t("store.newer.quit"))],
         );
     }
 
     /// The core is gone, and stays so unless started `again`. What is being
     /// written stays in reach, to be copied.
     pub fn stopped(self: &Rc<Self>, again: impl Fn() + 'static) {
-        let retry = button("_Try Again", true);
+        let retry = button(t("updates.retry"), true);
         retry.connect_clicked(move |_| again());
-        let back = button("_Look at the Window", false);
+        let back = button(t("gnome.engine.showWindow"), false);
         let this = Rc::downgrade(self);
         back.connect_clicked(move |_| {
             if let Some(this) = this.upgrade() {
@@ -193,22 +190,26 @@ impl Startup {
         });
         self.show(
             "dialog-error-symbolic",
-            "Meron stopped working",
-            "Its mail engine keeps stopping, so nothing more can be loaded, sent or saved. \
-             If you were writing something, copy it before you quit.",
-            &[&closing("_Quit"), &back, &retry],
+            t("gnome.engine.stopped"),
+            t("gnome.engine.stoppedHint"),
+            &[&closing(t("store.newer.quit")), &back, &retry],
         );
     }
 }
 
 fn newer_text(detail: &Value, failed: Option<&str>) -> String {
-    let question = format!(
-        "Your mail data was last used by a newer version of Meron (schema {}; this version \
-         supports {}). Opening it with this version may cause problems. Back it up first?",
-        detail["found"], detail["supported"]
+    let question = tf(
+        "store.newer.message",
+        &[
+            ("found", &detail["found"]),
+            ("supported", &detail["supported"]),
+        ],
     );
     match failed {
-        Some(err) => format!("{question}\n\nCould not open your mail data: {err}"),
+        Some(err) => format!(
+            "{question}\n\n{}",
+            tf("store.newer.failed", &[("error", &err)])
+        ),
         None => question,
     }
 }
@@ -217,7 +218,7 @@ fn newer_text(detail: &Value, failed: Option<&str>) -> String {
 fn backed_up(done: &Value) -> Option<String> {
     let copies = done["backups"].as_array()?;
     let copies: Vec<&str> = copies.iter().filter_map(Value::as_str).collect();
-    (!copies.is_empty()).then(|| format!("Backup saved to {}", copies.join("\n")))
+    (!copies.is_empty()).then(|| tf("store.newer.backedUp", &[("path", &copies.join("\n"))]))
 }
 
 /// The core can't be run at all: a window that says so, there being no other.
@@ -226,12 +227,13 @@ pub fn cannot_start(app: &adw::Application, core: &Path, err: &std::io::Error) {
     fill(
         &page,
         "dialog-error-symbolic",
-        "Meron couldn't start",
+        t("store.engineMissing.title"),
         &format!(
-            "Its mail engine, {}, can't be run: {err}. Installing Meron again may help.",
+            "{}\n\n{}: {err}",
+            t("store.engineMissing.message"),
             core.display()
         ),
-        &[&closing("_Quit")],
+        &[&closing(t("store.newer.quit"))],
     );
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());

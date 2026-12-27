@@ -5,6 +5,7 @@
 //! describes this for every frontend; the tests below replay it against
 //! [`Fold`].
 
+use super::i18n::{t, tf};
 use crate::prefs::Long;
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
@@ -550,7 +551,7 @@ impl FoldBox {
             .child(
                 &adw::ButtonContent::builder()
                     .icon_name("go-up-symbolic")
-                    .label("Show less")
+                    .label(t("common.showLess"))
                     .build(),
             )
             .build();
@@ -753,11 +754,7 @@ impl FoldBox {
         }
         if let (Some(more), Some(less)) = (imp.more.get(), imp.less.get()) {
             more.set_visible(folded && hidden > 0 && LONG.get() == Long::Folds);
-            more.set_label(&if hidden == 1 {
-                "… 1 more line".to_string()
-            } else {
-                format!("… {hidden} more lines")
-            });
+            more.set_label(&tf("chat.moreLines", &[("count", &hidden)]));
             less.set_visible(hidden > 0 && self.fold().is_open());
         }
     }
@@ -888,7 +885,7 @@ impl Bodies {
             .child(
                 &adw::ButtonContent::builder()
                     .icon_name("go-up-symbolic")
-                    .label("Show less")
+                    .label(t("common.showLess"))
                     .build(),
             )
             .visible(false)
