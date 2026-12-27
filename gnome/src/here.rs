@@ -20,6 +20,9 @@ pub const DISMISSED_UPDATE: &str = "dismissed_update_version";
 /// The side panel left open, by its name; empty for none.
 pub const SIDE_PANEL: &str = "side_panel";
 
+/// Whether the full calendar shows a week, "week", rather than a month.
+pub const CALENDAR_VIEW: &str = "calendar_view";
+
 pub struct Here {
     path: PathBuf,
     values: RefCell<Value>,

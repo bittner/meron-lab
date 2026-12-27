@@ -5,10 +5,11 @@
 
 use super::panels::{clock, date_of, first_of_month, on_day};
 use super::{Window, label, str_of};
+use crate::here::CALENDAR_VIEW;
 use adw::prelude::*;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use gtk::glib;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::rc::Rc;
@@ -20,6 +21,14 @@ const LANES: usize = 3;
 /// what is left of its height.
 const MORE_ROW: i32 = LANES as i32 + 1;
 const REST_ROW: i32 = MORE_ROW + 1;
+
+/// Something in the full calendar that takes the focus: which event it draws,
+/// and on which day.
+pub struct Chip {
+    widget: gtk::Widget,
+    event: Value,
+    day: NaiveDate,
+}
 
 /// Where an event, or a part of it, goes in a week: the days it covers there,
 /// from 0 to 6, and how far down it is.
@@ -87,6 +96,21 @@ fn week_bars(items: &[Value], start: NaiveDate) -> (Vec<Bar<'_>>, [usize; 7]) {
     (bars, more)
 }
 
+/// A day's number, marked if it is today or the day picked.
+pub fn day_label(day: NaiveDate, picked: NaiveDate) -> gtk::Label {
+    let number = gtk::Label::builder()
+        .label(day.day().to_string())
+        .halign(gtk::Align::Start)
+        .css_classes(["month-day"])
+        .build();
+    if day == Local::now().date_naive() {
+        number.add_css_class("today");
+    } else if day == picked {
+        number.add_css_class("picked");
+    }
+    number
+}
+
 /// Whether today is the day picked in a small month.
 pub fn is_today(mini: &gtk::Calendar) -> bool {
     date_of(&mini.date()) == Local::now().date_naive()
@@ -103,8 +127,49 @@ pub fn pick_day(mini: &gtk::Calendar, today: &Cell<bool>, day: NaiveDate) {
     today.set(is_today(mini));
 }
 
+/// Runs `run` with where `widget` is clicked, once for a double click. A
+/// press that is dragged away before it is let go isn't one.
+pub fn on_click(widget: &impl IsA<gtk::Widget>, run: impl Fn(f64, f64) + 'static) {
+    let click = gtk::GestureClick::new();
+    let pressed = Rc::new(Cell::new((0.0, 0.0)));
+    let press = pressed.clone();
+    click.connect_pressed(move |_, _, x, y| press.set((x, y)));
+    click.connect_released(move |click, presses, x, y| {
+        let (from_x, from_y) = pressed.get();
+        let dragged = click.widget().is_none_or(|widget| {
+            widget.drag_check_threshold(from_x as i32, from_y as i32, x as i32, y as i32)
+        });
+        if presses == 1 && !dragged {
+            run(from_x, from_y);
+        }
+    });
+    widget.add_controller(click);
+}
+
 impl Window {
     pub fn wire_month(self: &Rc<Self>) {
+        self.scroll_month_while_dragging();
+        let panels = &self.panels;
+        panels
+            .in_week
+            .set(self.here.get(CALENDAR_VIEW) == json!("week"));
+        let name = if panels.in_week.get() {
+            "week"
+        } else {
+            "month"
+        };
+        panels.view.set_active_name(Some(name));
+        let w = Rc::downgrade(self);
+        panels.view.connect_active_name_notify(move |view| {
+            let (Some(w), Some(name)) = (w.upgrade(), view.active_name()) else {
+                return;
+            };
+            w.panels.in_week.set(name == "week");
+            if let Err(err) = w.here.set(CALENDAR_VIEW, json!(name.as_str())) {
+                eprintln!("meron-gnome: cannot save the calendar's view: {err}");
+            }
+            w.load_full_calendar();
+        });
         let w = Rc::downgrade(self);
         self.window.connect_is_active_notify(move |window| {
             if window.is_active()
@@ -179,7 +244,19 @@ impl Window {
         });
     }
 
-    /// Shows the month `day` is in, with the day picked.
+    /// Goes on to the next month or week, or back.
+    pub fn turn_calendar(self: &Rc<Self>, by: i64) {
+        if self.panels.in_week.get() {
+            let day = date_of(&self.panels.full_mini.date());
+            self.show_month_of(day + Duration::days(7 * by));
+        } else {
+            // The day before the month, or one in the next.
+            let days = if by < 0 { -1 } else { 31 };
+            self.show_month(first_of_month(self.full_month() + Duration::days(days)));
+        }
+    }
+
+    /// Shows the month or week `day` is in, with the day picked.
     pub fn show_month_of(self: &Rc<Self>, day: NaiveDate) {
         pick_day(&self.panels.full_mini, &self.panels.full_today, day);
         // Not every change of the date is told of.
@@ -187,43 +264,139 @@ impl Window {
     }
 
     pub fn load_full_calendar(self: &Rc<Self>) {
-        let month = self.full_month();
-        let title = month.format("%B %Y").to_string();
-        self.panels.full_title.set_title(&title);
-        let start = month - Duration::days(month.weekday().num_days_from_monday() as i64);
         let w = self.clone();
-        glib::spawn_future_local(async move {
-            let items = w.calendar_items(start, start + Duration::days(42)).await;
-            if w.full_month() != month {
-                return;
-            }
-            // A drag ends where what is dragged goes away: drawn after it.
-            if w.panels.carried.borrow().is_some() {
-                w.panels.redraw.set(true);
-                return;
-            }
-            w.list_calendars();
-            w.panels.mark_days(&w.panels.full_mini, month, &items);
-            let weeks = &w.panels.weeks;
+        glib::spawn_future_local(async move { w.draw_full_calendar().await });
+    }
+
+    /// Reads and draws the full calendar.
+    pub async fn draw_full_calendar(self: &Rc<Self>) {
+        let month = self.full_month();
+        let (title, previous, next) = if self.panels.in_week.get() {
+            (self.full_week_title(), "Previous Week", "Next Week")
+        } else {
+            let title = month.format("%B %Y").to_string();
+            (title, "Previous Month", "Next Month")
+        };
+        self.panels.full_title.set_title(&title);
+        self.panels.previous.set_tooltip_text(Some(previous));
+        self.panels.next.set_tooltip_text(Some(next));
+        // The week the day picked is in is always among these.
+        let start = month - Duration::days(month.weekday().num_days_from_monday() as i64);
+        let items = self.calendar_items(start, start + Duration::days(42)).await;
+        if self.full_month() != month {
+            return;
+        }
+        // A drag ends where what is dragged goes away: drawn after it.
+        if self.panels.carried.borrow().is_some() {
+            self.panels.redraw.set(true);
+            return;
+        }
+        self.list_calendars();
+        let panels = &self.panels;
+        panels.mark_days(&panels.full_mini, month, &items);
+        let focused = self.leave_event();
+        panels.chips.take();
+        let in_week = panels.in_week.get();
+        panels.month_box.set_visible(!in_week);
+        panels.week.root.set_visible(in_week);
+        if in_week {
+            self.draw_week(&items);
+        } else {
+            let weeks = &panels.weeks;
             while let Some(child) = weeks.first_child() {
                 weeks.remove(&child);
             }
             for week in 0..6 {
-                weeks.append(&w.week_row(&items, start + Duration::days(week * 7), month));
+                let from = start + Duration::days(week * 7);
+                weeks.append(&self.week_row(&items, from, Some(month)));
+            }
+        }
+        if let Some((event, day)) = focused {
+            self.return_to_event(&event, day);
+        }
+    }
+
+    /// Takes the focus off the calendar's events before they are drawn anew.
+    /// Left to itself it would go on to another as its own is taken away, and
+    /// what is in view scroll there. Tells which it was on, and the day.
+    fn leave_event(&self) -> Option<(Value, NaiveDate)> {
+        let panels = &self.panels;
+        // Drawn twice in a row, it hasn't returned there yet.
+        let returning = panels.returning.take();
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(&self.window) else {
+            return returning;
+        };
+        if !focus.is_ancestor(&panels.month_box) && !focus.is_ancestor(&panels.week.root) {
+            return None;
+        }
+        gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+        let chips = panels.chips.borrow();
+        let chip = chips.iter().find(|chip| chip.widget == focus)?;
+        Some((chip.event.clone(), chip.day))
+    }
+
+    /// Focuses an event drawn anew: on the day it was on, of several, unless
+    /// it moved. The reader may have scrolled away from it since, and stays
+    /// where they are.
+    fn return_to_event(self: &Rc<Self>, event: &Value, day: NaiveDate) {
+        let chips = self.panels.chips.borrow();
+        let mut same = chips.iter().filter(|chip| chip.event == *event);
+        let on_day = same.clone().find(|chip| chip.day == day);
+        let Some(chip) = on_day.or_else(|| same.next()) else {
+            return;
+        };
+        self.panels.returning.replace(Some((event.clone(), day)));
+        let (w, widget) = (Rc::downgrade(self), chip.widget.downgrade());
+        super::fold::after_layout(&self.panels.full, move || {
+            let (Some(w), Some(widget)) = (w.upgrade(), widget.upgrade()) else {
+                return;
+            };
+            // Gone elsewhere meanwhile.
+            if gtk::prelude::GtkWindowExt::focus(&w.window).is_some() {
+                return;
+            }
+            w.panels.returning.take();
+            let viewport = widget
+                .ancestor(gtk::Viewport::static_type())
+                .and_downcast::<gtk::Viewport>();
+            if let Some(viewport) = &viewport {
+                viewport.set_scroll_to_focus(false);
+            }
+            widget.grab_focus();
+            if let Some(viewport) = &viewport {
+                viewport.set_scroll_to_focus(true);
             }
         });
     }
 
-    fn week_row(self: &Rc<Self>, items: &[Value], start: NaiveDate, month: NaiveDate) -> gtk::Grid {
+    /// Keeps which event `widget` draws on `day`, for the focus.
+    pub fn keep_chip(&self, widget: &gtk::Button, item: &Value, day: NaiveDate) {
+        self.panels.chips.borrow_mut().push(Chip {
+            widget: widget.clone().upcast(),
+            event: json!([item["source"], item["id"], item["occurrence"]]),
+            day,
+        });
+    }
+
+    /// The days from `start` with `items` over them: a week of `month`, or
+    /// without one the whole-day events above the hours of a week.
+    pub fn week_row(
+        self: &Rc<Self>,
+        items: &[Value],
+        start: NaiveDate,
+        month: Option<NaiveDate>,
+    ) -> gtk::Grid {
         let row = gtk::Grid::builder()
             .column_homogeneous(true)
             .row_spacing(3)
             .build();
         // Takes the height the events leave, so they stay at the top.
-        let rest = gtk::Box::builder().vexpand(true).can_target(false).build();
+        let rest = gtk::Box::builder()
+            .vexpand(month.is_some())
+            .can_target(false)
+            .build();
         row.attach(&rest, 0, REST_ROW, 1, 1);
         let (bars, more) = week_bars(items, start);
-        let today = Local::now().date_naive();
         let picked = date_of(&self.panels.full_mini.date());
         let mut cells = Vec::new();
         for column in 0..7 {
@@ -234,44 +407,39 @@ impl Window {
                 .hexpand(true)
                 .css_classes(["month-cell"])
                 .build();
-            let click = gtk::GestureClick::new();
             let w = Rc::downgrade(self);
-            click.connect_released(move |_, _, _, _| {
+            on_click(&cell, move |_, _| {
                 if let Some(w) = w.upgrade() {
-                    w.new_event(Some(day));
+                    if month.is_some() {
+                        w.new_event(Some(day));
+                    } else {
+                        w.new_event_at(day, None);
+                    }
                 }
             });
-            cell.add_controller(click);
             row.attach(&cell, column as i32, 0, 1, REST_ROW + 1);
             cells.push(cell.clone());
 
-            let number = gtk::Label::builder()
-                .label(day.day().to_string())
-                .halign(gtk::Align::Start)
-                .hexpand(true)
-                .css_classes(["month-day"])
-                .build();
-            if day == today {
-                number.add_css_class("today");
-            } else if day == picked {
-                number.add_css_class("picked");
+            if let Some(month) = month {
+                let number = day_label(day, picked);
+                number.set_hexpand(true);
+                if first_of_month(day) != month {
+                    cell.add_css_class("month-other");
+                    number.add_css_class("month-other-day");
+                }
+                let head = gtk::Box::builder()
+                    .can_target(false)
+                    .css_classes(["month-head"])
+                    .build();
+                head.append(&number);
+                if column == 0 && self.prefs.week_numbers() {
+                    head.append(&label(
+                        &format!("W{}", day.iso_week().week()),
+                        &["caption", "dim-label"],
+                    ));
+                }
+                row.attach(&head, column as i32, 0, 1, 1);
             }
-            if first_of_month(day) != month {
-                cell.add_css_class("month-other");
-                number.add_css_class("month-other-day");
-            }
-            let head = gtk::Box::builder()
-                .can_target(false)
-                .css_classes(["month-head"])
-                .build();
-            head.append(&number);
-            if column == 0 && self.prefs.week_numbers() {
-                head.append(&label(
-                    &format!("W{}", day.iso_week().week()),
-                    &["caption", "dim-label"],
-                ));
-            }
-            row.attach(&head, column as i32, 0, 1, 1);
 
             let more = more[column];
             if more > 0 {
@@ -286,6 +454,11 @@ impl Window {
                         w.show_day(day);
                     }
                 });
+                self.keep_chip(
+                    &button,
+                    &json!({ "source": "more", "id": day.to_string() }),
+                    day,
+                );
                 row.attach(&button, column as i32, MORE_ROW, 1, 1);
             }
         }
@@ -296,10 +469,21 @@ impl Window {
             let chip = self.event_chip(bar, before, after);
             let days = (bar.last - bar.first + 1) as i32;
             row.attach(&chip, bar.first as i32, bar.lane as i32 + 1, days, 1);
+            self.keep_chip(&chip, bar.item, start + Duration::days(bar.first as i64));
             drawn.push((chip, bar.item.clone()));
         }
         self.carry_events(&row, start, drawn, cells);
         row
+    }
+
+    /// Gives what an event is drawn as its calendar's colour.
+    pub fn color_chip(&self, chip: &gtk::Button, item: &Value) {
+        if let Some(class) = self
+            .color_of(item)
+            .and_then(|color| super::calendars::color_class(&color))
+        {
+            chip.add_css_class(&class);
+        }
     }
 
     /// An event as the month shows it: a bar filled in its calendar's colour
@@ -333,6 +517,9 @@ impl Window {
         let chip = gtk::Button::builder()
             .child(&line)
             .css_classes(["flat", "event-chip"])
+            // Focused, one half in view scrolls: under a press, that would
+            // drag it.
+            .focus_on_click(false)
             .tooltip_text(&title)
             .build();
         for (class, on) in [
@@ -345,12 +532,7 @@ impl Window {
                 chip.add_css_class(class);
             }
         }
-        if let Some(class) = self
-            .color_of(item)
-            .and_then(|color| super::calendars::color_class(&color))
-        {
-            chip.add_css_class(&class);
-        }
+        self.color_chip(&chip, item);
         let (w, item) = (Rc::downgrade(self), item.clone());
         chip.connect_clicked(move |_| {
             if let Some(w) = w.upgrade() {
@@ -364,7 +546,6 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn whole_days(title: &str, from: NaiveDate, days: i64) -> Value {
         let start = from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();

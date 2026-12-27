@@ -110,6 +110,7 @@ mod triage;
 mod update_install;
 mod updates;
 mod views;
+mod week;
 mod whats_new;
 mod when;
 mod window_state;
@@ -819,6 +820,14 @@ impl Window {
         medium.add_setter(&side, "collapsed", Some(&true.to_value()));
         medium.add_setter(&panels.full_side, "visible", Some(&false.to_value()));
         window.add_breakpoint(medium);
+        // The full calendar's header has no room there for all its buttons.
+        let mid = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            960.0,
+            adw::LengthUnit::Sp,
+        ));
+        mid.add_setter(&side, "collapsed", Some(&true.to_value()));
+        mid.add_setter(&panels.full_side, "visible", Some(&false.to_value()));
         // Narrow windows fold the two panes into one navigation stack, as
         // GNOME's own mail and chat apps do; the icon strip stays.
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
@@ -830,6 +839,9 @@ impl Window {
         narrow.add_setter(&chats.view.split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&side, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&panels.full_side, "visible", Some(&false.to_value()));
+        panels.follow_width([&mid, &narrow]);
+        // Of those that fit, the last one added applies.
+        window.add_breakpoint(mid);
         window.add_breakpoint(narrow);
 
         let panel_action = gio::SimpleAction::new_stateful(

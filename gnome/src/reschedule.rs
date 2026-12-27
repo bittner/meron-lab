@@ -6,17 +6,28 @@ use super::events::{DAY, moment, only_this_date};
 use super::when::local_of;
 use super::{Window, str_of};
 use adw::prelude::*;
-use chrono::{Duration, NaiveDate};
+use chrono::{
+    Duration, Local, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike,
+};
 use gtk::{gdk, glib};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// How close to the edge of what is in view a drag scrolls on.
+const SCROLL_EDGE: f64 = 24.0;
+/// How far towards that edge it has to have gone.
+const SCROLL_FROM: f64 = 8.0;
+/// How far it scrolls in a second.
+const SCROLL_SPEED: f64 = 300.0;
 
 /// An event being dragged, and the day it was taken by.
 #[derive(Clone)]
 pub struct Carried {
     item: Value,
     from: NaiveDate,
+    /// How far down what is in view of the month it was first seen.
+    height: Cell<Option<f64>>,
 }
 
 /// An event drawn in a row of days, for `carry_events`.
@@ -33,6 +44,23 @@ pub fn can_move(item: &Value, calendars: &[Value]) -> bool {
                 .any(|calendar| str_of(calendar, "id") == id && calendar["writable"] == true))
 }
 
+/// The moment `at` stands for, of an event that was at `before`. In an hour
+/// that comes twice as the clocks go back, it is the time around `before` is
+/// by.
+fn moment_near(at: NaiveDateTime, before: i64) -> i64 {
+    let Some(offset) = Local
+        .timestamp_opt(before, 0)
+        .single()
+        .map(|before| *before.offset())
+    else {
+        return moment(at);
+    };
+    match Local.from_local_datetime(&at) {
+        LocalResult::Ambiguous(_, later) if *later.offset() == offset => later.timestamp(),
+        _ => moment(at),
+    }
+}
+
 /// When an event starts once moved by whole days: at the same time of day.
 fn moved_days(item: &Value, days: i64) -> i64 {
     let start = item["start"].as_i64().unwrap_or(0);
@@ -41,7 +69,106 @@ fn moved_days(item: &Value, days: i64) -> i64 {
     } else if item["all_day"] == true {
         start + days * DAY
     } else {
-        moment(local_of(start) + Duration::days(days))
+        moment_near(local_of(start) + Duration::days(days), start)
+    }
+}
+
+/// How finely what is dragged against the hours snaps, in minutes.
+const STEP: i64 = 15;
+
+fn snapped(minutes: f64) -> i64 {
+    (minutes / STEP as f64).round() as i64 * STEP
+}
+
+/// An event's times once moved by days and minutes against the hours, to a
+/// quarter of an hour. It stays as long as it is. One taken on the day it
+/// starts, `from`, starts on the day it is dropped on, however far it goes.
+pub fn moved_by(item: &Value, from: NaiveDate, days: i64, minutes: f64) -> (i64, i64) {
+    let start = item["start"].as_i64().unwrap_or(0);
+    let length = item["end"].as_i64().unwrap_or(0).max(start) - start;
+    let to = if snapped(minutes) == 0 {
+        moved_days(item, days)
+    } else {
+        let at = local_of(start) + Duration::days(days);
+        let was = i64::from(at.hour() * 60 + at.minute());
+        let mut minute = snapped(was as f64 + minutes);
+        if local_of(start).date() == from {
+            minute = minute.clamp(0, latest_start(was));
+        }
+        let to = at.date().and_time(NaiveTime::MIN) + Duration::minutes(minute);
+        moment_near(to, start)
+    };
+    (to, to + length)
+}
+
+/// The last minute of its day a start can be dragged to: midnight is the next
+/// day's. One that `was` later stays there.
+fn latest_start(was: i64) -> i64 {
+    was.max(24 * 60 - STEP)
+}
+
+/// An end of an event, dragged to make it longer or shorter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    Start,
+    End,
+}
+
+impl Edge {
+    /// The minute of `day` this edge of an event is at. None if it isn't on
+    /// that day.
+    pub fn minute(self, item: &Value, day: NaiveDate) -> Option<i64> {
+        let start = item["start"].as_i64().unwrap_or(0);
+        let at = local_of(match self {
+            Edge::Start => start,
+            Edge::End => item["end"].as_i64().unwrap_or(0).max(start),
+        });
+        let minute = i64::from(at.hour() * 60 + at.minute());
+        if at.date() == day {
+            Some(minute)
+        } else {
+            // The end of a day is the midnight after it.
+            let midnight = self == Edge::End && minute == 0 && at.date() == day + Duration::days(1);
+            midnight.then_some(24 * 60)
+        }
+    }
+}
+
+/// An event's times once its `edge` on `day` is dragged by some minutes. The
+/// edge stays on its day, and a step at least from the other, unless they
+/// were closer already.
+pub fn resized(item: &Value, day: NaiveDate, edge: Edge, minutes: f64) -> (i64, i64) {
+    let start = item["start"].as_i64().unwrap_or(0);
+    let end = item["end"].as_i64().unwrap_or(0).max(start);
+    let Some(minute) = edge.minute(item, day) else {
+        return (start, end);
+    };
+    if snapped(minutes) == 0 {
+        return (start, end);
+    }
+    let latest = match edge {
+        Edge::Start => latest_start(minute),
+        Edge::End => 24 * 60,
+    };
+    let minute = snapped(minute as f64 + minutes).clamp(0, latest);
+    let least = (end - start).min(STEP * 60);
+    let dragged = match edge {
+        Edge::Start => start,
+        Edge::End => end,
+    };
+    let at = |minute| {
+        let to = day.and_time(NaiveTime::MIN) + Duration::minutes(minute);
+        moment_near(to, dragged)
+    };
+    match edge {
+        Edge::Start => {
+            let to = at(minute).min(end - least);
+            (if to < at(0) { start } else { to }, end)
+        }
+        Edge::End => {
+            let to = at(minute).max(start + least);
+            (start, if to > at(24 * 60) { end } else { to })
+        }
     }
 }
 
@@ -90,6 +217,61 @@ pub fn column_at(widget: &gtk::Widget, x: f64, count: usize) -> usize {
     }
 }
 
+/// Shows which of a row's days, by its cell, an event would be dropped on.
+fn mark(cells: &[impl IsA<gtk::Widget>], at: Option<usize>) {
+    for (column, cell) in cells.iter().enumerate() {
+        if Some(column) == at {
+            cell.add_css_class("drop-here");
+        } else {
+            cell.remove_css_class("drop-here");
+        }
+    }
+}
+
+fn children(widget: &impl IsA<gtk::Widget>) -> impl Iterator<Item = gtk::Widget> {
+    std::iter::successors(widget.first_child(), |child| child.next_sibling())
+}
+
+/// Calls `step` for each frame with how far to scroll in it, until it says
+/// false.
+pub fn scroll_steadily(
+    scroller: &gtk::ScrolledWindow,
+    step: impl Fn(&gtk::ScrolledWindow, f64) -> bool + 'static,
+) {
+    let last = Cell::new(None);
+    scroller.add_tick_callback(move |scroller, clock| {
+        let now = clock.frame_time();
+        let passed = now - last.replace(Some(now)).unwrap_or(now);
+        // No leap after a frame that took long.
+        let seconds = passed.clamp(0, 50_000) as f64 / 1_000_000.0;
+        if step(scroller, seconds * SCROLL_SPEED) {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+/// Which way a drag at the height `at` of what is in view, `page` tall,
+/// scrolls: at its edge, once it has gone towards it from where it was taken.
+fn scroll_way(from: f64, at: f64, page: f64) -> f64 {
+    if at < SCROLL_EDGE && at < from - SCROLL_FROM {
+        -1.0
+    } else if at > page - SCROLL_EDGE && at > from + SCROLL_FROM {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+pub fn scroll_along(scroller: &gtk::ScrolledWindow, from: f64, at: f64, by: f64) {
+    let adjustment = scroller.vadjustment();
+    let way = scroll_way(from, at, adjustment.page_size());
+    if way != 0.0 {
+        adjustment.set_value(adjustment.value() + way * by);
+    }
+}
+
 impl Window {
     /// Whether an event is being dragged or saved. The calendar isn't redrawn
     /// under a drag, and one change is made at a time.
@@ -97,11 +279,76 @@ impl Window {
         self.panels.carried.borrow().is_some() || self.panels.saving_move.get()
     }
 
+    pub fn pick_up(&self, item: Value, from: NaiveDate) {
+        self.panels.carried.replace(Some(Carried {
+            item,
+            from,
+            height: Cell::default(),
+        }));
+    }
+
     /// The drag is over: draws what changed meanwhile.
-    fn put_down(self: &Rc<Self>) {
+    pub fn put_down(self: &Rc<Self>) {
         self.panels.carried.replace(None);
         if self.panels.redraw.replace(false) {
             self.calendar_changed();
+        }
+    }
+
+    /// Scrolls the month on, in a window too low for it, while an event is
+    /// dragged at its edge.
+    pub fn scroll_month_while_dragging(self: &Rc<Self>) {
+        let scroller = &self.panels.month_scroller;
+        let at: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
+        // Each time over the month has its own ticks.
+        let ticking: Rc<RefCell<Rc<()>>> = Rc::default();
+        let over = gtk::DropControllerMotion::new();
+        let (w, seen) = (Rc::downgrade(self), at.clone());
+        over.connect_enter(move |_, x, y| {
+            let Some(w) = w.upgrade() else { return };
+            seen.set(Some((x, y)));
+            let alive = Rc::new(());
+            let ticks = Rc::downgrade(&alive);
+            ticking.replace(alive);
+            let (weak, at) = (Rc::downgrade(&w), seen.clone());
+            scroll_steadily(&w.panels.month_scroller, move |scroller, by| {
+                let (Some(_), Some(w)) = (ticks.upgrade(), weak.upgrade()) else {
+                    return false;
+                };
+                let carried = w.panels.carried.borrow();
+                let (Some(carried), Some((x, y))) = (carried.as_ref(), at.get()) else {
+                    // Dropped, or gone.
+                    w.mark_in_month(None);
+                    return false;
+                };
+                let from = carried.height.get().unwrap_or(y);
+                carried.height.set(Some(from));
+                scroll_along(scroller, from, y, by);
+                // The weeks aren't told of a pointer they scroll under.
+                w.mark_in_month(Some((x, y)));
+                true
+            });
+        });
+        let seen = at.clone();
+        over.connect_motion(move |_, x, y| seen.set(Some((x, y))));
+        over.connect_leave(move |_| at.set(None));
+        scroller.add_controller(over);
+    }
+
+    /// Marks the day of the month at a point of what is in view, and no other.
+    fn mark_in_month(&self, at: Option<(f64, f64)>) {
+        let scroller = &self.panels.month_scroller;
+        for row in children(&self.panels.weeks) {
+            let column = at.and_then(|(x, y)| {
+                let point = gtk::graphene::Point::new(x as f32, y as f32);
+                let point = scroller.compute_point(&row, &point)?;
+                let within = (0.0..row.height() as f32).contains(&point.y());
+                within.then(|| column_at(&row, point.x().into(), 7))
+            });
+            let cells: Vec<gtk::Widget> = children(&row)
+                .filter(|child| child.has_css_class("month-cell"))
+                .collect();
+            mark(&cells, column);
         }
     }
 
@@ -135,6 +382,7 @@ impl Window {
             let carried = Carried {
                 item: item.clone(),
                 from: start + Duration::days(column_at(&row, x, 7) as i64),
+                height: Cell::default(),
             };
             take.replace(Some((chip.clone(), carried)));
             // Of this app alone: which event it is, the window knows.
@@ -166,15 +414,6 @@ impl Window {
         let target =
             gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
         let cells = Rc::new(cells);
-        let mark = |cells: &[gtk::Box], at: Option<usize>| {
-            for (column, cell) in cells.iter().enumerate() {
-                if Some(column) == at {
-                    cell.add_css_class("drop-here");
-                } else {
-                    cell.remove_css_class("drop-here");
-                }
-            }
-        };
         let marked = cells.clone();
         let over = move |target: &gtk::DropTarget, x: f64, _: f64| {
             let Some(row) = target.widget() else {
@@ -193,7 +432,7 @@ impl Window {
             let (Some(w), Some(row)) = (w.upgrade(), target.widget()) else {
                 return false;
             };
-            let Some(Carried { item, from }) = w.panels.carried.borrow().clone() else {
+            let Some(Carried { item, from, .. }) = w.panels.carried.take() else {
                 return false;
             };
             let day = start + Duration::days(column_at(&row, x, 7) as i64);
@@ -222,20 +461,22 @@ impl Window {
         if self.panels.saving_move.replace(true) {
             return false;
         }
-        let saved = self.save_times(item, start, end, action).await;
-        self.panels.saving_move.set(false);
-        match saved {
-            Ok(saved) => {
-                if saved {
-                    self.calendar_changed();
-                }
-                saved
-            }
+        let saved = match self.save_times(item, start, end, action).await {
+            Ok(saved) => saved,
             Err(err) => {
                 self.say(&format!("Couldn't change the event: {err}"));
                 false
             }
+        };
+        // None is dragged until the new times are drawn: one still at its old
+        // times would be moved from there.
+        if saved && self.on_calendar() {
+            self.draw_full_calendar().await;
+        } else if saved {
+            self.calendar_changed();
         }
+        self.panels.saving_move.set(false);
+        saved
     }
 
     async fn save_times(
@@ -275,12 +516,103 @@ mod tests {
     }
 
     #[test]
+    fn scrolls_on_at_an_edge_gone_towards() {
+        assert_eq!(scroll_way(200.0, 390.0, 400.0), 1.0);
+        assert_eq!(scroll_way(200.0, 10.0, 400.0), -1.0);
+        assert_eq!(scroll_way(200.0, 300.0, 400.0), 0.0);
+        // Taken there, and moved sideways.
+        assert_eq!(scroll_way(388.0, 390.0, 400.0), 0.0);
+        assert_eq!(scroll_way(12.0, 10.0, 400.0), 0.0);
+    }
+
+    #[test]
+    fn a_time_stays_in_its_pass_of_a_repeated_hour() {
+        // Where the clocks go back, as with TZ=America/New_York.
+        let first = unix("2026-01-01 00:00");
+        for quarter in 0..365 * 24 * 4 {
+            let at = first + quarter * 900;
+            assert_eq!(moment_near(local_of(at), at), at);
+            let day = local_of(at).date();
+            let item = json!({ "start": at, "end": at + 3600 });
+            // Within the hour, a quarter is a quarter.
+            if local_of(at).minute() == 0 {
+                let to = moved_by(&item, day, 0, 15.0);
+                assert_eq!(to, (at + 900, at + 4500));
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_stays_on_its_day() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let end = unix("2026-12-29 02:00");
+        let night = json!({ "start": unix("2026-12-28 22:00"), "end": end });
+        assert_eq!(
+            resized(&night, day, Edge::Start, 300.0),
+            (unix("2026-12-28 23:45"), end)
+        );
+        // One later than that isn't put back by pulling it down.
+        let late = unix("2026-12-28 23:50");
+        let item = json!({ "start": late, "end": end });
+        assert_eq!(resized(&item, day, Edge::Start, 60.0), (late, end));
+        assert_eq!(moved_by(&item, day, 0, 60.0), (late, end));
+    }
+
+    #[test]
     fn a_move_by_days_keeps_the_time() {
         let item = json!({ "start": unix("2026-03-06 09:10"), "all_day": false });
         assert_eq!(moved_days(&item, 30), unix("2026-04-05 09:10"));
         assert_eq!(moved_days(&item, -6), unix("2026-02-28 09:10"));
         let item = json!({ "start": 20_000 * DAY, "all_day": true });
         assert_eq!(moved_days(&item, 3), 20_003 * DAY);
+    }
+
+    #[test]
+    fn a_move_against_the_hours_goes_by_quarters() {
+        let item = json!({ "start": unix("2026-12-28 09:10"), "end": unix("2026-12-28 10:10") });
+        let day = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let to = |days, minutes| moved_by(&item, day, days, minutes);
+        assert_eq!(to(0, 5.0).0, unix("2026-12-28 09:10"));
+        assert_eq!(to(2, -5.0).0, unix("2026-12-30 09:10"));
+        assert_eq!(
+            to(1, 62.0),
+            (unix("2026-12-29 10:15"), unix("2026-12-29 11:15"))
+        );
+        // Past the ends of the day it stays on it.
+        assert_eq!(to(0, -600.0).0, unix("2026-12-28 00:00"));
+        assert_eq!(to(1, 1000.0).0, unix("2026-12-29 23:45"));
+        // Taken by its second day, it starts wherever that leaves its first.
+        let night = json!({ "start": unix("2026-12-28 22:00"), "end": unix("2026-12-29 02:00") });
+        let second = day + Duration::days(1);
+        assert_eq!(
+            moved_by(&night, second, 0, 180.0).0,
+            unix("2026-12-29 01:00")
+        );
+    }
+
+    #[test]
+    fn an_edge_stays_on_its_day_and_off_the_other() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let item = json!({ "start": unix("2026-12-28 09:00"), "end": unix("2026-12-28 10:00") });
+        let (start, end) = (unix("2026-12-28 09:00"), unix("2026-12-28 10:00"));
+        let to = |edge, minutes| resized(&item, day, edge, minutes);
+        assert_eq!(to(Edge::End, 34.0), (start, unix("2026-12-28 10:30")));
+        assert_eq!(to(Edge::End, -300.0), (start, unix("2026-12-28 09:15")));
+        assert_eq!(to(Edge::End, 2000.0), (start, unix("2026-12-29 00:00")));
+        assert_eq!(to(Edge::Start, -30.0), (unix("2026-12-28 08:30"), end));
+        assert_eq!(to(Edge::Start, 300.0), (unix("2026-12-28 09:45"), end));
+        assert_eq!(to(Edge::Start, 3.0), (start, end));
+        // A short one gets no longer by being made shorter.
+        let short = json!({ "start": start, "end": unix("2026-12-28 09:10") });
+        for (edge, minutes) in [(Edge::Start, 15.0), (Edge::End, -15.0)] {
+            let kept = (start, unix("2026-12-28 09:10"));
+            assert_eq!(resized(&short, day, edge, minutes), kept);
+        }
+        // One over midnight has an edge on each day.
+        let night = json!({ "start": unix("2026-12-28 22:00"), "end": unix("2026-12-29 02:00") });
+        assert_eq!(Edge::Start.minute(&night, day), Some(22 * 60));
+        assert_eq!(Edge::End.minute(&night, day), None);
+        assert_eq!(Edge::End.minute(&night, day + Duration::days(1)), Some(120));
     }
 
     #[test]

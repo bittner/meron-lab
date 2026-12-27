@@ -642,11 +642,31 @@ impl Window {
     /// A new event, on the day picked in the calendar shown.
     pub fn new_event(self: &Rc<Self>, day: Option<NaiveDate>) {
         let day = day.unwrap_or_else(|| self.picked_day());
+        self.start_event(move |calendar| Fields::new(day, calendar));
+    }
+
+    /// A new event on `day` from `hour`, or for the whole day.
+    pub fn new_event_at(self: &Rc<Self>, day: NaiveDate, hour: Option<u32>) {
+        self.start_event(move |calendar| {
+            let mut fields = Fields::new(day, calendar);
+            match hour {
+                Some(hour) => {
+                    // Past an hour that a change of the clocks skips.
+                    fields.start = local_of(moment(on_day(day, 0, hour)));
+                    fields.end = fields.start + Duration::hours(1);
+                }
+                None => fields.all_day = true,
+            }
+            fields
+        });
+    }
+
+    fn start_event(self: &Rc<Self>, fields: impl FnOnce(String) -> Fields + 'static) {
         let w = self.clone();
         glib::spawn_future_local(async move {
             w.read_calendars().await;
             let calendar = w.calendar_for_new();
-            w.event_form(Value::Null, Fields::new(day, calendar)).await;
+            w.event_form(Value::Null, fields(calendar)).await;
         });
     }
 
@@ -870,9 +890,32 @@ impl Window {
         form.replace(Some(this.clone()));
 
         let weak = Rc::downgrade(&this);
+        // Whether the end was a midnight, before it stood for a whole day.
+        let midnight = Cell::new(false);
         all_day.connect_active_notify(move |row| {
             let Some(form) = weak.upgrade() else { return };
             let all_day = row.is_active();
+            let minute = Duration::minutes(1);
+            // One up to midnight has nothing of the day that starts then.
+            let end = if all_day {
+                let last = form.start.get().zip(form.end.get());
+                let last = last
+                    .filter(|(start, end)| end.time() == NaiveTime::MIN && end > start)
+                    .map(|(_, end)| end - minute);
+                midnight.set(last.is_some());
+                last
+            } else if midnight.take() {
+                // The one after the last day, which may be another by now.
+                let end = form.end.get().map(|end| end + minute);
+                end.filter(|end| end.time() == NaiveTime::MIN)
+            } else {
+                None
+            };
+            if let Some(end) = end {
+                form.quiet.set(true);
+                form.end.set(end);
+                form.quiet.set(false);
+            }
             form.start.set_timed(!all_day);
             form.end.set_timed(!all_day);
             // Leads count minutes for one kind and days for the other, so

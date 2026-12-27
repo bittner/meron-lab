@@ -76,11 +76,22 @@ pub struct Panels {
     pub full_header: adw::HeaderBar,
     pub full_title: adw::WindowTitle,
     today: gtk::Button,
-    previous: gtk::Button,
-    next: gtk::Button,
+    pub previous: gtk::Button,
+    pub next: gtk::Button,
+    /// Whether it shows a week instead, the button for which, and that week.
+    pub in_week: Cell<bool>,
+    pub view: adw::ToggleGroup,
+    pub week: super::week::Week,
+    pub month_box: gtk::Box,
+    pub month_scroller: gtk::ScrolledWindow,
     /// The month's six weeks, one below the other.
     pub weeks: gtk::Box,
     pub full_actions: gtk::Box,
+    /// The way back to the panel.
+    restore: gtk::Button,
+    /// Below the calendar in a narrow window: what moves through it.
+    foot: gtk::CenterBox,
+    low_title: gtk::Label,
     /// Beside the month where there is room: a small month, whose day picked
     /// tells which month is shown, and the calendars to show.
     pub full_side: gtk::Box,
@@ -93,6 +104,10 @@ pub struct Panels {
     /// The boxes to tick there by calendar, and the calendars they are for.
     pub calendar_checks: RefCell<Vec<(String, gtk::CheckButton)>>,
     pub calendars_listed: RefCell<Option<Vec<Value>>>,
+    /// What takes the focus in it.
+    pub chips: RefCell<Vec<super::month::Chip>>,
+    /// The event, and the day, the focus returns to once it is laid out.
+    pub returning: RefCell<Option<(Value, NaiveDate)>>,
     /// The event being dragged, whether the calendar changed meanwhile, and
     /// whether one dropped is being saved.
     pub carried: RefCell<Option<super::reschedule::Carried>>,
@@ -279,6 +294,12 @@ impl Panels {
         full_header.pack_start(&today);
         full_header.pack_start(&previous);
         full_header.pack_start(&next);
+        let view = adw::ToggleGroup::builder()
+            .valign(gtk::Align::Center)
+            .build();
+        for (name, title) in [("month", "Month"), ("week", "Week")] {
+            view.add(adw::Toggle::builder().name(name).label(title).build());
+        }
         let weekdays = gtk::Box::builder().homogeneous(true).build();
         weekdays.add_css_class("month-weekdays");
         let monday = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
@@ -298,7 +319,9 @@ impl Panels {
         let month_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         month_box.set_hexpand(true);
         month_box.append(&weekdays);
-        month_box.append(&weeks);
+        // Scrolls in a window too low for the weeks.
+        let month_scroller = scrolled(&weeks);
+        month_box.append(&month_scroller);
         let full_mini = gtk::Calendar::new();
         full_mini.add_css_class("mini-calendar");
         let full_calendars = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -316,6 +339,8 @@ impl Panels {
         full_content.add_css_class("month");
         full_content.append(&full_side);
         full_content.append(&month_box);
+        let week = super::week::Week::new();
+        full_content.append(&week.root);
         let colors = gtk::CssProvider::new();
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
@@ -326,9 +351,25 @@ impl Panels {
         }
         let full = adw::ToolbarView::new();
         full.add_top_bar(&full_header);
+        // The title has a line of its own in a narrow window.
+        let low_title = gtk::Label::builder()
+            .css_classes(["heading", "calendar-low-title"])
+            .visible(false)
+            .build();
+        full_title
+            .bind_property("title", &low_title, "label")
+            .sync_create()
+            .build();
+        full.add_top_bar(&low_title);
         full.set_content(Some(&full_content));
+        let foot = gtk::CenterBox::builder()
+            .css_classes(["toolbar"])
+            .visible(false)
+            .build();
+        full.add_bottom_bar(&foot);
         // The window packs these after its own buttons, so they sit left of them.
         let full_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        full_actions.append(&view);
         full_actions.append(&add);
         full_actions.append(&restore);
 
@@ -374,8 +415,16 @@ impl Panels {
             today,
             previous,
             next,
+            in_week: Cell::new(false),
+            view,
+            week,
+            month_box,
+            month_scroller,
             weeks,
             full_actions,
+            restore,
+            foot,
+            low_title,
             full_side,
             full_mini,
             mini_today: Cell::new(true),
@@ -383,10 +432,50 @@ impl Panels {
             full_calendars,
             calendar_checks: RefCell::default(),
             calendars_listed: RefCell::default(),
+            chips: RefCell::default(),
+            returning: RefCell::default(),
             carried: RefCell::default(),
             redraw: Cell::new(false),
             saving_move: Cell::new(false),
             colors,
+        }
+    }
+
+    /// Moves the buttons that go through the full calendar below it while the
+    /// window is one of `narrow`.
+    pub fn follow_width(&self, narrow: [&adw::Breakpoint; 2]) {
+        let turning = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        self.foot.set_start_widget(Some(&turning));
+        for narrow in narrow {
+            narrow.add_setter(&self.foot, "visible", Some(&true.to_value()));
+            narrow.add_setter(&self.low_title, "visible", Some(&true.to_value()));
+            narrow.add_setter(&self.full_title, "visible", Some(&false.to_value()));
+            // The buttons of the side panel are beside it, and do the same.
+            narrow.add_setter(&self.restore, "visible", Some(&false.to_value()));
+            let movers = [&self.today, &self.previous, &self.next].map(Clone::clone);
+            let (header, view) = (self.full_header.clone(), self.view.clone());
+            let (foot, actions) = (self.foot.clone(), self.full_actions.clone());
+            narrow.connect_apply({
+                let (header, view, movers) = (header.clone(), view.clone(), movers.clone());
+                let (foot, actions, turning) = (foot.clone(), actions.clone(), turning.clone());
+                move |_| {
+                    for button in &movers {
+                        header.remove(button);
+                        turning.append(button);
+                    }
+                    actions.remove(&view);
+                    foot.set_end_widget(Some(&view));
+                }
+            });
+            let turning = turning.clone();
+            narrow.connect_unapply(move |_| {
+                for button in &movers {
+                    turning.remove(button);
+                    header.pack_start(button);
+                }
+                foot.set_end_widget(None::<&gtk::Widget>);
+                actions.prepend(&view);
+            });
         }
     }
 
@@ -430,10 +519,11 @@ impl Window {
             }
         });
         panels.calendar_actions.append(&self.calendars_button());
-        panels.full_actions.insert_child_after(
-            &self.calendars_button(),
-            panels.full_actions.first_child().as_ref(),
-        );
+        // Before the way back to the panel.
+        let before = panels.restore.prev_sibling();
+        panels
+            .full_actions
+            .insert_child_after(&self.calendars_button(), before.as_ref());
         for signal in [
             "day-selected",
             "next-month",
@@ -517,19 +607,18 @@ impl Window {
 
         let w = self.clone();
         panels.today.connect_clicked(move |_| {
-            w.show_month(first_of_month(Local::now().date_naive()));
+            w.show_month_of(Local::now().date_naive());
         });
         let w = self.clone();
         panels.previous.connect_clicked(move |_| {
-            let month = w.full_month();
-            w.show_month(first_of_month(month - Duration::days(1)));
+            w.turn_calendar(-1);
         });
         let w = self.clone();
         panels.next.connect_clicked(move |_| {
-            let month = w.full_month();
-            w.show_month(first_of_month(month + Duration::days(31)));
+            w.turn_calendar(1);
         });
         self.wire_month();
+        self.wire_week();
     }
 
     /// Show `name` in the side panel ("contacts", "calendar" or "tasks"), or

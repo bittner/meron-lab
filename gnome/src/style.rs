@@ -471,6 +471,45 @@ button.event-chip.task-chip {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 40%, transparent);
 }
 
+/* The week: its days' names, the whole-day events, and the hours. */
+.calendar-low-title {
+  padding-bottom: 6px;
+}
+.week-name {
+  padding: 4px 0;
+}
+.week-name > label:first-child {
+  margin: 0 2px;
+}
+.week-all-day {
+  border-bottom: 1px solid var(--border-color);
+}
+.week-all-day .month-cell {
+  min-height: 27px;
+  border-bottom: none;
+}
+.week-hour {
+  padding-top: 2px;
+}
+button.event-chip.event-block {
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+button.event-chip.event-block.filled {
+  background-color: color-mix(in srgb, var(--calendar-color, var(--accent-bg-color)) 24%, var(--view-bg-color));
+  box-shadow: inset 3px 0 0 0 var(--calendar-color, var(--accent-bg-color));
+}
+button.event-chip.event-block.filled:hover {
+  background-color: color-mix(in srgb, var(--calendar-color, var(--accent-bg-color)) 38%, var(--view-bg-color));
+}
+.week-landing {
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 12%, var(--view-bg-color));
+  box-shadow: inset 0 0 0 2px var(--accent-bg-color);
+}
+
 /* Tells of a new release, below the header bar. */
 .update-banner {
   padding: 3px 6px;
