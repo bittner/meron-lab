@@ -48,6 +48,7 @@ mod events;
 mod export;
 mod feeds;
 mod files;
+mod floating;
 mod fold;
 mod folder_actions;
 mod folders;
@@ -2478,8 +2479,8 @@ impl Window {
 
     fn thread_row(self: Rc<Self>, thread: &Value, on_board: bool) -> gtk::ListBoxRow {
         if chat_sources::is_chat(thread) {
-            let row = self.chat_row(thread, false);
-            return gtk::ListBoxRow::builder().child(&row).build();
+            let card = self.chat_card(thread, false, if on_board { 40 } else { 44 });
+            return self.card_row(thread, card, on_board);
         }
         let sender = thread_name(thread);
         let unread = thread["unread_count"].as_u64().unwrap_or(0);
@@ -2493,12 +2494,10 @@ impl Window {
         if !is_feed_thread(thread) {
             self.picture(&avatar, &str_of(thread, "from_addr"));
         }
-        avatar.set_valign(gtk::Align::Start);
 
         let name = label(&boards::one_line(&sender), bold);
         name.add_css_class("row-name");
         let who = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        who.set_hexpand(true);
         who.append(&name);
         // On a card, how many messages the conversation has, once answered.
         let messages = thread["message_count"].as_u64().unwrap_or(0);
@@ -2519,18 +2518,23 @@ impl Window {
         }
         // The second line is the subject, as in Meron. A feed thread's subject
         // is the feed's name, so it shows its latest post's title instead.
-        let line = if is_feed_thread(thread) {
-            "preview"
+        let is_feed = is_feed_thread(thread);
+        let whole = str_of(thread, "preview");
+        let (line, preview) = if !is_feed {
+            (str_of(thread, "subject"), whole.as_str())
+        } else if let Some((title, text)) = whole.split_once(" - ").filter(|_| on_board) {
+            // The core joins the post's title and text like this.
+            (title.to_string(), text)
         } else {
-            "subject"
+            (whole.clone(), "")
         };
         // On one line whatever breaks it has: a post's text keeps its own.
-        let subject = label(&boards::one_line(&str_of(thread, line)), bold);
+        let subject = label(&boards::one_line(&line), bold);
         subject.add_css_class("row-line");
         subject.set_hexpand(true);
         subject_line.append(&subject);
-        let preview = boards::one_line(&str_of(thread, "preview"));
-        let previewed = line != "preview" && !preview.is_empty();
+        let preview = boards::one_line(preview);
+        let previewed = !preview.is_empty();
         // A card without a line for it has the preview after its subject.
         if on_board && previewed && !self.prefs.preview_line() {
             let start = subject.label().len() as u32;
@@ -2562,17 +2566,9 @@ impl Window {
             subject_line.append(&badge);
         }
 
-        // The date, or on hover, actions for the thread.
-        let date = label(
-            &short_date(thread["date"].as_i64().unwrap_or(0)),
-            &["caption", "dim-label"],
-        );
-        if unread > 0 {
-            date.add_css_class("accent");
-        }
-        let is_feed = is_feed_thread(thread);
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        if is_feed {
+        // On a card, these are in its menu only, as mail's are.
+        let actions = (is_feed && !on_board).then(|| {
+            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             let thread_id = str_of(thread, "thread_id");
             actions.append(&self.clone().action_button(
                 if unread > 0 {
@@ -2602,6 +2598,42 @@ impl Window {
                 "rss.markStarred",
                 json!({ "thread_id": thread_id, "starred": !starred }),
             ));
+            actions
+        });
+        let mut lines: Vec<gtk::Widget> = vec![subject_line.upcast()];
+        if self.prefs.preview_line() && previewed {
+            lines.push(label(&preview, &["caption", "dim-label"]).upcast());
+        }
+        if tagged && on_board {
+            lines.push(tags.upcast());
+        }
+        let card = Card {
+            avatar,
+            who,
+            date: thread["date"].as_i64().unwrap_or(0),
+            unread: unread > 0,
+            actions,
+            lines,
+            tooltip: None,
+        };
+        self.card_row(thread, card, on_board)
+    }
+
+    /// The row of a list, or the card on the board, of anything that opens as
+    /// a conversation: mail, a feed or a chat.
+    fn card_row(self: Rc<Self>, thread: &Value, card: Card, on_board: bool) -> gtk::ListBoxRow {
+        // The date, or on hover, actions for the thread.
+        let date = label(
+            &if card.date > 0 {
+                short_date(card.date)
+            } else {
+                String::new()
+            },
+            &["caption", "dim-label"],
+        );
+        date.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        if card.unread {
+            date.add_css_class("accent");
         }
         let corner = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
@@ -2609,25 +2641,23 @@ impl Window {
             .valign(gtk::Align::Start)
             .build();
         corner.add_named(&date, Some("date"));
-        corner.add_named(&actions, Some("actions"));
 
+        card.who.set_hexpand(true);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        top.append(&who);
+        top.append(&card.who);
         top.append(&corner);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_hexpand(true);
         text.set_valign(gtk::Align::Center);
         text.append(&top);
-        text.append(&subject_line);
-        if self.prefs.preview_line() && previewed {
-            text.append(&label(&preview, &["caption", "dim-label"]));
-        }
-        if tagged && on_board {
-            text.append(&tags);
+        for line in &card.lines {
+            text.append(line);
         }
 
         let row_box = gtk::Box::new(gtk::Orientation::Horizontal, if on_board { 10 } else { 12 });
         if self.prefs.avatars() {
-            row_box.append(&avatar);
+            card.avatar.set_valign(gtk::Align::Start);
+            row_box.append(&card.avatar);
         }
         row_box.append(&text);
         // In a list of several accounts, whose it is.
@@ -2638,6 +2668,7 @@ impl Window {
             row_box.upcast()
         };
         let row = gtk::ListBoxRow::builder().child(&content).build();
+        row.set_tooltip_text(card.tooltip.as_deref());
         // A middle click opens the thread in a tab of its own, as in a browser.
         // (A double click keeps the following tab instead; see on_double_click.)
         let click = gtk::GestureClick::builder().button(2).build();
@@ -2647,12 +2678,12 @@ impl Window {
             opener.clone().open_thread(opened.clone(), Target::NewTab);
         });
         row.add_controller(click);
-        if is_feed {
+        if let Some(actions) = &card.actions {
+            corner.add_named(actions, Some("actions"));
             let hover = gtk::EventControllerMotion::new();
             let shown = corner.clone();
             hover.connect_enter(move |_, _, _| shown.set_visible_child_name("actions"));
-            let hidden = corner.clone();
-            hover.connect_leave(move |_| hidden.set_visible_child_name("date"));
+            hover.connect_leave(move |_| corner.set_visible_child_name("date"));
             row.add_controller(hover);
         }
         row
@@ -3933,6 +3964,21 @@ fn starred_row() -> FolderLine {
         Some(Shown::Starred),
         Shown::Starred.label().to_string(),
     )
+}
+
+/// What a row or card shows, whatever it is of (see `card_row`).
+pub struct Card {
+    pub avatar: adw::Avatar,
+    /// The name, and what stands beside it.
+    pub who: gtk::Box,
+    /// In seconds; 0 for none.
+    pub date: i64,
+    pub unread: bool,
+    /// In the date's place while the pointer is over it.
+    pub actions: Option<gtk::Box>,
+    /// What is below the name.
+    pub lines: Vec<gtk::Widget>,
+    pub tooltip: Option<String>,
 }
 
 /// Whether a thread is a feed, or all of an account's feeds as one.

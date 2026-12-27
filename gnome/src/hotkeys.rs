@@ -571,7 +571,7 @@ impl Window {
             .filter(|_| self.on_chats())
             .and_then(|open| named(&open, FIND))
             .and_downcast::<gtk::Button>()
-            .filter(|button| button.is_visible());
+            .filter(|button| button.is_sensitive());
         if let Some(button) = &button {
             button.emit_clicked();
         }

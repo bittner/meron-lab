@@ -1089,9 +1089,18 @@ button.event-chip.event-block.filled:hover {
   padding: 8px 14px;
   border-bottom: 1px solid var(--border-color);
 }
-.chat-search {
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--border-color);
+.chat-who {
+  min-height: 38px;
+}
+.chat-pane .toolbar-veil {
+  background-image: linear-gradient(to bottom,
+    alpha(var(--view-bg-color), 0.75) 50%,
+    alpha(var(--view-bg-color), 0));
+}
+.chat-pane .reply-band {
+  background-image: linear-gradient(to bottom,
+    alpha(var(--view-bg-color), 0) 12px,
+    alpha(var(--view-bg-color), 0.8) 28px);
 }
 .chat-recording {
   padding: 4px 6px 4px 12px;
@@ -1175,11 +1184,20 @@ button.event-chip.event-block.filled:hover {
 .chat-gap {
   margin: 10px 0;
 }
-.chat-foot {
+.chat-none {
   padding: 14px 18px;
 }
-.chat-composer {
-  padding: 6px 14px 14px;
+/* Opaque, as the box to write in is: they float over the messages. */
+.chat-foot,
+.chat-error {
+  padding: 10px 14px;
+  border-radius: 16px;
+  background-color: var(--window-bg-color);
+  background-image: linear-gradient(var(--card-bg-color), var(--card-bg-color));
+  box-shadow: 0 0 0 1px var(--card-shade-color), 0 2px 6px var(--card-shade-color);
+}
+.chat-error {
+  margin-bottom: 8px;
 }
 
 /* Files going out with a message, each a chip to take out again. */

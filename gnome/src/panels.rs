@@ -1080,12 +1080,8 @@ impl Window {
             return None;
         }
         let open = gtk::Button::builder()
-            .child(
-                &adw::ButtonContent::builder()
-                    .icon_name("mail-unread-symbolic")
-                    .label(t("tasks.openMessage"))
-                    .build(),
-            )
+            .icon_name("mail-unread-symbolic")
+            .tooltip_text(t("tasks.openMessage"))
             .halign(gtk::Align::Start)
             .css_classes(["task-mail"])
             .build();

@@ -6,6 +6,7 @@ use super::chat_compose::Composer;
 use super::chat_media::MediaView;
 use super::chat_search::ChatSearch;
 use super::chats::{self, ChatKey, Unsent};
+use super::floating::{self, TOOLBAR_COVER};
 use super::i18n::{t, tf};
 use super::{Target, Window, ask, label, str_of};
 use adw::prelude::*;
@@ -92,11 +93,15 @@ pub struct Pane {
     behind: adw::Bin,
     drawn_behind: RefCell<Value>,
     menu: gtk::Box,
+    /// The pill they are in.
+    actions: gtk::Box,
     /// The choices in the menu: unchanged, it stays, and so does its popover.
     drawn_menu: RefCell<Vec<String>>,
     error: gtk::Label,
     scroll: gtk::ScrolledWindow,
     column: gtk::Box,
+    /// As tall as what floats over the end.
+    end: gtk::Box,
     spinner: adw::Spinner,
     /// Each message's row, and what it was drawn from.
     rows: RefCell<HashMap<i64, (String, gtk::Box)>>,
@@ -169,16 +174,22 @@ impl Pane {
         let title = label("", &["heading"]);
         let state = label("", &["caption", "dim-label"]);
         let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        names.set_hexpand(true);
         names.set_valign(gtk::Align::Center);
         names.append(&title);
         names.append(&state);
         let menu = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        head.add_css_class("chat-head");
-        head.append(&w.close_button());
-        head.append(&avatar);
-        head.append(&names);
+        // Floating over the messages, as a mail conversation's actions do:
+        // who the chat is with on the left, what can be done on the right.
+        let who = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        who.add_css_class("chat-who");
+        who.append(&w.close_button());
+        who.append(&avatar);
+        who.append(&names);
+        names.set_margin_end(14);
+        avatar.set_margin_start(3);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // Until there is something in it.
+        actions.set_visible(false);
         let find = gtk::Button::builder()
             .icon_name("system-search-symbolic")
             .tooltip_text(t("chats.searchInChat"))
@@ -189,16 +200,20 @@ impl Pane {
             .build();
         // Its key finds it by this.
         find.set_widget_name(crate::hotkeys::FIND);
-        head.append(&find);
-        head.append(&menu);
-        let error = label("", &["error", "caption", "chat-notice"]);
+        let error = label("", &["error", "caption", "chat-error"]);
         error.set_wrap(true);
         error.set_ellipsize(gtk::pango::EllipsizeMode::None);
         error.set_visible(false);
 
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.add_css_class("chat-messages");
-        column.set_valign(gtk::Align::End);
+        // Room at the top and the end for what floats there.
+        column.set_margin_top(TOOLBAR_COVER);
+        let end = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.set_valign(gtk::Align::End);
+        content.append(&column);
+        content.append(&end);
         let spinner = adw::Spinner::new();
         spinner.set_size_request(24, 24);
         spinner.set_halign(gtk::Align::Center);
@@ -207,13 +222,24 @@ impl Pane {
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
-            .child(&column)
+            .child(&content)
             .build();
         let foot = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let behind = adw::Bin::new();
         let messages = gtk::Overlay::builder().child(&behind).vexpand(true).build();
         messages.add_overlay(&scroll);
         messages.set_measure_overlay(&scroll, true);
+        floating::toolbar(&messages, &who, &actions);
+        // What went wrong is said over the box to write in.
+        let footer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        footer.append(&error);
+        footer.append(&foot);
+        // The pane is never too narrow for its buttons, which it doesn't
+        // measure where they float.
+        let band = floating::footer(&messages, &scroll, &footer, &end, i32::MAX);
+        let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        width.add_widget(&end);
+        width.add_widget(&band);
 
         let pane = Rc::new_cyclic(|this: &Weak<Pane>| Pane {
             w: Rc::downgrade(w),
@@ -245,10 +271,12 @@ impl Pane {
             behind,
             drawn_behind: RefCell::default(),
             menu,
+            actions: actions.clone(),
             drawn_menu: RefCell::default(),
             error: error.clone(),
             scroll: scroll.clone(),
             column,
+            end,
             spinner,
             rows: RefCell::default(),
             keep: Cell::new(Keep::End),
@@ -259,11 +287,15 @@ impl Pane {
             drawn_foot: RefCell::default(),
             composer: RefCell::default(),
         });
-        root.append(&head);
-        root.append(pane.search.widget());
-        root.append(&error);
+        actions.append(pane.search.widget());
+        // The search takes the place of the others.
+        let others = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        others.append(&find);
+        others.append(&pane.menu);
+        actions.append(&others);
+        let searching = pane.search.widget();
+        searching.connect_visible_notify(move |search| others.set_visible(!search.get_visible()));
         root.append(&messages);
-        root.append(&foot);
         let search = Rc::downgrade(&pane.search);
         find.connect_clicked(move |_| {
             if let Some(search) = search.upgrade() {
@@ -317,6 +349,22 @@ impl Pane {
                 this.mark_read();
             }
         });
+        // Moved there by the keyboard, the focus isn't left under what floats.
+        let this = Rc::downgrade(&pane);
+        let focused = w.window.connect_focus_widget_notify(move |window| {
+            if !window.gets_focus_visible() {
+                return;
+            }
+            let this = this.clone();
+            // Once GTK has scrolled to it.
+            glib::idle_add_local_once(move || {
+                let Some(this) = this.upgrade() else { return };
+                let focus = this.scroll.root().and_then(|root| root.focus());
+                if let Some(focus) = focus.filter(|focus| focus.is_ancestor(&this.column)) {
+                    floating::uncover(&this.scroll, &focus, this.end.height());
+                }
+            });
+        });
         let this = Rc::downgrade(&pane);
         root.connect_map(move |_| {
             let this = this.clone();
@@ -328,7 +376,7 @@ impl Pane {
             });
         });
         // The page holds the chat, for as long as it is there.
-        let held = RefCell::new(Some((pane.clone(), [active, uncovered])));
+        let held = RefCell::new(Some((pane.clone(), [active, uncovered, focused])));
         let window = w.window.downgrade();
         root.connect_destroy(move |_| {
             if let Some((pane, watching)) = held.take() {
@@ -771,8 +819,12 @@ impl Pane {
                 return;
             };
             let position = this.scroll.vadjustment();
+            // In the middle of what is left free by what floats over it. The
+            // column's own margin at the top is not in these bounds.
             let middle = f64::from(bounds.y() + bounds.height() / 2.0);
-            position.set_value(middle - position.page_size() / 2.0);
+            let top = f64::from(TOOLBAR_COVER);
+            let bottom = position.page_size() - f64::from(this.end.height());
+            position.set_value(top + middle - (top + bottom) / 2.0);
             // Where nothing had to move, nothing else says it is at the end.
             if this.left_below() < NEAR_BOTTOM {
                 this.keep.set(Keep::End);
@@ -896,6 +948,9 @@ impl Pane {
             self.search.close();
         }
         self.show_menu(&w, &chat, &title);
+        // No pill around nothing, as for an invitation.
+        self.actions
+            .set_visible(searchable || self.menu.first_child().is_some());
         self.show_foot(&w, &chat);
     }
 
@@ -1022,6 +1077,7 @@ impl Pane {
             "read-only" => {
                 let says = label(t("chats.readOnly"), &["dim-label", "chat-foot"]);
                 says.set_xalign(0.5);
+                says.set_halign(gtk::Align::Center);
                 self.foot.append(&says);
             }
             "paused" => {
@@ -1169,7 +1225,7 @@ impl Pane {
             self.column.append(&self.gap(0));
         }
         if messages.is_empty() && self.loaded.get() && !loading && chat["invited"] != true {
-            let none = label(t("chats.noMessages"), &["dim-label", "chat-foot"]);
+            let none = label(t("chats.noMessages"), &["dim-label", "chat-none"]);
             none.set_halign(gtk::Align::Center);
             self.column.append(&none);
         }

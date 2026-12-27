@@ -4,7 +4,7 @@
 
 use super::chats::{self, ChatKey, key_of};
 use super::i18n::{t, tf};
-use super::{Window, ask, label, scrolled, str_of};
+use super::{Card, Window, ask, label, scrolled, str_of};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use serde_json::{Value, json};
@@ -713,7 +713,7 @@ impl Window {
     }
 
     /// A chat in a list: whose it is, its newest message and what is new.
-    pub fn chat_row(&self, chat: &Value, typing: bool) -> gtk::Box {
+    pub fn chat_card(&self, chat: &Value, typing: bool, avatar: i32) -> Card {
         let name = self.chats.title(chat);
         let last = &chat["last_message"];
         let failed = last["state"] == "failed";
@@ -738,14 +738,6 @@ impl Window {
             let says = t("chats.mentionsOnly");
             above.append(&small_icon("user-available-symbolic", says));
         }
-        let date = chat["last_date"].as_i64().unwrap_or_default() / 1000;
-        if date > 0 {
-            let date = label(&super::short_date(date), &["caption", "dim-label"]);
-            date.set_ellipsize(gtk::pango::EllipsizeMode::None);
-            date.set_hexpand(true);
-            date.set_halign(gtk::Align::End);
-            above.append(&date);
-        }
         let (words, class) = if failed {
             (t("chats.failed").to_string(), "error")
         } else if typing {
@@ -767,23 +759,48 @@ impl Window {
         } else if chat["pinned"] == true {
             below.append(&small_icon("view-pin-symbolic", t("chats.pinned")));
         }
+        // Tells accounts apart, so one alone needs none.
+        let account = self.chats.account(&str_of(chat, "account_id"));
+        let account = account.filter(|_| self.chats.accounts.borrow().len() > 1);
+        let tooltip = account.map(|account| {
+            format!(
+                "{name}\n{} · {}",
+                chats::service_name(&str_of(&account, "service")),
+                str_of(&account, "name")
+            )
+        });
+        Card {
+            avatar: self.chat_avatar(&name, &str_of(chat, "avatar"), avatar),
+            who: above,
+            date: chat["last_date"].as_i64().unwrap_or_default() / 1000,
+            unread: unread > 0,
+            actions: None,
+            lines: vec![below.upcast()],
+            tooltip,
+        }
+    }
+
+    /// Its row among the chats.
+    fn chat_row(&self, chat: &Value, typing: bool) -> gtk::Box {
+        let card = self.chat_card(chat, typing, 44);
+        let above = card.who;
+        if card.date > 0 {
+            let date = label(&super::short_date(card.date), &["caption", "dim-label"]);
+            date.set_ellipsize(gtk::pango::EllipsizeMode::None);
+            date.set_hexpand(true);
+            date.set_halign(gtk::Align::End);
+            above.append(&date);
+        }
         let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
         lines.set_hexpand(true);
         lines.append(&above);
-        lines.append(&below);
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        row.append(&self.chat_avatar(&name, &str_of(chat, "avatar"), 44));
-        row.append(&lines);
-        // Tells accounts apart, so one alone needs none.
-        let account = self.chats.account(&str_of(chat, "account_id"));
-        if let Some(account) = account.filter(|_| self.chats.accounts.borrow().len() > 1) {
-            let service = str_of(&account, "service");
-            row.set_tooltip_text(Some(&format!(
-                "{name}\n{} · {}",
-                chats::service_name(&service),
-                str_of(&account, "name")
-            )));
+        for line in &card.lines {
+            lines.append(line);
         }
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        row.append(&card.avatar);
+        row.append(&lines);
+        row.set_tooltip_text(card.tooltip.as_deref());
         row
     }
 

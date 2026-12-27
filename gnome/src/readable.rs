@@ -9,12 +9,13 @@ use gtk::subclass::prelude::*;
 
 mod imp {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     #[derive(Default)]
     pub struct Readable {
         pub maximum: Cell<i32>,
         pub passes_through: Cell<bool>,
+        pub placed: RefCell<Option<Box<dyn Fn()>>>,
     }
 
     #[glib::object_subclass]
@@ -74,6 +75,9 @@ mod imp {
             if let Some(child) = self.obj().first_child() {
                 child.allocate(self.child_width(&child, width), height, baseline, None);
             }
+            if let Some(placed) = self.placed.borrow().as_ref() {
+                placed();
+            }
         }
     }
 
@@ -104,5 +108,11 @@ impl Readable {
     /// a column floating over others, where only its content takes clicks.
     pub fn pass_through(&self) {
         self.imp().passes_through.set(true);
+    }
+
+    /// Runs `placed` whenever it was given its place, in the middle of the
+    /// layout: what changes another widget's size has to wait until after it.
+    pub fn connect_placed(&self, placed: impl Fn() + 'static) {
+        self.imp().placed.replace(Some(Box::new(placed)));
     }
 }

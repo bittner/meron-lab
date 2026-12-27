@@ -55,7 +55,10 @@ impl ChatSearch {
         let entry = gtk::SearchEntry::builder()
             .placeholder_text(t("chats.searchInChat"))
             .search_delay(PAUSE)
-            .hexpand(true)
+            // Shorter where the pane is narrow.
+            .width_chars(4)
+            .max_width_chars(18)
+            .valign(gtk::Align::Center)
             .build();
         let count = label("", &["caption", "dim-label", "numeric"]);
         let button = |icon: &str, tooltip: &str| {
@@ -70,7 +73,6 @@ impl ChatSearch {
         let down = button("go-down-symbolic", t("chat.nextMatch"));
         let close = button("window-close-symbolic", t("buttons.close"));
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        root.add_css_class("chat-search");
         root.set_visible(false);
         root.append(&entry);
         root.append(&count);

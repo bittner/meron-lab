@@ -11,6 +11,7 @@ use crate::attachments::Attachments;
 use crate::compose::{Draft, Opening};
 use crate::core::Core;
 use crate::drafts::{Keeper, Writing, Written};
+use crate::floating;
 use crate::fold::{self, Bodies, FoldBox};
 use crate::hotkeys;
 use crate::side::Side;
@@ -18,7 +19,7 @@ use crate::thread_search::{self, ThreadSearch};
 use adw::prelude::*;
 use base64::Engine;
 use chrono::{Local, NaiveDate, TimeZone};
-use gtk::{gdk, gio, glib};
+use gtk::{gio, glib};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -28,10 +29,6 @@ use webkit::prelude::*;
 /// core gives its inline images point at the `meron-media` scheme, which
 /// serves the attachment files.
 pub const MAIL_BASE: &str = "meron-media://mail/";
-
-/// How much of a conversation's top the floating actions cover: their
-/// 12px gap above and their pill, as in Meron (see style.rs).
-const TOOLBAR_COVER: i32 = 12 + 46;
 
 thread_local! {
     /// Whether conversations show their details at the side.
@@ -251,7 +248,7 @@ impl Window {
         // fold).
         let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
         // Room at the top for the actions floating there (see below).
-        column.set_margin_top(TOOLBAR_COVER + 14);
+        column.set_margin_top(floating::TOOLBAR_COVER + 14);
         let room = readable(&column, "conversation");
         room.add_css_class("under-toolbar");
         let scroll = scrolled(&room);
@@ -522,18 +519,7 @@ impl Window {
         width.add_widget(&column);
         width.add_widget(&footer);
 
-        // As in Meron, the conversation scrolls on under the controls
-        // floating over it: the actions at the top, over a veil fading into
-        // the messages, and the reply at the bottom, over the same veil
-        // mirrored.
-        let veil = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        veil.add_css_class("toolbar-veil");
-        veil.set_valign(gtk::Align::Start);
-        veil.set_can_target(false);
-        conversation.add_overlay(&veil);
         actions.prepend(&self.close_button());
-        actions.set_halign(gtk::Align::Start);
-        more.set_halign(gtk::Align::End);
         // The details, in a panel at the side, as in Meron.
         let details = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-right-symbolic")
@@ -544,57 +530,10 @@ impl Window {
         details.add_css_class("circular");
         more.prepend(&details);
         more.prepend(&thread_search::search_field(&search));
-        for pill in [&actions, &more] {
-            pill.add_css_class("toolbar-pill");
-            pill.set_valign(gtk::Align::Start);
-            conversation.add_overlay(pill);
-        }
-        // In a narrow pane, the search field, once open, would run into the
-        // actions on the left: they step aside until there is room again.
-        // Checked as the pills are placed, which changes nothing else.
-        let (left, right) = (actions.downgrade(), more.downgrade());
-        conversation.connect_get_child_position(move |overlay, widget| {
-            let (Some(left), Some(right)) = (left.upgrade(), right.upgrade()) else {
-                return None;
-            };
-            if widget == left.upcast_ref::<gtk::Widget>() {
-                let width = |pill: &gtk::Box| pill.measure(gtk::Orientation::Horizontal, -1).1;
-                let fits = width(&left) + width(&right) <= overlay.width();
-                left.set_opacity(if fits { 1.0 } else { 0.0 });
-                left.set_can_target(fits);
-                left.set_can_focus(fits);
-            }
-            None
-        });
-        // Only the reply box itself takes the pointer: the conversation
-        // showing through around it can still be clicked, and scrolled.
-        let band = readable(&footer, "reply-band");
-        band.pass_through();
-        band.set_valign(gtk::Align::End);
-        conversation.add_overlay(&band);
-        // The wheel over the box scrolls the conversation, unless what is
-        // written there scrolls itself.
-        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        let scrolls = scroll.downgrade();
-        wheel.connect_scroll(move |wheel, _, dy| {
-            let Some(scroll) = scrolls.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            let adjustment = scroll.vadjustment();
-            // As far as GTK's own scrolling goes for a wheel's click.
-            let step = match wheel.unit() {
-                gdk::ScrollUnit::Wheel => adjustment.page_size().powf(2.0 / 3.0),
-                _ => 1.0,
-            };
-            adjustment.set_value(adjustment.value() + dy * step);
-            glib::Propagation::Stop
-        });
-        footer.add_controller(wheel);
-        let height = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
-        height.add_widget(&end);
-        height.add_widget(&band);
+        floating::toolbar(&conversation, &actions, &more);
+        floating::footer(&conversation, &scroll, &footer, &end, READABLE_WIDTH);
         // The box itself, not the veil around it, which still shows through.
-        bodies.set_covers(TOOLBAR_COVER, &footer);
+        bodies.set_covers(floating::TOOLBAR_COVER, &footer);
 
         let side = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -1386,7 +1325,7 @@ impl Window {
         );
         full.set_widget_name(hotkeys::FULL_EDITOR);
         text.set_widget_name(hotkeys::QUICK_REPLY);
-        let send = gtk::Button::from_icon_name("mail-send-symbolic");
+        let send = gtk::Button::from_icon_name("meron-send-symbolic");
         send.set_tooltip_text(Some(&send_with(if self.prefs.enter_sends() {
             "Enter"
         } else {

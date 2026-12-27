@@ -290,7 +290,7 @@ impl Composer {
             "mail-attachment-symbolic",
             t("composer.actions.attachFiles"),
         );
-        let send = button("mail-send-symbolic", &send_with("Enter"));
+        let send = button("meron-send-symbolic", &send_with("Enter"));
         send.add_css_class("suggested-action");
         send.remove_css_class("flat");
         let looks = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -321,7 +321,6 @@ impl Composer {
         card.append(&line);
         card.append(&strip);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.add_css_class("chat-composer");
         root.append(&card);
 
         let names = gtk::ListBox::new();
@@ -666,7 +665,7 @@ impl Composer {
         self.send.set_icon_name(if editing {
             "object-select-symbolic"
         } else {
-            "mail-send-symbolic"
+            "meron-send-symbolic"
         });
         self.send.set_tooltip_text(Some(&if editing {
             t("chats.save").to_string()
@@ -1254,7 +1253,7 @@ impl Composer {
         let discard = button("user-trash-symbolic", t("composer.voiceNote.discard"));
         discard.add_css_class("flat");
         let send = button(
-            "mail-send-symbolic",
+            "meron-send-symbolic",
             &with_keys("chats.mediaVoice", "Enter"),
         );
         send.add_css_class("suggested-action");
