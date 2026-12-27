@@ -139,40 +139,6 @@ fn passes(onward: bool, x: f64, width: f64, carried: f64) -> bool {
     }
 }
 
-#[cfg(test)]
-mod drag_tests {
-    use super::passes;
-
-    #[test]
-    fn a_carried_column_changes_places_once() {
-        // As wide as the other, wide over narrow, and narrow over wide.
-        for (width, carried) in [(360.0, 360.0), (48.0, 360.0), (360.0, 48.0)] {
-            let mut x = 0.0;
-            while x < width {
-                // Where the pointer is over the other one after it moved, if
-                // it still is, doesn't send them back.
-                let after = x + carried + 8.0;
-                if passes(true, x, width, carried) && after < width {
-                    assert!(
-                        !passes(false, after, width, carried),
-                        "{width} {carried} {x}"
-                    );
-                }
-                let after = x - carried - 8.0;
-                if passes(false, x, width, carried) && after >= 0.0 {
-                    assert!(
-                        !passes(true, after, width, carried),
-                        "{width} {carried} {x}"
-                    );
-                }
-                x += 1.0;
-            }
-            assert!(passes(true, width - 1.0, width, carried));
-            assert!(passes(false, 0.0, width, carried));
-        }
-    }
-}
-
 /// All of an account's feeds as one count nothing: its feeds do.
 fn unread_in(threads: &[Value]) -> u64 {
     let each = threads.iter().filter(|thread| thread["all_feeds"] != true);
@@ -299,6 +265,11 @@ pub struct Board {
     redraw: Cell<bool>,
     lock_scroll: Cell<bool>,
     lock_action: gio::SimpleAction,
+    /// Whether the columns share the window's width, all as wide.
+    fitted: Cell<bool>,
+    /// Those columns: one may need more room than others, and all get as much.
+    sharing: gtk::SizeGroup,
+    fit_action: gio::SimpleAction,
     /// The folders the core watches for the columns on screen.
     watched: RefCell<Vec<(String, String)>>,
     add_button: gtk::MenuButton,
@@ -344,6 +315,7 @@ fn board_menu() -> (gtk::MenuButton, gtk::Label, gtk::Button, gtk::Button) {
     let layout = gio::Menu::new();
     let width_item = gio::MenuItem::new(None, None);
     width_item.set_attribute_value("custom", Some(&"column-width".to_variant()));
+    layout.append(Some(t("gnome.board.fitColumns")), Some("board.fit-columns"));
     layout.append_item(&width_item);
     layout.append(
         Some(t("settings.kanban.lockScroll")),
@@ -413,6 +385,28 @@ impl Board {
             self.placed.set(true);
         }
         self.reader_slot.set_visible(show);
+    }
+
+    /// Give a column its width: as the user set it, or an equal share of the
+    /// window's, over which the board scrolls once they would be too narrow.
+    pub fn fit(&self, column: &gtk::Box, minimized: bool) {
+        let fitted = self.fitted.get();
+        let width = match (minimized, fitted) {
+            (true, _) => super::column_fold::NARROW,
+            (false, true) => COLUMN_WIDTH_RANGE.0,
+            (false, false) => self.column_width.get(),
+        };
+        column.set_size_request(width, -1);
+        let shares = fitted && !minimized;
+        // Said either way, or it would expand as its name does.
+        column.set_hexpand(shares);
+        let group = &self.sharing;
+        let within = group.widgets().iter().any(|one| one == column);
+        if shares && !within {
+            group.add_widget(column);
+        } else if within && !shares {
+            group.remove_widget(column);
+        }
     }
 
     /// Scroll the board as far as it takes to show all of `column`.
@@ -614,6 +608,9 @@ impl Board {
             redraw: Cell::new(false),
             lock_scroll: Cell::new(false),
             lock_action: gio::SimpleAction::new_stateful("lock-scroll", None, &false.to_variant()),
+            fitted: Cell::new(false),
+            sharing: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
+            fit_action: gio::SimpleAction::new_stateful("fit-columns", None, &false.to_variant()),
             watched: RefCell::default(),
             add_button,
             add_list,
@@ -937,6 +934,19 @@ impl Window {
         actions.add_action(lock);
 
         let w = self.clone();
+        let fit = &self.board.fit_action;
+        fit.connect_activate(move |_, _| {
+            // Kept by the board's ID, which a board not stored yet loses.
+            if !w.board.stored.get() {
+                w.save_boards();
+            }
+            let shown = w.board.shown.borrow().clone();
+            w.save_fitted(&shown, !w.board.fitted.get());
+            w.fit_columns();
+        });
+        actions.add_action(fit);
+
+        let w = self.clone();
         let settings = gio::SimpleAction::new("settings", None);
         settings.connect_activate(move |_, _| w.board_settings());
         actions.add_action(&settings);
@@ -968,16 +978,29 @@ impl Window {
             .narrower
             .set_sensitive(width > COLUMN_WIDTH_RANGE.0);
         self.board.wider.set_sensitive(width < COLUMN_WIDTH_RANGE.1);
-        for column in self
-            .board
-            .columns
-            .borrow()
-            .iter()
-            .filter(|c| !c.minimized.get())
-        {
-            column.widget.set_size_request(width, -1);
+        self.fit_columns();
+    }
+
+    /// Give the columns their width, as the board shown has them.
+    fn fit_columns(&self) {
+        let board = &self.board;
+        let fitted = self.is_fitted();
+        board.fitted.set(fitted);
+        board.fit_action.set_state(&fitted.to_variant());
+        // The width set is that of columns that don't share the window's.
+        if let Some(stepper) = board.width_label.parent() {
+            stepper.set_sensitive(!fitted);
         }
-        self.board.web.set_width(width);
+        // Some may be off the board by now.
+        for column in board.sharing.widgets() {
+            board.sharing.remove_widget(&column);
+        }
+        for column in board.columns.borrow().iter() {
+            board.fit(&column.widget, column.minimized.get());
+        }
+        for (widget, minimized) in board.web.widgets() {
+            board.fit(&widget, minimized);
+        }
     }
 
     /// Mark everything in some columns read, the way Meron does per column: a
@@ -1591,9 +1614,6 @@ impl Window {
         let pager = Pager::new(list_scroll);
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("kanban-column");
-        // As wide as the user set it, not as there is room.
-        widget.set_hexpand(false);
-        widget.set_size_request(self.board.column_width.get(), -1);
         widget.append(&head);
         widget.append(&pager.widget);
 
@@ -1668,7 +1688,11 @@ impl Window {
             &[name, menu.upcast(), column.pager.widget.clone().upcast()],
             &column.minimized,
             self.is_minimized(&column.spec),
-            move || w.upgrade().map(|w| w.board.column_width.get()),
+            move |widget, minimized| {
+                if let Some(w) = w.upgrade() {
+                    w.board.fit(widget, minimized);
+                }
+            },
             saved,
         );
         column
@@ -1735,8 +1759,13 @@ impl Window {
                 w.redraw_columns();
             },
         );
+        let (held, moved) = (spec.clone(), spec.clone());
+        let elsewhere = self.move_to_board_item(
+            move |board| columns(board).contains(&held),
+            move |w, board| w.move_column_to(&moved, board),
+        );
         if spec.of_chats() {
-            return vec![vec![read], vec![hide]];
+            return vec![vec![read], elsewhere.into_iter().chain([hide]).collect()];
         }
 
         let mut filters = Vec::new();
@@ -1841,6 +1870,7 @@ impl Window {
                 },
             ));
         }
+        whole.extend(elsewhere);
         whole.push(hide);
 
         let mut own = Vec::new();
@@ -2346,6 +2376,7 @@ impl Window {
             }
             before = Some(widget);
         }
+        self.fit_columns();
     }
 
     pub(super) fn load_board(self: Rc<Self>) {
@@ -2629,5 +2660,34 @@ mod tests {
         assert_eq!(params["attachments"], true);
         let starred = ColumnSpec::everywhere("starred");
         assert_eq!(reading(&starred, "", "", false).0, "mail.starredItems");
+    }
+
+    #[test]
+    fn a_carried_column_changes_places_once() {
+        // As wide as the other, wide over narrow, and narrow over wide.
+        for (width, carried) in [(360.0, 360.0), (48.0, 360.0), (360.0, 48.0)] {
+            let mut x = 0.0;
+            while x < width {
+                // Where the pointer is over the other one after it moved, if
+                // it still is, doesn't send them back.
+                let after = x + carried + 8.0;
+                if passes(true, x, width, carried) && after < width {
+                    assert!(
+                        !passes(false, after, width, carried),
+                        "{width} {carried} {x}"
+                    );
+                }
+                let after = x - carried - 8.0;
+                if passes(false, x, width, carried) && after >= 0.0 {
+                    assert!(
+                        !passes(true, after, width, carried),
+                        "{width} {carried} {x}"
+                    );
+                }
+                x += 1.0;
+            }
+            assert!(passes(true, width - 1.0, width, carried));
+            assert!(passes(false, 0.0, width, carried));
+        }
     }
 }

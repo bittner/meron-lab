@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// How wide a minimized column is.
-const NARROW: i32 = 48;
+pub const NARROW: i32 = 48;
 
 /// The button in a column's head that minimizes it.
 pub fn button() -> gtk::Button {
@@ -23,8 +23,8 @@ pub fn button() -> gtk::Button {
 
 /// Have `minimize` in `head` minimize the column `widget`, and a click on it
 /// widen it. `parts`, its name first, are hidden meanwhile, and `minimized` says which it is,
-/// starting with `at_first`. What is returned turns it too. `width` is that of the others, and `turned`
-/// hears of each change the user makes.
+/// starting with `at_first`. What is returned turns it too. `fit` gives it its width, minimized or
+/// not, and `turned` hears of each change the user makes.
 #[allow(clippy::too_many_arguments)]
 pub fn foldable(
     widget: &gtk::Box,
@@ -34,7 +34,7 @@ pub fn foldable(
     parts: &[gtk::Widget],
     minimized: &Rc<Cell<bool>>,
     at_first: bool,
-    width: impl Fn() -> Option<i32> + 'static,
+    fit: impl Fn(&gtk::Box, bool) + 'static,
     turned: impl Fn(bool) + 'static,
 ) -> Rc<dyn Fn(bool)> {
     // Its name in the narrow strip.
@@ -49,7 +49,7 @@ pub fn foldable(
     let (shrunk, head) = (minimize.downgrade(), head.downgrade());
     let sideways = sideways.downgrade();
     let show = move |minimized: bool| {
-        let (Some(column), Some(width)) = (column.upgrade(), width()) else {
+        let Some(column) = column.upgrade() else {
             return;
         };
         let (Some(shrunk), Some(head)) = (shrunk.upgrade(), head.upgrade()) else {
@@ -59,7 +59,7 @@ pub fn foldable(
         for part in parts.iter().filter_map(|part| part.upgrade()) {
             part.set_visible(!minimized);
         }
-        column.set_size_request(if minimized { NARROW } else { width }, -1);
+        fit(&column, minimized);
         head.set_orientation(if minimized {
             gtk::Orientation::Vertical
         } else {

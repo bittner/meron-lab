@@ -2,9 +2,9 @@
 //! this computer alone, apart from the boards: their sign-ins are here, and
 //! Meron's other apps would drop columns they don't know.
 
-use super::boards::ColumnSpec;
+use super::boards::{ColumnSpec, columns};
 use super::here::WEB_COLUMNS;
-use super::i18n::{because, t};
+use super::i18n::{because, t, tf};
 use super::menus::{self, Item};
 use super::web_fullscreen::{fill_the_screen, take_away, uncover};
 use super::web_page::{as_on_phone, clear, follow_proxy, guard, host, seem_seen, site};
@@ -164,6 +164,15 @@ fn moved_on(after: &str, before: &[String], now: &[String]) -> String {
     nearest.cloned().unwrap_or_default()
 }
 
+/// The columns of a board, as `arrange` has them, with one of its web pages last.
+fn arrange_last(mail: &[ColumnSpec], web: &[Spec], id: &str) -> Vec<Placed> {
+    let last = Placed::Web(id.to_string());
+    let mut order = arrange(mail, web);
+    order.retain(|placed| *placed != last);
+    order.push(last);
+    order
+}
+
 /// Where a page was when it was let go of, to go on from there.
 struct Left {
     /// With what it went through before, and how far it was scrolled.
@@ -287,12 +296,15 @@ impl WebColumns {
         column.map(|column| column.widget.clone())
     }
 
-    pub fn set_width(&self, width: i32) {
-        for column in self.columns.borrow().iter() {
-            if !column.minimized.get() {
-                column.widget.set_size_request(width, -1);
-            }
-        }
+    /// The widgets of those on screen, and whether each is minimized.
+    pub fn widgets(&self) -> Vec<(gtk::Box, bool)> {
+        let columns = self.columns.borrow();
+        let shown = columns
+            .iter()
+            .filter(|column| column.widget.parent().is_some());
+        shown
+            .map(|column| (column.widget.clone(), column.minimized.get()))
+            .collect()
     }
 
     /// Connect every page through `proxy`, as the app's was changed.
@@ -335,11 +347,15 @@ impl Window {
 
     /// Every column of the board shown, in order.
     pub(super) fn arranged(&self) -> Vec<Placed> {
-        let web = self.board.web.of_board(&self.board.shown.borrow());
-        arrange(&self.columns_shown(), &web)
+        self.arranged_on(&self.board.shown.borrow(), &self.columns_shown())
     }
 
-    /// Keep the web pages of the board shown where `order` has them.
+    /// Every column of a board, whose columns of mail are `mail`, in order.
+    pub(super) fn arranged_on(&self, board: &str, mail: &[ColumnSpec]) -> Vec<Placed> {
+        arrange(mail, &self.board.web.of_board(board))
+    }
+
+    /// Keep the web pages of a board where `order` has them.
     pub(super) fn keep_web_order(&self, order: &[Placed]) {
         let mut specs = self.board.web.specs.borrow_mut();
         let mut after = String::new();
@@ -403,7 +419,8 @@ impl Window {
             if !same {
                 column.unload();
             }
-            if !same || column.spec.board != shown {
+            // By where it is now, as it may have moved from another board.
+            if spec.is_none_or(|spec| !same || spec.board != shown) {
                 off.push(column.widget.clone());
             }
             if same {
@@ -545,7 +562,11 @@ impl Window {
             ],
             &column.minimized,
             column.spec.minimized,
-            move || w.upgrade().map(|w| w.board.column_width.get()),
+            move |widget, minimized| {
+                if let Some(w) = w.upgrade() {
+                    w.board.fit(widget, minimized);
+                }
+            },
             turned,
         );
         let _ = column.turn.set(turn);
@@ -800,22 +821,44 @@ impl Window {
             ),
             clear.danger(),
         ];
-        let whole = vec![
-            item("document-edit-symbolic", t("buttons.edit"), |w, id| {
+        let mut whole = vec![item(
+            "document-edit-symbolic",
+            t("buttons.edit"),
+            |w, id| {
                 let spec = w.web_column(id).map(|column| column.spec.clone());
                 w.web_page_form(spec);
-            }),
-            item(
-                "view-conceal-symbolic",
-                t("kanban.actions.hideColumn"),
-                |w, id| {
-                    w.board.web.specs.borrow_mut().retain(|spec| spec.id != id);
-                    w.save_web_columns();
-                    w.place_web_columns();
-                },
-            ),
-        ];
+            },
+        )];
+        let id = column.spec.id.clone();
+        whole.extend(
+            self.move_to_board_item(|_| false, move |w, board| w.move_web_column_to(&id, board)),
+        );
+        whole.push(item(
+            "view-conceal-symbolic",
+            t("kanban.actions.hideColumn"),
+            |w, id| {
+                w.board.web.specs.borrow_mut().retain(|spec| spec.id != id);
+                w.save_web_columns();
+                w.place_web_columns();
+            },
+        ));
         vec![page, looks, kept, whole]
+    }
+
+    /// Move a web page to the end of another board, with its page as it is.
+    fn move_web_column_to(self: &Rc<Self>, id: &str, board: &str) {
+        let Some(to) = self.board_of(board) else {
+            return;
+        };
+        // Kept by the board's ID, which a board not stored yet loses.
+        if !self.board.stored.get() {
+            self.save_boards();
+        }
+        self.change_web_column(id, |spec| spec.board = board.to_string());
+        let web = self.board.web.of_board(board);
+        self.keep_web_order(&arrange_last(&columns(&to), &web, id));
+        self.place_web_columns();
+        self.say(&tf("common.movedTo", &[("place", &str_of(&to, "name"))]));
     }
 
     pub(super) fn web_column(&self, id: &str) -> Option<Rc<WebColumn>> {
@@ -1191,6 +1234,19 @@ mod tests {
         assert_eq!(moved_on("b", &before, &keys(&["a", "c"])), "a");
         assert_eq!(moved_on("a", &before, &keys(&["b", "c"])), "");
         assert_eq!(moved_on("", &before, &keys(&["b"])), "");
+    }
+
+    #[test]
+    fn a_page_moved_to_a_board_is_its_last() {
+        let mail = mail();
+        let [inbox, _, done] = mail.clone();
+        let gone = page("gone", &ColumnSpec::new("me", "Old"));
+        let web = [page("moved", &inbox), gone, page("there", &done)];
+        let id = |id: &str| Placed::Web(id.into());
+        let order = arrange_last(&mail, &web, "moved");
+        assert_eq!(order[3..], [id("there"), id("gone"), id("moved")]);
+        let order = arrange_last(&[], &web, "moved");
+        assert_eq!(order, [id("gone"), id("there"), id("moved")]);
     }
 
     #[test]

@@ -2,7 +2,10 @@
 //! what each shows and looks like, and what dropping a card on a column does.
 
 use super::chat_sources::{Source, chat_account_of, is_chat};
+use super::here::FITTED_BOARDS;
 use super::i18n::{Msg, because, msg, t, tf};
+use super::menus::{self, Item};
+use super::web_columns::Placed;
 use super::{FOLDERS, Folder, Window, ask, folders, is_feeds, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -188,6 +191,24 @@ fn new_board(name: &str, columns: &[ColumnSpec]) -> Value {
     let mut board = json!({ "id": format!("kb-{}", glib::uuid_string_random()), "name": name });
     set_columns(&mut board, columns);
     board
+}
+
+/// Move a column to the end of another board. Whether it went: not to one that
+/// has it already.
+fn move_column(boards: &mut [Value], column: &ColumnSpec, from: &str, to: &str) -> bool {
+    let at = |id: &str| boards.iter().position(|board| str_of(board, "id") == id);
+    let (Some(from), Some(to)) = (at(from), at(to)) else {
+        return false;
+    };
+    let (mut left, mut joined) = (columns(&boards[from]), columns(&boards[to]));
+    if from == to || !left.contains(column) || joined.contains(column) {
+        return false;
+    }
+    left.retain(|other| other != column);
+    joined.push(column.clone());
+    set_columns(&mut boards[from], &left);
+    set_columns(&mut boards[to], &joined);
+    true
 }
 
 /// `folder` after the renames, given as `[old, new]` pairs.
@@ -426,6 +447,110 @@ impl Window {
         self.save_board_pref(LOCK_SCROLL, json!(on));
     }
 
+    /// The item of a column's menu that moves it to another board, if there is
+    /// one. Those that hold it already can't be picked.
+    pub fn move_to_board_item(
+        self: &Rc<Self>,
+        holds: impl Fn(&Value) -> bool,
+        run: impl Fn(&Rc<Window>, &str) + 'static,
+    ) -> Option<Item> {
+        let shown = self.board.shown.borrow().clone();
+        let run = Rc::new(run);
+        let boards = self.board.boards.borrow();
+        let others = boards.iter().filter(|board| str_of(board, "id") != shown);
+        let items: Vec<Item> = others
+            .map(|board| {
+                let (w, run, id) = (Rc::downgrade(self), run.clone(), str_of(board, "id"));
+                Item::new("meron-board-symbolic", &str_of(board, "name"), move || {
+                    if let Some(w) = w.upgrade() {
+                        run(&w, &id);
+                    }
+                })
+                .enabled(!holds(board))
+            })
+            .collect();
+        let groups = vec![items];
+        (!groups[0].is_empty()).then(|| {
+            Item::more(
+                "go-jump-symbolic",
+                t("threads.actions.moveTo"),
+                move |menu| {
+                    // There may be more of them than the screen has room for.
+                    gtk::ScrolledWindow::builder()
+                        .hscrollbar_policy(gtk::PolicyType::Never)
+                        .propagate_natural_height(true)
+                        .max_content_height(360)
+                        .child(&menus::list(menu, &groups))
+                        .build()
+                        .upcast()
+                },
+            )
+        })
+    }
+
+    /// Move a column of the board on screen to the end of another, minimized
+    /// if it was.
+    pub fn move_column_to(self: &Rc<Self>, column: &ColumnSpec, to: &str) {
+        let from = self.board.shown.borrow().clone();
+        let moved = Placed::Mail(column.clone());
+        let mut left = self.arranged();
+        left.retain(|placed| *placed != moved);
+        let there = self.board_of(to).map(|board| columns(&board));
+        let mut order = self.arranged_on(to, &there.unwrap_or_default());
+        if !move_column(&mut self.board.boards.borrow_mut(), column, &from, to) {
+            return;
+        }
+        self.save_boards();
+        // The web pages of both stay where they are, those there before it.
+        order.push(moved);
+        self.keep_web_order(&left);
+        self.keep_web_order(&order);
+        let minimized = {
+            let mut all = self.board.minimized.borrow_mut();
+            let was = all.remove(&format!("{from}\n{}", column.key()));
+            let there = format!("{to}\n{}", column.key());
+            // It may have been hidden there while minimized.
+            let before = match &was {
+                Some(was) => all.insert(there, was.clone()),
+                None => all.remove(&there),
+            };
+            (was.is_some() || before.is_some()).then(|| all.clone())
+        };
+        if let Some(all) = minimized {
+            self.save_board_pref(MINIMIZED, Value::Object(all));
+        }
+        self.redraw_strip();
+        self.redraw_columns();
+        self.count_boards();
+        let name = self.board_of(to).map(|board| str_of(&board, "name"));
+        self.say(&tf(
+            "common.movedTo",
+            &[("place", &name.unwrap_or_default())],
+        ));
+    }
+
+    /// Whether the columns of the board on screen share the window's width.
+    pub fn is_fitted(&self) -> bool {
+        let fitted = self.here.get(FITTED_BOARDS);
+        let shown = self.board.shown.borrow();
+        fitted
+            .as_array()
+            .is_some_and(|all| all.iter().any(|id| *id == json!(*shown)))
+    }
+
+    /// Have the columns of a board share the window's width, or not.
+    pub fn save_fitted(&self, id: &str, on: bool) {
+        let mut all = self.here.get(FITTED_BOARDS);
+        let mut all = all.as_array_mut().map(std::mem::take).unwrap_or_default();
+        all.retain(|other| other != id);
+        if on {
+            all.push(json!(id));
+        }
+        if let Err(err) = self.here.set(FITTED_BOARDS, json!(all)) {
+            eprintln!("meron-gnome: cannot save the board's layout: {err}");
+        }
+    }
+
     fn minimized_key(&self, column: &ColumnSpec) -> String {
         format!("{}\n{}", self.board.shown.borrow(), column.key())
     }
@@ -563,6 +688,7 @@ impl Window {
         };
         self.save_boards();
         self.forget_web_columns(id);
+        self.save_fitted(id, false);
         if shown {
             match next {
                 Some(next) => self.show_board_of(&next),
@@ -1065,6 +1191,25 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_moves_to_the_end_of_another_board() {
+        let [inbox, work] = ["INBOX", "Work"].map(|folder| ColumnSpec::new("me", folder));
+        let mut search = inbox.clone();
+        search.query = Some("is:unread".into());
+        let mut boards = [
+            new_board("One", &[inbox.clone(), search.clone()]),
+            new_board("Two", &[work.clone(), inbox.clone()]),
+        ];
+        let [one, two] = [&boards[0], &boards[1]].map(|board| str_of(board, "id"));
+        // It is there already.
+        assert!(!move_column(&mut boards, &inbox, &one, &two));
+        assert!(!move_column(&mut boards, &search, &one, "gone"));
+        assert_eq!(columns(&boards[0]), [inbox.clone(), search.clone()]);
+        assert!(move_column(&mut boards, &search, &one, &two));
+        assert_eq!(columns(&boards[0]), std::slice::from_ref(&inbox));
+        assert_eq!(columns(&boards[1]), [work, inbox, search]);
+    }
 
     #[test]
     fn boards_are_read_as_meron_stores_them() {
