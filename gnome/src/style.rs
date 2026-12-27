@@ -370,6 +370,20 @@ entry.with-options {
 .kanban-column.drop-after {
   box-shadow: inset -3px 0 0 var(--accent-bg-color);
 }
+.kanban-column.drop-before:dir(rtl) {
+  box-shadow: inset -3px 0 0 var(--accent-bg-color);
+}
+.kanban-column.drop-after:dir(rtl) {
+  box-shadow: inset 3px 0 0 var(--accent-bg-color);
+}
+/* The button's room is around the name, which stays where it was. */
+.column-title {
+  margin: 0 -8px;
+}
+.column-title > button {
+  padding: 0 8px;
+  min-height: 32px;
+}
 .kanban-add {
   min-width: 44px;
   border-radius: 9px;

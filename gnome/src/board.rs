@@ -17,11 +17,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-struct Column {
+pub struct Column {
     spec: ColumnSpec,
     widget: gtk::Box,
     avatar: adw::Avatar,
-    title: gtk::Label,
+    pub title: gtk::Label,
+    /// The button its name is in, for the account's other folders.
+    pub switch: Option<gtk::MenuButton>,
     list: gtk::ListBox,
     count: gtk::Label,
     pager: Rc<Pager>,
@@ -112,6 +114,12 @@ fn reading(
     params["folder"] = json!(spec.folder);
     params["group"] = json!(true);
     ("messages.recent", params)
+}
+
+/// Whether what is dropped at `x` on a column goes before it.
+fn lands_before(column: &gtk::Box, x: f64) -> bool {
+    let left = x < column.width() as f64 / 2.0;
+    left == (column.direction() != gtk::TextDirection::Rtl)
 }
 
 /// What a column says when it lists nothing.
@@ -886,6 +894,7 @@ impl Window {
             w.list_folders().await;
             for column in w.board.columns.borrow().iter() {
                 column.title.set_label(&w.column_title(&column.spec));
+                super::switch_folder::offer(column, w.can_switch(&column.spec));
             }
             w.watch_columns();
         });
@@ -896,6 +905,30 @@ impl Window {
         if self.on_board() {
             self.open_board();
         }
+    }
+
+    /// The columns of the board on screen, those of accounts that aren't here
+    /// too.
+    pub(super) fn columns_shown(&self) -> Vec<ColumnSpec> {
+        self.shown_board()
+            .map(|board| columns(&board))
+            .unwrap_or_default()
+    }
+
+    /// Draw the columns again now that the one of `from` is of `to`. A search
+    /// limited to it stays with it.
+    pub(super) fn redraw_switched(self: &Rc<Self>, from: &ColumnSpec, to: &ColumnSpec) {
+        if !self.on_board() {
+            return;
+        }
+        let searched = self.board.search_column.borrow().clone();
+        self.draw_columns(&self.columns_shown());
+        if searched.is_some_and(|column| column.spec == *from) {
+            let columns = self.board.columns.borrow();
+            let now = columns.iter().find(|column| column.spec == *to).cloned();
+            self.board.search_column.replace(now);
+        }
+        self.open_board();
     }
 
     /// The board's name, picture and background.
@@ -1072,6 +1105,7 @@ impl Window {
                 .map(|all| folders::tree(all))
                 .unwrap_or_default()
             {
+                let name_shown = super::folder_actions::row_name(&row, is_feeds(account));
                 let folder = row.folder.unwrap_or_default();
                 let (name, role) = (str_of(&folder, "name"), str_of(&folder, "role"));
                 let icon = match FOLDERS.iter().find(|known| known.role == role) {
@@ -1080,7 +1114,7 @@ impl Window {
                     None => "folder-symbolic",
                 };
                 let spec = (!name.is_empty()).then(|| ColumnSpec::new(&id, &name));
-                add(row.depth + 1, icon, &row.leaf, spec);
+                add(row.depth + 1, icon, &name_shown, spec);
             }
         }
         for account in self.chats.accounts.borrow().iter() {
@@ -1123,9 +1157,16 @@ impl Window {
         };
         let title = label(&self.column_title(&spec), &["heading"]);
         title.set_tooltip_text(Some(&self.column_place(&spec)));
-        title.set_hexpand(true);
-        // A long name is cut short: it would make the column wider than others.
-        title.set_max_width_chars(1);
+        let (switch, name): (Option<gtk::MenuButton>, gtk::Widget) = if spec.of_chats() {
+            title.set_hexpand(true);
+            // A long name is cut short: it would make the column wider than
+            // others.
+            title.set_max_width_chars(1);
+            (None, title.clone().upcast())
+        } else {
+            let (button, place) = self.folder_switch(&spec, &title);
+            (Some(button), place.upcast())
+        };
         // Its name in the narrow strip a minimized column is.
         let sideways = super::sideways::Sideways::of(&title);
         sideways.set_halign(gtk::Align::Center);
@@ -1144,7 +1185,7 @@ impl Window {
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.add_css_class("kanban-head");
         head.append(&avatar);
-        head.append(&title);
+        head.append(&name);
         head.append(&sideways);
         head.append(&count);
         head.append(&minimize);
@@ -1171,6 +1212,7 @@ impl Window {
             widget,
             avatar,
             title: title.clone(),
+            switch,
             list,
             count,
             pager,
@@ -1181,6 +1223,7 @@ impl Window {
             load_shown: Cell::new(0),
             fetched: Cell::new(false),
         });
+        super::switch_folder::offer(&column, self.can_switch(&column.spec));
         self.clone().make_draggable(&column, &head);
         self.take_cards(&column);
         self.wire_triage(&column.list);
@@ -1217,9 +1260,9 @@ impl Window {
         // Minimized, a column shrinks to a narrow strip with its avatar, name
         // and count, as in Meron.
         let parts: Vec<glib::WeakRef<gtk::Widget>> = [
-            title.upcast_ref::<gtk::Widget>(),
-            menu.upcast_ref(),
-            column.pager.widget.upcast_ref(),
+            name.clone(),
+            menu.upcast(),
+            column.pager.widget.clone().upcast(),
         ]
         .map(|part| part.downgrade())
         .into();
@@ -1571,6 +1614,8 @@ impl Window {
                 carried.widget.remove_css_class("dragging");
             }
         });
+        // By its name too, which is a button.
+        source.set_propagation_phase(gtk::PropagationPhase::Capture);
         head.add_controller(source);
 
         let target = gtk::DropTarget::new(u64::static_type(), gtk::gdk::DragAction::MOVE);
@@ -1579,7 +1624,7 @@ impl Window {
             let Some(landing) = landing.upgrade() else {
                 return gtk::gdk::DragAction::empty();
             };
-            let before = x < landing.widget.width() as f64 / 2.0;
+            let before = lands_before(&landing.widget, x);
             landing
                 .widget
                 .remove_css_class(if before { "drop-after" } else { "drop-before" });
@@ -1621,11 +1666,8 @@ impl Window {
                 .iter()
                 .position(|c| Rc::ptr_eq(c, &landing))
                 .expect("the column dropped on is there");
-            let to = if x < landing.widget.width() as f64 / 2.0 {
-                to
-            } else {
-                to + 1
-            };
+            let after = !lands_before(&landing.widget, x);
+            let to = to + usize::from(after);
             columns.insert(to, moved.clone());
             let previous = to.checked_sub(1).map(|at| columns[at].widget.clone());
             w.board
@@ -1634,7 +1676,6 @@ impl Window {
             drop(columns);
             // Before or after the same column in the board as stored, which
             // may have others not shown here.
-            let after = x >= landing.widget.width() as f64 / 2.0;
             w.change_columns(|columns| {
                 let from = columns.iter().position(|spec| *spec == moved.spec);
                 let Some(from) = from else { return };

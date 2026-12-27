@@ -219,7 +219,10 @@ impl Window {
                     let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
                     line.set_margin_start(row.depth as i32 * 16);
                     line.append(&gtk::Image::from_icon_name(icon));
-                    let title = label(&row.leaf, if name.is_some() { &[] } else { &["dim-label"] });
+                    let title = label(
+                        &row_name(&row, false),
+                        if name.is_some() { &[] } else { &["dim-label"] },
+                    );
                     title.set_max_width_chars(28);
                     line.append(&title);
                     list.append(
@@ -540,6 +543,20 @@ fn leaf_of(result: &Value, name: &str) -> String {
 }
 
 /// The Inbox is the one folder whose name ignores case.
+/// What a row of an account's folders is called. The inbox goes by its name
+/// in the app's language; that of a feed account is all its feeds.
+pub fn row_name(row: &folders::TreeRow, feeds: bool) -> String {
+    let inbox = row
+        .folder
+        .as_ref()
+        .is_some_and(|folder| folder["role"] == "inbox");
+    match (inbox, feeds) {
+        (false, _) => row.leaf.clone(),
+        (true, false) => t("folders.roles.inbox").to_string(),
+        (true, true) => t("feeds.allFeeds").to_string(),
+    }
+}
+
 pub fn same_folder(one: &str, other: &str) -> bool {
     one == other || (one.eq_ignore_ascii_case("inbox") && other.eq_ignore_ascii_case("inbox"))
 }

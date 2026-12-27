@@ -15,6 +15,7 @@ mod app_settings;
 mod arrival;
 mod ask;
 mod assistants;
+mod at_start;
 mod attachments;
 mod backup;
 mod board;
@@ -101,6 +102,7 @@ mod signature;
 mod stack;
 mod startup;
 mod style;
+mod switch_folder;
 mod sync;
 mod sync_setup;
 mod tabs;
@@ -2264,14 +2266,15 @@ impl Window {
                 }
                 rows.insert(1, starred_row());
             }
-            Mailbox::Account { id, .. } => {
+            Mailbox::Account { id, feeds, .. } => {
                 let account_folders = self.account_folders.borrow();
                 let listed = account_folders
                     .as_ref()
                     .filter(|(account, _)| account == id)
                     .map(|(_, listed)| listed.as_slice())
                     .unwrap_or_default();
-                for row in folders::tree(listed) {
+                for mut row in folders::tree(listed) {
+                    row.leaf = folder_actions::row_name(&row, *feeds);
                     let Some(folder) = &row.folder else {
                         rows.push((
                             row.depth,
@@ -2301,7 +2304,7 @@ impl Window {
                         },
                     };
                     let path = match str_of(folder, "display_name") {
-                        path if path.is_empty() => row.leaf.clone(),
+                        path if path.is_empty() || role == "inbox" => row.leaf.clone(),
                         path => path,
                     };
                     rows.push((
