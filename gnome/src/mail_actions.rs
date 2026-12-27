@@ -2,6 +2,7 @@
 //! replying: tags, source, files, printing. And what a folder's menu does
 //! with all of its mail.
 
+use super::boards::ColumnSpec;
 use super::compose::Draft;
 use super::i18n::{Msg, because, msg, t, tf};
 use super::mcp::is_feeds;
@@ -1043,14 +1044,8 @@ impl Window {
 
     pub fn read_folder(self: &Rc<Self>, account: &str, folder: &Value) {
         let (method, params) = reading(account, folder);
-        let w = self.clone();
-        glib::spawn_future_local(async move {
-            if let Err(err) = w.core.call(method, params).await {
-                w.say(&err);
-            }
-            w.clone().reload_folders();
-            w.reload_quiet();
-        });
+        let spec = ColumnSpec::new(account, &super::marks::folder_id(folder));
+        self.mark_folders_read(vec![(spec, method, params)], Vec::new(), false);
     }
 
     /// Whether new mail in a folder is told, as its inbox's always is.

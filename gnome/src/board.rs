@@ -5,6 +5,7 @@
 use super::boards::{Card, ColumnSpec, Dropped, columns, dropped, one_line};
 use super::chat_sources::Source;
 use super::i18n::{because, t};
+use super::marks::{Mark, Marks, Stored};
 use super::menus::{self, Item};
 use super::more::Pager;
 use super::web_columns::Placed;
@@ -30,6 +31,11 @@ pub struct Column {
     pub switch: Option<gtk::MenuButton>,
     list: gtk::ListBox,
     count: gtk::Label,
+    /// The unread mail of its folder by account, as stored, and when that was
+    /// asked for. None where it doesn't show all of a folder.
+    counted: RefCell<Option<BTreeMap<String, (u64, u64)>>>,
+    /// `threads` without what is being marked.
+    stored: RefCell<Stored>,
     pager: Rc<Pager>,
     /// The search, filter and "Has Attachment" it was last read with.
     asked: RefCell<Option<(String, Filter, bool)>>,
@@ -167,6 +173,22 @@ mod drag_tests {
     }
 }
 
+/// All of an account's feeds as one count nothing: its feeds do.
+fn unread_in(threads: &[Value]) -> u64 {
+    let each = threads.iter().filter(|thread| thread["all_feeds"] != true);
+    each.filter_map(|thread| thread["unread_count"].as_u64())
+        .sum()
+}
+
+/// The accounts whose mail was to be marked read and wasn't, and why: one may
+/// fail while the rest go on.
+fn refused(result: &Value) -> Vec<(String, String)> {
+    let failures = result["failures"].as_array().into_iter().flatten();
+    failures
+        .map(|one| (str_of(one, "account_id"), str_of(one, "message")))
+        .collect()
+}
+
 /// What a column says when it lists nothing.
 fn nothing_here(says: &str) -> gtk::Label {
     let empty = label(says, &["dim-label"]);
@@ -260,11 +282,15 @@ pub struct Board {
     /// Each account's folders, and the unread mail on the boards that count
     /// it.
     pub listed: RefCell<BTreeMap<String, Vec<Value>>>,
+    /// When they were asked for, as `marks` has the time.
+    pub listed_at: Cell<u64>,
     pub unreads: RefCell<BTreeMap<String, u64>>,
     /// The boards or accounts changed while no board was shown.
     pub stale: Cell<bool>,
     /// How many times they were counted, for a count to know it is the last.
     pub counts: Cell<u64>,
+    /// What is being marked, shown so before the servers agree.
+    pub marks: Marks,
     /// The card being dragged and the column it is from, and whether the
     /// columns wait for it to land before they are drawn again.
     carried: RefCell<Option<(Rc<Column>, Card)>>,
@@ -578,9 +604,11 @@ impl Board {
             saves: Cell::new(0),
             minimized: RefCell::default(),
             listed: RefCell::default(),
+            listed_at: Cell::new(0),
             unreads: RefCell::default(),
             stale: Cell::new(false),
             counts: Cell::new(0),
+            marks: Marks::default(),
             carried: RefCell::default(),
             moving: RefCell::default(),
             redraw: Cell::new(false),
@@ -957,34 +985,175 @@ impl Window {
     /// saved search's: more is in its folder than it shows.
     pub(super) fn mark_read(self: &Rc<Self>, mut columns: Vec<ColumnSpec>) {
         columns.retain(|column| self.is_here(column));
-        let calls: Vec<(&'static str, Value)> = columns
+        let calls: Vec<(ColumnSpec, &'static str, Value)> = columns
             .iter()
-            .filter_map(|column| self.marking_read(column))
+            .filter_map(|column| {
+                let (method, params) = self.marking_read(column)?;
+                Some((column.clone(), method, params))
+            })
             .collect();
         let chats: Vec<Source> = columns
             .iter()
             .filter(|column| column.of_chats())
             .map(|column| column.source())
             .collect();
+        self.mark_folders_read(calls, chats, true);
+    }
+
+    /// Mark folders read, each by its call, and the chats of `chats`. Mail
+    /// looks read at once, and unread again if a server refuses. A failure is
+    /// told, and with `tells` that it is done.
+    pub(super) fn mark_folders_read(
+        self: &Rc<Self>,
+        calls: Vec<(ColumnSpec, &'static str, Value)>,
+        chats: Vec<Source>,
+        tells: bool,
+    ) {
+        let begin = |spec: &ColumnSpec| self.board.marks.begin_folder(spec);
+        let tickets: Vec<u64> = calls.iter().map(|(spec, ..)| begin(spec)).collect();
+        if !tickets.is_empty() {
+            self.look_marked();
+        }
+        // Side by side, so a slow server holds up only its own folders.
+        let writes: Vec<_> = calls
+            .into_iter()
+            .zip(tickets)
+            .map(|((_, method, params), ticket)| {
+                let w = self.clone();
+                glib::spawn_future_local(async move {
+                    w.mark_turn(ticket).await;
+                    let result = w.core.call(method, params).await;
+                    let failed = match result {
+                        Ok(result) => {
+                            let failed = refused(&result);
+                            let (accounts, why): (Vec<_>, Vec<_>) = failed.into_iter().unzip();
+                            w.board.marks.end_but(ticket, accounts);
+                            (!why.is_empty()).then(|| why.join("; "))
+                        }
+                        Err(err) => {
+                            w.board.marks.end(ticket, false);
+                            Some(err)
+                        }
+                    };
+                    w.marks_ended(&[]);
+                    failed
+                })
+            })
+            .collect();
         let this = self.clone();
         glib::spawn_future_local(async move {
-            for (method, params) in calls {
-                if let Err(err) = this.core.call(method, params).await {
-                    this.say(&because(t("mobile.status.markAllReadFailed"), &err));
-                    // Some of it may be.
-                    return this.mail_changed();
-                }
+            let chats_read = chats.is_empty() || this.mark_chats_read(&chats).await;
+            let mut failed = None;
+            for write in writes {
+                failed = failed.or(write.await.ok().flatten());
             }
-            if !chats.is_empty() && !this.mark_chats_read(&chats).await {
+            if let Some(err) = failed {
+                this.say(&because(t("mobile.status.markAllReadFailed"), &err));
+            } else if !chats_read {
                 this.say(t("mobile.status.markAllReadFailed"));
-            } else {
+            } else if tells {
                 this.say(&because(
                     t("threads.actions.markAllAsRead"),
                     &t("buttons.done"),
                 ));
             }
-            this.mail_changed();
         });
+    }
+
+    /// Draw the lists and the badges again with what is being marked.
+    fn look_marked(self: &Rc<Self>) {
+        let columns = self.board.columns.borrow().clone();
+        for column in columns.iter().filter(|c| !c.spec.of_chats()) {
+            let shown = column.threads.borrow().clone();
+            let threads = self.shown_again(&shown, &column.stored.borrow());
+            self.show_column_count(column, &threads);
+            if threads == shown {
+                continue;
+            }
+            // Drawn again, the column would drop the card being dragged.
+            if self.board.carried.borrow().is_some() {
+                self.board.redraw.set(true);
+                continue;
+            }
+            let kept = self.clone().fill_list(&column.list, &shown, &threads);
+            column.threads.replace(threads);
+            self.carry_cards(column, kept);
+        }
+        self.show_list_marked();
+        self.redraw_strip();
+        self.count_boards();
+        // The menu this may be asked from is in a row of the switcher.
+        let w = self.clone();
+        glib::idle_add_local_once(move || w.render_folders());
+    }
+
+    /// Show `threads` marked until each of the tickets this gives ends.
+    pub(super) fn show_marks(self: &Rc<Self>, threads: &[Value], mark: Mark) -> Vec<u64> {
+        let begin = |thread| self.board.marks.begin_thread(thread, mark);
+        let tickets = threads.iter().map(begin).collect();
+        self.look_marked();
+        tickets
+    }
+
+    /// Wait for the marks that have to be written before `ticket`.
+    pub(super) async fn mark_turn(&self, ticket: u64) {
+        while self.board.marks.waits(ticket, &self.accounts.borrow()) {
+            glib::timeout_future(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Marking is over, but for `given_up`, which never were asked for: all is
+    /// drawn again as it is in the store.
+    pub(super) fn marks_ended(self: &Rc<Self>, given_up: &[u64]) {
+        for ticket in given_up {
+            self.board.marks.end(*ticket, false);
+        }
+        self.look_marked();
+        // Search results may hold mail that isn't in the store.
+        if self.on_board() || self.search.text().is_empty() {
+            self.clone().reload_quiet();
+        } else if self.board.marks.is_settled() {
+            self.drop_unfit();
+        }
+        // Starred is read without its account's folders.
+        if *self.folder.borrow() == super::Shown::Starred {
+            self.clone().reload_folders();
+        }
+        self.clone().mail_changed();
+    }
+
+    /// Have `threads`, asked for at `since`, look as they were marked.
+    pub(super) fn show_marked(&self, threads: &mut [Value], since: u64) {
+        let marks = &self.board.marks;
+        marks.show(threads, since, &self.accounts.borrow());
+    }
+
+    /// A list that shows `shown` of what is `stored`, with what is being marked.
+    pub(super) fn shown_again(&self, shown: &[Value], stored: &Stored) -> Vec<Value> {
+        let marks = &self.board.marks;
+        marks.shown_again(shown, stored, &self.accounts.borrow())
+    }
+
+    /// The unread mail of a column's folder, or of the `threads` it shows where
+    /// that isn't all.
+    fn show_column_count(&self, column: &Column, threads: &[Value]) {
+        let (spec, accounts) = (&column.spec, self.accounts.borrow());
+        let counted = column.counted.borrow();
+        let unread = counted.as_ref().map(|counted| {
+            let role = spec.role().map(|role| role.role);
+            let each = counted.iter().map(|(account, (unread, since))| {
+                let folder = json!({
+                    "account_id": account,
+                    "folder_id": spec.folder,
+                    "folder_role": role,
+                });
+                self.board.marks.count(&folder, *unread, *since, &accounts)
+            });
+            each.sum()
+        });
+        let unread = unread.unwrap_or_else(|| unread_in(threads));
+        column.count.set_label(&unread.to_string());
+        column.count.set_visible(unread > 0);
     }
 
     fn marking_read(&self, spec: &ColumnSpec) -> Option<(&'static str, Value)> {
@@ -1437,6 +1606,8 @@ impl Window {
             switch,
             list,
             count,
+            counted: RefCell::default(),
+            stored: RefCell::default(),
             pager,
             asked: RefCell::default(),
             menu: menu.clone(),
@@ -2293,6 +2464,7 @@ impl Window {
         let limit = column.pager.limit();
         let seq = column.loads_started.get() + 1;
         column.loads_started.set(seq);
+        let since = self.board.marks.now();
         glib::spawn_future_local(async move {
             let (method, mut params) = reading(&column.spec, &query, filter.name(), attachments);
             params["refresh"] = json!(load == Load::Fetch);
@@ -2351,7 +2523,11 @@ impl Window {
             } else {
                 "threads"
             }];
-            let threads = page.as_array().cloned().unwrap_or_default();
+            let mut threads = page.as_array().cloned().unwrap_or_default();
+            let mut stored = column.stored.borrow_mut();
+            stored.keep(&threads, since, more.is_some());
+            drop(stored);
+            self.show_marked(&mut threads, since);
             let shown = column.threads.borrow().clone();
             let next = str_of(&result, "next_cursor");
             let threads = match &more {
@@ -2368,15 +2544,26 @@ impl Window {
                 }
             };
             // The folder's own count, where the column shows all of it.
-            let counted = result["folder_unread"]
-                .as_u64()
-                .filter(|_| query.is_empty());
-            let unread = counted.unwrap_or_else(|| {
-                let unread = threads.iter().map(|t| t["unread_count"].as_u64());
-                unread.map(Option::unwrap_or_default).sum()
+            let counted = result["folder_unread"].as_u64();
+            let counted = counted.filter(|_| query.is_empty()).map(|unread| {
+                // A later page counts only the accounts it is from.
+                let mut all = match &more {
+                    Some(_) => column.counted.take().unwrap_or_default(),
+                    None => BTreeMap::new(),
+                };
+                let by_account = result["folder_unreads"].as_object();
+                match by_account.filter(|_| column.spec.unified()) {
+                    Some(by_account) => all.extend(by_account.iter().map(|(account, unread)| {
+                        (account.clone(), (unread.as_u64().unwrap_or(0), since))
+                    })),
+                    None => {
+                        all.insert(column.spec.account.clone(), (unread, since));
+                    }
+                }
+                all
             });
-            column.count.set_label(&unread.to_string());
-            column.count.set_visible(unread > 0);
+            column.counted.replace(counted);
+            self.show_column_count(&column, &threads);
             let kept = self.clone().fill_list(&column.list, &shown, &threads);
             // Emptied, a list lets go of what it says when empty.
             let says = if !query.is_empty() || attachments {
@@ -2430,6 +2617,11 @@ mod tests {
         let (method, params) = reading(&ColumnSpec::everywhere("sent"), "", "unread", false);
         assert_eq!(method, "messages.unifiedRecent");
         assert_eq!(params["folder_role"], "sent");
+        let some =
+            json!({ "ok": false, "failures": [{ "account_id": "a", "message": "Offline" }] });
+        assert_eq!(refused(&some), [("a".to_string(), "Offline".to_string())]);
+        assert!(refused(&json!({ "ok": true, "failures": [] })).is_empty());
+        assert!(refused(&json!({ "ok": true })).is_empty());
         assert_eq!(params["filter"], "unread");
         let (method, params) = reading(&ColumnSpec::new("a", "Work"), "x", "", true);
         assert_eq!(method, "messages.recent");

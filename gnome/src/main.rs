@@ -66,6 +66,7 @@ mod lock;
 mod logs;
 mod mail_actions;
 mod mailto;
+mod marks;
 mod mcp;
 mod mcp_uploads;
 mod menus;
@@ -377,6 +378,8 @@ struct Window {
     /// The account whose own folders the switcher lists, and them as the
     /// core last gave them: unchanged, the rows aren't drawn again.
     account_folders: RefCell<Option<(String, Vec<Value>)>>,
+    /// When they were asked for, as the board's `marks` have the time.
+    folders_at: Cell<u64>,
     search: gtk::SearchEntry,
     thread_stack: gtk::Stack,
     thread_list: gtk::ListBox,
@@ -384,6 +387,8 @@ struct Window {
     /// the chats shown among it.
     pager: Rc<more::Pager>,
     listed: RefCell<Vec<Value>>,
+    /// `listed` without what is being marked.
+    stored: RefCell<marks::Stored>,
     thread_empty: adw::StatusPage,
     inner: adw::NavigationSplitView,
     tabs: adw::TabView,
@@ -409,6 +414,8 @@ struct Window {
     panel_action: gio::SimpleAction,
     /// The unread mail the strip shows, by account.
     unreads: RefCell<Value>,
+    /// When it was asked for, as the board's `marks` have the time.
+    unreads_at: Cell<u64>,
     /// The view the full calendar took the place of.
     before_calendar: RefCell<String>,
     calendar_button: gtk::ToggleButton,
@@ -958,11 +965,13 @@ impl Window {
             view_tools,
             folder_rows,
             account_folders: RefCell::default(),
+            folders_at: Cell::new(0),
             search,
             thread_stack,
             thread_list,
             pager,
             listed: RefCell::default(),
+            stored: RefCell::default(),
             thread_empty,
             inner,
             tabs,
@@ -981,6 +990,7 @@ impl Window {
             panel_action,
             before_calendar: RefCell::new("mail".into()),
             unreads: RefCell::new(Value::Null),
+            unreads_at: Cell::new(0),
             calendar_button: calendar.clone(),
             loads_started: Cell::new(0),
             fetch_started: Cell::new(0),
@@ -1578,6 +1588,7 @@ impl Window {
     /// `messages.unifiedRecent` reports it.
     fn render_mailboxes(&self, unreads: &Value) {
         self.unreads.replace(unreads.clone());
+        let unreads = &self.marked_unreads();
         let focused = self
             .mailboxes
             .focus_child()
@@ -1854,6 +1865,7 @@ impl Window {
             self.awaiting_sync.replace(None);
         }
         let badges = self.badge_seq();
+        let since = self.board.marks.now();
         glib::spawn_future_local(async move {
             let from_there = |mut params: Value| {
                 if let Some(more) = &more {
@@ -1903,7 +1915,7 @@ impl Window {
                         && shown.is_inbox()
                         && mailbox == Mailbox::Unified
                     {
-                        self.show_badges(badges, &result["folder_unreads"]);
+                        self.show_badges(badges, since, &result["folder_unreads"]);
                     }
                     result
                 }
@@ -1986,7 +1998,7 @@ impl Window {
                     return;
                 }
             };
-            let threads: Vec<Value> = result["threads"]
+            let mut threads: Vec<Value> = result["threads"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
@@ -2001,6 +2013,14 @@ impl Window {
                     filter.passes(thread) && (!with_files || thread["has_attachments"] == true)
                 })
                 .collect();
+            let mut stored = self.stored.borrow_mut();
+            stored.keep(&threads, since, more.is_some());
+            drop(stored);
+            self.show_marked(&mut threads, since);
+            // One marked while this was read may not pass any more.
+            if self.board.marks.is_settled() {
+                threads.retain(|thread| filter.passes(thread));
+            }
             let next = str_of(&result, "next_cursor");
             let threads = match &more {
                 Some(more) => {
@@ -2181,6 +2201,7 @@ impl Window {
         load: Load,
         params: Value,
     ) -> Result<Value, String> {
+        let since = self.board.marks.now();
         let listed = self
             .core
             .call(
@@ -2194,7 +2215,7 @@ impl Window {
             Shown::Role(folder) => folders::for_role(&listed, folder.role),
             Shown::Starred => None,
         };
-        self.show_account_folders(account, listed);
+        self.show_account_folders(account, listed, since);
         let Some(name) = name else {
             return Ok(json!({ "threads": [], "missing": true }));
         };
@@ -2241,25 +2262,36 @@ impl Window {
         };
         glib::spawn_future_local(async move {
             let params = json!({ "account": id, "refresh": false });
+            let since = self.board.marks.now();
             if let Ok(listed) = self.core.call("folders.list", params).await {
                 let listed = listed["folders"].as_array().cloned().unwrap_or_default();
-                self.show_account_folders(&id, listed);
+                self.show_account_folders(&id, listed, since);
             }
         });
     }
 
     /// Keep an account's folders for the switcher, while it is the one shown.
-    fn show_account_folders(self: &Rc<Self>, account: &str, listed: Vec<Value>) {
+    fn show_account_folders(self: &Rc<Self>, account: &str, listed: Vec<Value>, since: u64) {
         let current =
             matches!(&*self.mailbox.borrow(), Mailbox::Account { id, .. } if id == account);
         if !current {
             return;
         }
-        let fresh = Some((account.to_string(), listed));
-        if *self.account_folders.borrow() == fresh {
+        let counted = || {
+            let mut kept = self.account_folders.borrow().clone();
+            if let Some((account, listed)) = &mut kept {
+                let (marks, since) = (&self.board.marks, self.folders_at.get());
+                marks.count_folders(account, listed, since, &self.accounts.borrow());
+            }
+            kept
+        };
+        let before = counted();
+        self.account_folders
+            .replace(Some((account.to_string(), listed)));
+        self.folders_at.set(since);
+        if counted() == before {
             return;
         }
-        self.account_folders.replace(fresh);
         self.render_folders();
     }
 
@@ -2314,11 +2346,14 @@ impl Window {
             }
             Mailbox::Account { id, feeds, .. } => {
                 let account_folders = self.account_folders.borrow();
-                let listed = account_folders
+                let mut listed = account_folders
                     .as_ref()
                     .filter(|(account, _)| account == id)
-                    .map(|(_, listed)| listed.as_slice())
+                    .map(|(_, listed)| listed.clone())
                     .unwrap_or_default();
+                let (marks, since) = (&self.board.marks, self.folders_at.get());
+                marks.count_folders(id, &mut listed, since, &self.accounts.borrow());
+                let listed = listed.as_slice();
                 for mut row in folders::tree(listed) {
                     row.leaf = folder_actions::row_name(&row, *feeds);
                     let Some(folder) = &row.folder else {
@@ -2569,35 +2604,34 @@ impl Window {
         // On a card, these are in its menu only, as mail's are.
         let actions = (is_feed && !on_board).then(|| {
             let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            let thread_id = str_of(thread, "thread_id");
-            actions.append(&self.clone().action_button(
+            for (icon, tooltip, mark) in [
                 if unread > 0 {
-                    "mail-read-symbolic"
+                    let text = t("notification.actionMarkRead");
+                    ("mail-read-symbolic", text, marks::Mark::Read(true))
                 } else {
-                    "mail-unread-symbolic"
-                },
-                if unread > 0 {
-                    t("notification.actionMarkRead")
-                } else {
-                    t("threads.actions.markAsUnread")
-                },
-                "rss.markRead",
-                json!({ "thread_id": thread_id, "seen": unread > 0 }),
-            ));
-            actions.append(&self.clone().action_button(
-                if starred {
-                    "starred-symbolic"
-                } else {
-                    "non-starred-symbolic"
+                    let text = t("threads.actions.markAsUnread");
+                    ("mail-unread-symbolic", text, marks::Mark::Read(false))
                 },
                 if starred {
-                    t("chat.unstar")
+                    let text = t("chat.unstar");
+                    ("starred-symbolic", text, marks::Mark::Star(false))
                 } else {
-                    t("chat.star")
+                    let text = t("chat.star");
+                    ("non-starred-symbolic", text, marks::Mark::Star(true))
                 },
-                "rss.markStarred",
-                json!({ "thread_id": thread_id, "starred": !starred }),
-            ));
+            ] {
+                let button = gtk::Button::from_icon_name(icon);
+                button.set_tooltip_text(Some(tooltip));
+                button.add_css_class("flat");
+                button.add_css_class("circular");
+                let (w, of) = (Rc::downgrade(&self), thread.clone());
+                button.connect_clicked(move |_| {
+                    if let Some(w) = w.upgrade() {
+                        w.mark_thread(&of, mark);
+                    }
+                });
+                actions.append(&button);
+            }
             actions
         });
         let mut lines: Vec<gtk::Widget> = vec![subject_line.upcast()];
@@ -2690,31 +2724,6 @@ impl Window {
             row.add_controller(hover);
         }
         row
-    }
-
-    /// A flat icon button that runs one core call, then refreshes the list.
-    fn action_button(
-        self: Rc<Self>,
-        icon: &str,
-        tooltip: &str,
-        method: &'static str,
-        params: Value,
-    ) -> gtk::Button {
-        let button = gtk::Button::from_icon_name(icon);
-        button.set_tooltip_text(Some(tooltip));
-        button.add_css_class("flat");
-        button.add_css_class("circular");
-        button.connect_clicked(move |_| {
-            let this = self.clone();
-            let params = params.clone();
-            glib::spawn_future_local(async move {
-                if let Err(err) = this.core.call(method, params).await {
-                    this.toasts.add_toast(adw::Toast::new(&err));
-                }
-                this.reload_quiet();
-            });
-        });
-        button
     }
 
     fn open_thread(self: Rc<Self>, thread: Value, target: Target) {
@@ -2814,14 +2823,7 @@ impl Window {
 
             // Opening a conversation reads it, as in Gmail.
             if thread["unread_count"].as_u64().unwrap_or(0) > 0 {
-                let _ = self
-                    .core
-                    .call(
-                        "rss.markRead",
-                        json!({ "thread_id": thread_id, "seen": true }),
-                    )
-                    .await;
-                self.reload_quiet();
+                self.mark(&thread, marks::Mark::Read(true)).await;
             }
         });
     }
@@ -3164,18 +3166,71 @@ impl Window {
         seq
     }
 
-    /// Show counts asked for as `seq`, unless later ones are already shown.
-    fn show_badges(self: &Rc<Self>, seq: u64, unreads: &Value) {
+    /// Show counts asked for as `seq`, at `since`, unless later ones are
+    /// already shown.
+    fn show_badges(self: &Rc<Self>, seq: u64, since: u64, unreads: &Value) {
         if seq > self.badges_shown.get() {
             self.badges_shown.set(seq);
+            self.unreads_at.set(since);
             self.render_mailboxes(unreads);
             self.count_boards();
+        }
+    }
+
+    /// The unread mail the strip shows, with what is being marked.
+    fn marked_unreads(&self) -> Value {
+        let mut unreads = self.unreads.borrow().clone();
+        let (marks, since) = (&self.board.marks, self.unreads_at.get());
+        let accounts = self.accounts.borrow();
+        for (account, unread) in unreads.as_object_mut().into_iter().flatten() {
+            let inbox = json!({
+                "account_id": account,
+                "folder_id": "INBOX",
+                "folder_role": "inbox",
+            });
+            let stored = unread.as_u64().unwrap_or(0);
+            *unread = json!(marks.count(&inbox, stored, since, &accounts));
+        }
+        unreads
+    }
+
+    /// Draw the mail list again with what is being marked.
+    fn show_list_marked(self: &Rc<Self>) {
+        let listed = self.shown_again(&self.listed.borrow(), &self.stored.borrow());
+        self.listed.replace(listed);
+        let shown = self.threads.borrow().clone();
+        let threads = self.shown_again(&shown, &self.stored.borrow());
+        if threads != shown {
+            self.clone().fill_list(&self.thread_list, &shown, &threads);
+            self.threads.replace(threads);
+        }
+    }
+
+    /// Take off a list that isn't read again what its filter lets through no
+    /// more, but for the conversation being read.
+    fn drop_unfit(self: &Rc<Self>) {
+        let filter = self.list_filter.get();
+        let starred = *self.folder.borrow() == Shown::Starred;
+        let open = self.open_thread_id.borrow().clone();
+        let fits = |thread: &Value| {
+            chat_sources::is_chat(thread)
+                || (filter.passes(thread) && (!starred || board::Filter::Starred.passes(thread)))
+                || open.as_deref() == Some(&*str_of(thread, "thread_id"))
+        };
+        self.listed.borrow_mut().retain(&fits);
+        let shown = self.threads.borrow().clone();
+        let threads: Vec<Value> = shown.iter().filter(|one| fits(one)).cloned().collect();
+        if threads.len() < shown.len() {
+            self.clone().fill_list(&self.thread_list, &shown, &threads);
+            self.threads.replace(threads);
+            self.stop_looking_further();
         }
     }
 
     /// Recount the unread mail in the inboxes for the rail's badges.
     fn load_badges(self: Rc<Self>) {
         let seq = self.badge_seq();
+        let since = self.board.marks.now();
         glib::spawn_future_local(async move {
             let params = json!({
                 "limit": 50,
@@ -3185,7 +3240,7 @@ impl Window {
                 "scope": "folder",
             });
             if let Ok(result) = self.core.call("messages.unifiedRecent", params).await {
-                self.show_badges(seq, &result["folder_unreads"]);
+                self.show_badges(seq, since, &result["folder_unreads"]);
             }
         });
     }

@@ -4,6 +4,7 @@
 
 use super::chat_sources::is_chat;
 use super::i18n::{because, t, tf};
+use super::marks::Mark;
 use super::menus::{self, Item};
 use super::reader::{MailThread, Place};
 use super::{Target, Window, ask, folders, is_feed_thread, label, str_of, thread_name};
@@ -118,6 +119,16 @@ impl Destination {
     }
 }
 
+impl From<Mark> for Deed {
+    fn from(mark: Mark) -> Deed {
+        match mark {
+            Mark::Read(seen) => Deed::Read(seen),
+            Mark::Star(starred) => Deed::Star(starred),
+            Mark::Mute(muted) => Deed::Mute(muted),
+        }
+    }
+}
+
 impl Deed {
     /// What asks the core for it.
     fn call(&self, thread: &Value) -> (&'static str, Value) {
@@ -133,6 +144,16 @@ impl Deed {
             Deed::Delete => ("mail.delete", json!({ "thread_id": id })),
             Deed::Place(to) if to.copy => ("mail.copy", to.params(&id)),
             Deed::Place(to) => ("mail.move", to.params(&id)),
+        }
+    }
+
+    /// What it marks a conversation as, which shows before it is done.
+    fn mark(&self) -> Option<Mark> {
+        match self {
+            Deed::Read(seen) => Some(Mark::Read(*seen)),
+            Deed::Star(starred) => Some(Mark::Star(*starred)),
+            Deed::Mute(muted) => Some(Mark::Mute(*muted)),
+            Deed::Archive | Deed::Delete | Deed::Place(_) => None,
         }
     }
 
@@ -671,13 +692,21 @@ impl Window {
                 return;
             }
             w.show_pick_bar();
+            let tickets = deed.mark().map(|mark| w.show_marks(&targets, mark));
             let mut finished = 0;
             let mut failed = None;
             // One at a time: the server gets one request, and where one fails
             // the rest are left as they are.
-            for thread in &targets {
+            for (at, thread) in targets.iter().enumerate() {
                 let (method, params) = deed.call(thread);
+                let ticket = tickets.as_ref().map(|tickets| tickets[at]);
+                if let Some(ticket) = ticket {
+                    w.mark_turn(ticket).await;
+                }
                 let result = w.core.call(method, params).await;
+                if let Some(ticket) = ticket {
+                    w.board.marks.end(ticket, result.is_ok());
+                }
                 // Gone meanwhile, or archived already: as asked for.
                 if let Err(err) = result {
                     failed = Some(err);
@@ -709,7 +738,11 @@ impl Window {
                 )),
             }
             w.show_picks();
-            w.clone().reload_quiet();
+            match tickets {
+                // Those after one that failed were not asked for.
+                Some(tickets) => w.marks_ended(&tickets[finished..]),
+                None => w.clone().reload_quiet(),
+            }
         });
     }
 
@@ -1011,6 +1044,10 @@ impl Window {
                     return;
                 }
             }
+            if let Some(mark) = deed.mark() {
+                w.mark(&thread, mark).await;
+                return;
+            }
             let (method, params) = deed.call(&thread);
             if deed.takes_away() {
                 let done = match &deed {
@@ -1035,6 +1072,26 @@ impl Window {
             }
             w.clone().reload_quiet();
         });
+    }
+
+    /// Mark a conversation or a feed. It looks so at once, and as it was again
+    /// if the server refuses. Whether it took.
+    pub async fn mark(self: &Rc<Self>, thread: &Value, mark: Mark) -> bool {
+        let (method, params) = Deed::from(mark).call(thread);
+        let ticket = self.show_marks(std::slice::from_ref(thread), mark)[0];
+        self.mark_turn(ticket).await;
+        let result = self.core.call(method, params).await;
+        self.board.marks.end(ticket, result.is_ok());
+        self.marks_ended(&[]);
+        if let Err(err) = &result {
+            self.say(err);
+        }
+        result.is_ok()
+    }
+
+    /// The same, from a button that doesn't wait for it.
+    pub fn mark_thread(self: &Rc<Self>, thread: &Value, mark: Mark) {
+        self.do_to(thread, None, Deed::from(mark));
     }
 
     pub fn mark_spam(self: &Rc<Self>, thread: &Value, from: Option<gtk::Widget>) {

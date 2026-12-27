@@ -3,8 +3,9 @@
 //! the unified inbox and the boards, are kept with the settings every Meron
 //! app shares, and the core reads one as it does the unified inbox.
 
+use super::boards::ColumnSpec;
 use super::chat_sources::{Source, chat_account_of};
-use super::i18n::{because, fill_in, t, tf};
+use super::i18n::{fill_in, t, tf};
 use super::{FOLDERS, Load, Mailbox, Shown, Window, ask, folders, is_feeds, label, str_of};
 use adw::prelude::*;
 use gtk::glib;
@@ -231,31 +232,17 @@ impl Window {
 
     fn mark_view_read(self: &Rc<Self>, id: &str) {
         let Some(view) = self.view_of(id) else { return };
-        let w = self.clone();
-        let chats = self.view_chats(id);
-        glib::spawn_future_local(async move {
-            for (account, folder) in folders_of(&view) {
-                // One it can't read here has nothing to mark either.
-                if w.account(&account).is_none() {
-                    continue;
-                }
+        let calls = folders_of(&view)
+            .into_iter()
+            // One it can't read here has nothing to mark either.
+            .filter(|(account, _)| self.account(account).is_some())
+            .map(|(account, folder)| {
                 let params = json!({ "account": account, "folder": folder });
-                if let Err(err) = w.core.call("messages.markAllRead", params).await {
-                    w.say(&because(t("mobile.status.markAllReadFailed"), &err));
-                    // Some of it may be.
-                    return w.mail_changed();
-                }
-            }
-            if !chats.is_empty() && !w.mark_chats_read(&chats).await {
-                w.say(t("mobile.status.markAllReadFailed"));
-            } else {
-                w.say(&because(
-                    t("threads.actions.markAllAsRead"),
-                    &t("buttons.done"),
-                ));
-            }
-            w.mail_changed();
-        });
+                let spec = ColumnSpec::new(&account, &folder);
+                (spec, "messages.markAllRead", params)
+            })
+            .collect();
+        self.mark_folders_read(calls, self.view_chats(id), true);
     }
 
     fn move_view(self: &Rc<Self>, id: &str, step: isize) {

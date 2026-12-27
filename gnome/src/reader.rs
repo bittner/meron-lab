@@ -4,6 +4,7 @@
 
 use super::i18n::{because, send_with, t, tf};
 use super::lock::{Lock, Route, Secrecy};
+use super::marks::Mark;
 use super::stack::Stack;
 use super::{READABLE_WIDTH, Target, Window, label, scrolled, str_of};
 use crate::attachments::Attached;
@@ -175,11 +176,7 @@ impl Window {
                 && let Some(seconds) = self.prefs.read_after()
                 && looked_at(view, seconds).await
             {
-                let params = with(ids.params(), json!({ "seen": true }));
-                if let Err(err) = self.core.call("messages.markRead", params).await {
-                    self.toasts.add_toast(adw::Toast::new(&err));
-                }
-                self.reload_quiet();
+                self.mark(&thread, Mark::Read(true)).await;
             }
         });
     }
@@ -911,7 +908,20 @@ impl Window {
             star.add_css_class("star");
         }
         let w = self.clone();
-        let star_ids = ids.clone();
+        let row = json!({
+            "thread_id": thread_id,
+            "account_id": ids.account,
+            "folder_id": ids.folder,
+            "folder_role": messages
+                .iter()
+                .find(|message| str_of(message, "folder_id") == ids.folder)
+                .map(|message| message["folder_role"].clone()),
+        });
+        let of = row.clone();
+        // Set back, it asks for nothing.
+        let undoing = Rc::new(Cell::new(false));
+        // As the server has it, and how many times it is asked for another.
+        let kept = Rc::new((Cell::new(starred), Cell::new(0u32)));
         star.connect_toggled(move |star| {
             let on = star.is_active();
             star.set_icon_name(if on {
@@ -926,12 +936,25 @@ impl Window {
                 star.remove_css_class("star");
             }
             let w = w.clone();
-            let params = with(star_ids.params(), json!({ "starred": on }));
+            if undoing.get() {
+                return;
+            }
+            let (of, star, undoing) = (of.clone(), star.downgrade(), undoing.clone());
+            let kept = kept.clone();
             glib::spawn_future_local(async move {
-                if let Err(err) = w.core.call("messages.markStarred", params).await {
-                    w.toasts.add_toast(adw::Toast::new(&err));
+                let (stored, asked) = &*kept;
+                asked.set(asked.get() + 1);
+                if w.mark(&of, Mark::Star(on)).await {
+                    stored.set(on);
                 }
-                w.reload_quiet();
+                asked.set(asked.get() - 1);
+                if let Some(star) = star.upgrade()
+                    && asked.get() == 0
+                {
+                    undoing.set(true);
+                    star.set_active(stored.get());
+                    undoing.set(false);
+                }
             });
         });
         tools.push(("star", star.upcast()));
@@ -1104,18 +1127,10 @@ impl Window {
         let unread = item("mail-unread-symbolic", t("threads.actions.markAsUnread"));
         unread.set_widget_name(hotkeys::UNREAD);
         let w = self.clone();
-        let unread_ids = ids.clone();
         let menu = more.downgrade();
         unread.connect_clicked(move |_| {
             close(&menu);
-            let w = w.clone();
-            let params = with(unread_ids.params(), json!({ "seen": false }));
-            glib::spawn_future_local(async move {
-                if let Err(err) = w.core.call("messages.markRead", params).await {
-                    w.toasts.add_toast(adw::Toast::new(&err));
-                }
-                w.reload_quiet();
-            });
+            w.mark_thread(&row, Mark::Read(false));
         });
         more_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         // Each with its icon.

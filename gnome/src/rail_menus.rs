@@ -106,7 +106,7 @@ impl Window {
     }
 
     fn has_unread(&self, account: &str) -> bool {
-        self.unreads.borrow()[account].as_u64().unwrap_or(0) > 0
+        self.marked_unreads()[account].as_u64().unwrap_or(0) > 0
     }
 
     fn unified_choices(self: &Rc<Self>) -> Choices {

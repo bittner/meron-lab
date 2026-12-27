@@ -107,6 +107,26 @@ impl ColumnSpec {
         self.folder.eq_ignore_ascii_case("inbox")
     }
 
+    /// Whether marking this folder read marks what `row` lists: a feed
+    /// account's inbox is all its feeds, and every account's are of mail only.
+    pub fn covers(&self, row: &Value, accounts: &[Value]) -> bool {
+        if self.query.is_some() {
+            return false;
+        }
+        let id = str_of(row, "account_id");
+        let feeds = accounts
+            .iter()
+            .any(|account| str_of(account, "id") == id && is_feeds(account));
+        let folder = str_of(row, "folder_id");
+        if self.unified() {
+            let role = self.folder.to_lowercase();
+            return !feeds
+                && spans(accounts, &id)
+                && (str_of(row, "folder_role") == role || same_folder(&folder, &role));
+        }
+        self.account == id && ((feeds && self.inbox()) || same_folder(&folder, &self.folder))
+    }
+
     /// The tag it lists, when its saved search is just that.
     fn tag(&self) -> Option<String> {
         if self.starred() {
@@ -116,6 +136,13 @@ impl ColumnSpec {
         let plain = !tag.is_empty() && !tag.contains(|c: char| c.is_whitespace() || c == '"');
         plain.then(|| tag.to_lowercase())
     }
+}
+
+/// Whether the unified view has the mail of the account `id`.
+fn spans(accounts: &[Value], id: &str) -> bool {
+    accounts
+        .iter()
+        .any(|account| str_of(account, "id") == id && account["included_in_unified"] != false)
 }
 
 /// The columns of a stored board.
@@ -180,7 +207,7 @@ fn respelled(mut column: ColumnSpec, before: &[String], now: &Value) -> ColumnSp
     column
 }
 
-fn same_folder(one: &str, other: &str) -> bool {
+pub fn same_folder(one: &str, other: &str) -> bool {
     one == other || (one.eq_ignore_ascii_case("inbox") && other.eq_ignore_ascii_case("inbox"))
 }
 
@@ -678,7 +705,11 @@ impl Window {
                 return;
             }
             let now = {
-                let listed = w.board.listed.borrow();
+                let mut listed = w.board.listed.borrow().clone();
+                let (marks, since) = (&w.board.marks, w.board.listed_at.get());
+                for (id, folders) in listed.iter_mut() {
+                    marks.count_folders(id, folders, since, &w.accounts.borrow());
+                }
                 counted
                     .iter()
                     .map(|board| {
@@ -709,6 +740,7 @@ impl Window {
     /// Read every account's folders, as stored, for the columns' names, the
     /// choice of columns and the boards' counts.
     pub async fn list_folders(self: &Rc<Self>) {
+        let since = self.board.marks.now();
         let ids: Vec<String> = {
             let accounts = self.accounts.borrow();
             accounts
@@ -725,6 +757,7 @@ impl Window {
             }
         }
         self.board.listed.replace(all);
+        self.board.listed_at.set(since);
     }
 
     /// A board's picture, or None for the plain tile.
@@ -1202,5 +1235,41 @@ mod tests {
         let unified = ["a".to_string(), "b".to_string()];
         // The inbox has two spellings here, and one folder behind them.
         assert_eq!(unread_on(&board, &unified, listed), 10);
+    }
+
+    #[test]
+    fn marking_a_folder_read_covers_its_own_mail() {
+        let accounts = [
+            json!({ "id": "a" }),
+            json!({ "id": "apart", "included_in_unified": false }),
+            json!({ "id": "news", "provider": "rss" }),
+        ];
+        let row = |account: &str, folder: &str, role: &str| json!({ "account_id": account, "folder_id": folder, "folder_role": role });
+        let covers = |spec: ColumnSpec, row: Value| spec.covers(&row, &accounts);
+        let every = || ColumnSpec::everywhere("sent");
+        assert!(covers(every(), row("a", "Sent Mail", "sent")));
+        assert!(!covers(every(), row("a", "INBOX", "inbox")));
+        assert!(!covers(every(), row("apart", "Sent", "sent")));
+        assert!(!covers(
+            ColumnSpec::everywhere("inbox"),
+            row("news", "INBOX", "inbox")
+        ));
+        assert!(covers(
+            ColumnSpec::new("a", "inbox"),
+            row("a", "INBOX", "inbox")
+        ));
+        assert!(!covers(
+            ColumnSpec::new("a", "inbox"),
+            row("a", "Work", "folder")
+        ));
+        assert!(covers(
+            ColumnSpec::new("news", "inbox"),
+            row("news", "Tech", "folder")
+        ));
+        assert!(!covers(
+            ColumnSpec::new("news", "Tech"),
+            row("news", "Art", "folder")
+        ));
+        assert!(!covers(tagged("a", "x"), row("a", "INBOX", "inbox")));
     }
 }
