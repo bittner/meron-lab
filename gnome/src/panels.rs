@@ -5,6 +5,7 @@
 use super::calendars::dot;
 use super::contacts::Book;
 use super::{Window, label, scrolled, str_of};
+use crate::here::SIDE_PANEL;
 use crate::task_editor::{self, Fields};
 use crate::task_notice::{self, Notice};
 use adw::prelude::*;
@@ -25,6 +26,8 @@ const CELL_EVENTS: usize = 3;
 
 pub struct Panels {
     pub stack: gtk::Stack,
+    /// Whether the panel left open at the last launch was brought back.
+    restored: Cell<bool>,
     pub contacts_search: gtk::SearchEntry,
     pub contacts_list: gtk::ListBox,
     pub contacts: RefCell<Vec<Value>>,
@@ -288,6 +291,7 @@ impl Panels {
 
         Panels {
             stack,
+            restored: Cell::new(false),
             contacts_search,
             contacts_list,
             contacts: RefCell::default(),
@@ -481,6 +485,39 @@ impl Window {
             "contacts" => self.clone().load_contacts(),
             "calendar" => self.clone().load_calendar_panel(),
             _ => self.clone().load_tasks(),
+        }
+    }
+
+    /// Keep which panel is open for the next launch, however it was opened
+    /// or closed.
+    pub fn keep_panel(self: &Rc<Self>) {
+        let w = self.clone();
+        self.panel_action.connect_state_notify(move |_| {
+            if let Err(err) = w.here.set(SIDE_PANEL, json!(w.panel())) {
+                eprintln!("meron-gnome: cannot save the open side panel: {err}");
+            }
+        });
+    }
+
+    /// Open the panel left open at the last launch, once the settings tell
+    /// whether it is still offered. One opened or closed since the window
+    /// came up was kept over it already.
+    pub fn restore_panel(self: &Rc<Self>) {
+        if self.panels.restored.replace(true) {
+            return;
+        }
+        let kept = self.here.get(SIDE_PANEL);
+        let offered = match kept.as_str() {
+            Some("contacts") => true,
+            Some("calendar") => self.prefs.calendar() && !self.on_calendar(),
+            Some("tasks") => self.prefs.tasks(),
+            _ => false,
+        };
+        if let Some(name) = kept
+            .as_str()
+            .filter(|name| offered && *name != self.panel())
+        {
+            self.set_panel(name);
         }
     }
 

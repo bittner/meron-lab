@@ -17,6 +17,8 @@ pub const MONOCHROME_TRAY: &str = "monochrome_tray_icon";
 pub const UPDATE_CHECKS: &str = "auto_update_check";
 /// The release whose banner was dismissed.
 pub const DISMISSED_UPDATE: &str = "dismissed_update_version";
+/// The side panel left open, by its name; empty for none.
+pub const SIDE_PANEL: &str = "side_panel";
 
 pub struct Here {
     path: PathBuf,

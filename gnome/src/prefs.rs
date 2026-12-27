@@ -332,6 +332,7 @@ impl Window {
                 self.prefs.0.replace(result["prefs"].clone());
                 self.follow_prefs();
                 self.follow_hotkeys();
+                self.restore_panel();
             }
             Err(err) => eprintln!("meron-gnome: app.prefsGet: {err}"),
         }

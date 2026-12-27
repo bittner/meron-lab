@@ -2763,6 +2763,7 @@ impl Window {
             w.set_panel(&next);
         });
         self.window.add_action(&self.panel_action);
+        self.keep_panel();
         self.wire_task_lists();
         self.action("add-feed", |w| w.add_feed());
         self.action("new-board", |w| w.new_board());
