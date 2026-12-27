@@ -17,6 +17,7 @@ mod ask;
 mod assistants;
 mod at_start;
 mod attachments;
+mod avatar;
 mod backup;
 mod board;
 mod boards;
@@ -71,6 +72,7 @@ mod outbox;
 mod palette;
 mod panels;
 mod pictures;
+mod place;
 mod prefs;
 mod rail_menus;
 mod rail_order;
@@ -291,6 +293,7 @@ struct Window {
     mail_watches: refresh::Watches,
     syncing: sync::Syncing,
     here: here::Here,
+    place: place::Place,
     prefs: prefs::Prefs,
     picks: triage::Picks,
     reactions: reactions::Reactions,
@@ -896,6 +899,7 @@ impl Window {
             mail_watches: refresh::Watches::default(),
             syncing: sync::Syncing::default(),
             here,
+            place: place::Place::default(),
             assistants: mcp::Assistants::default(),
             meronpan: meronpan::Meronpan::new(),
             translations: translation::Translations::default(),
@@ -1040,6 +1044,11 @@ impl Window {
                         if let Some(w) = w.upgrade() {
                             w.conversations_changed(&detail);
                             w.mail_changed();
+                        }
+                    }
+                    "account.needsReconnect" => {
+                        if let Some(w) = w.upgrade() {
+                            w.account_signed_out(&detail);
                         }
                     }
                     "tasks.changed" => {
@@ -1366,6 +1375,20 @@ impl Window {
         });
     }
 
+    /// An account's sign-in was refused: the strip marks it. Said again at
+    /// every try, so only news is read.
+    fn account_signed_out(self: &Rc<Self>, detail: &Value) {
+        let known = self.account(&str_of(detail, "account"));
+        if known.is_none_or(|account| account["needs_reconnect"] == true) {
+            return;
+        }
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            w.read_accounts().await;
+            w.redraw_strip();
+        });
+    }
+
     /// Show the accounts just read, and their mail.
     fn show_accounts(self: Rc<Self>) {
         self.outbox_changed();
@@ -1427,6 +1450,7 @@ impl Window {
 
     /// Choose in the strip what the window shows.
     fn select_shown_mailbox(&self) {
+        self.keep_place();
         // While the calendar is open, no mailbox is the chosen one.
         if self.on_calendar() {
             return;
@@ -1554,7 +1578,6 @@ impl Window {
         );
         unified.set_visible(self.prefs.unified());
         self.mailboxes.append(&unified);
-        let chat_accounts = self.chats.accounts.borrow();
         let badge = |unread: u64| if self.prefs.badges() { unread } else { 0 };
         let chats_icon = gtk::Image::from_icon_name("chat-message-new-symbolic");
         chats_icon.set_pixel_size(20);
@@ -1564,13 +1587,7 @@ impl Window {
             badge(self.chats.unread()),
             "mail",
         );
-        // With several accounts, or where one has no icon of its own.
-        chats.set_visible(
-            chat_accounts.len() > 1
-                || chat_accounts
-                    .iter()
-                    .any(|account| self.prefs.hides(&str_of(account, "id"))),
-        );
+        chats.set_visible(self.prefs.all_chats() && self.offers_all_chats());
         self.mailboxes.append(&chats);
         for view in self.prefs.views() {
             let counted = self.board.unreads.borrow();
@@ -1588,7 +1605,7 @@ impl Window {
         for board in self.board.boards.borrow().iter() {
             let icon: gtk::Widget = match self.board_picture(board) {
                 Some(picture) => {
-                    let avatar = adw::Avatar::new(frame::TILE, None, false);
+                    let avatar = crate::avatar::new(frame::TILE, None, false);
                     avatar.set_custom_image(Some(&picture));
                     avatar.upcast()
                 }
@@ -1608,7 +1625,6 @@ impl Window {
                 "boards",
             ));
         }
-        drop(chat_accounts);
         for item in self.rail_accounts() {
             let (avatar, name, unread, account) = match &item {
                 views::Rail::Account(account) => (
@@ -1629,7 +1645,9 @@ impl Window {
                 }
                 _ => continue,
             };
-            let row = mailbox_row(&avatar, &name, badge(unread), "accounts");
+            let service = matches!(item, views::Rail::Chat(_)).then(|| str_of(account, "service"));
+            let away = frame::Away::of(account);
+            let row = account_row(&avatar, &name, badge(unread), service.as_deref(), away);
             row.set_visible(!self.prefs.hides(&str_of(account, "id")));
             self.mailboxes.append(&row);
         }
@@ -2443,13 +2461,14 @@ impl Window {
             || thread["has_starred_items"].as_bool().unwrap_or(false);
         let bold: &[&str] = if unread > 0 { &["unread"] } else { &["read"] };
 
-        let avatar = adw::Avatar::new(44, Some(&sender), true);
+        let avatar = crate::avatar::new(44, Some(&sender), true);
         if !is_feed_thread(thread) {
             self.picture(&avatar, &str_of(thread, "from_addr"));
         }
         avatar.set_valign(gtk::Align::Start);
 
         let name = label(&boards::one_line(&sender), bold);
+        name.add_css_class("row-name");
         name.set_hexpand(true);
         let subject_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         if starred {
@@ -2472,6 +2491,7 @@ impl Window {
         };
         // On one line whatever breaks it has: a post's text keeps its own.
         let subject = label(&boards::one_line(&str_of(thread, line)), bold);
+        subject.add_css_class("row-line");
         subject.set_hexpand(true);
         subject_line.append(&subject);
         for tag in mail_actions::tags_on(std::slice::from_ref(thread))
@@ -2674,7 +2694,7 @@ impl Window {
             posts.sort_by_key(|post| std::cmp::Reverse(post["date"].as_i64().unwrap_or(0)));
 
             // The conversation's own header, then its messages as cards.
-            let avatar = adw::Avatar::new(40, Some(&title), true);
+            let avatar = crate::avatar::new(40, Some(&title), true);
             let heading = label(&title, &["title-3"]);
             let count = tf("chat.messagesCount", &[("count", &posts.len())]);
             let count = label(&count, &["caption", "dim-label"]);
@@ -2967,6 +2987,7 @@ impl Window {
         let calendar = self.on_calendar();
         self.calendar_button.set_active(calendar);
         if calendar {
+            self.keep_place();
             self.mailboxes.unselect_all();
         } else {
             self.select_shown_mailbox();
@@ -3302,7 +3323,7 @@ impl Window {
             author
         };
 
-        let avatar = adw::Avatar::new(36, Some(&author), true);
+        let avatar = crate::avatar::new(36, Some(&author), true);
         let sender = label(&author, &["sender"]);
         let date = label(
             &long_date(post["date"].as_i64().unwrap_or(0)),
@@ -3655,7 +3676,34 @@ fn mailbox_row(
     unread: u64,
     group: &str,
 ) -> gtk::ListBoxRow {
-    let tile = frame::tile(icon);
+    tile_row(&frame::tile(icon), title, unread, group)
+}
+
+/// The same for an account, marked with its chat service, if it is of one,
+/// and when nothing comes from it.
+fn account_row(
+    avatar: &adw::Avatar,
+    title: &str,
+    unread: u64,
+    service: Option<&str>,
+    away: Option<frame::Away>,
+) -> gtk::ListBoxRow {
+    let tile = frame::tile(avatar);
+    if let Some(service) = service {
+        frame::mark_service(&tile, accounts::service_icon(service));
+    }
+    if let Some(away) = away {
+        away.mark(&tile, service.is_some());
+    }
+    let row = tile_row(&tile, title, unread, "accounts");
+    if let Some(away) = away {
+        let tooltip = row.tooltip_text().unwrap_or_default();
+        row.set_tooltip_text(Some(&format!("{tooltip} — {}", away.says())));
+    }
+    row
+}
+
+fn tile_row(tile: &gtk::Overlay, title: &str, unread: u64, group: &str) -> gtk::ListBoxRow {
     if unread > 0 {
         let badge = frame::badge();
         badge.set_label(&if unread > 99 {
@@ -3672,7 +3720,7 @@ fn mailbox_row(
     };
     gtk::ListBoxRow::builder()
         .name(group)
-        .child(&frame::rail_item(&tile))
+        .child(&frame::rail_item(tile))
         .tooltip_text(tooltip)
         .build()
 }

@@ -3,8 +3,10 @@
 //! them as a surface of its own.
 
 use super::SEARCH_WIDTH;
+use super::i18n::t;
 use adw::prelude::*;
 use gtk::{gdk, gio};
+use serde_json::Value;
 
 /// The size of the strip's tiles, and of the pictures that fill them.
 pub const TILE: i32 = 40;
@@ -103,6 +105,83 @@ pub fn badge() -> gtk::Label {
         .build()
 }
 
+/// Why nothing comes from an account: it has to be signed in to again, or is
+/// paused.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Away {
+    SignedOut(&'static str),
+    Paused,
+}
+
+impl Away {
+    /// Of a mail account, or one of chats.
+    pub fn of(account: &Value) -> Option<Away> {
+        if account["signed_out"] == true {
+            Some(Away::SignedOut(t("chats.signedOut")))
+        } else if account["needs_reconnect"] == true {
+            let by_browser = matches!(
+                account["auth_type"].as_str(),
+                Some("gmail_oauth" | "outlook_oauth")
+            );
+            // It came from another device, and was never signed in to here.
+            Some(Away::SignedOut(
+                if account["from_sync"] == true && by_browser {
+                    t("sync.account.signInToFinish")
+                } else {
+                    t("settings.account.needsReconnect")
+                },
+            ))
+        } else {
+            (account["paused"] == true).then_some(Away::Paused)
+        }
+    }
+
+    pub fn says(self) -> &'static str {
+        match self {
+            Away::SignedOut(says) => says,
+            Away::Paused => t("settings.account.paused"),
+        }
+    }
+
+    /// Gray out the account's tile, with a mark on its corner that tells why:
+    /// the other one where a chat service has its own.
+    pub fn mark(self, tile: &gtk::Overlay, beside_service: bool) {
+        if let Some(slot) = tile.child() {
+            slot.add_css_class("away");
+        }
+        let (icon, class) = match self {
+            Away::SignedOut(_) => ("dialog-password-symbolic", "signed-out"),
+            Away::Paused => ("media-playback-pause-symbolic", "paused"),
+        };
+        let mark = gtk::Image::builder()
+            .icon_name(icon)
+            .pixel_size(10)
+            .css_classes(["rail-mark", class])
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .build();
+        if beside_service {
+            mark.set_halign(gtk::Align::Start);
+            mark.add_css_class("at-start");
+        }
+        tile.add_overlay(&mark);
+    }
+}
+
+/// Put a chat service's own mark on the corner of its account's tile.
+pub fn mark_service(tile: &gtk::Overlay, icon: &str) {
+    let mark = gtk::Image::builder()
+        .icon_name(icon)
+        .pixel_size(16)
+        .css_classes(["rail-mark", "service"])
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .can_target(false)
+        .build();
+    tile.add_overlay(&mark);
+}
+
 /// A tile as wide as the strip, with the bar at the window's edge that marks
 /// the open one.
 pub fn rail_item(tile: &gtk::Overlay) -> gtk::Overlay {
@@ -177,4 +256,30 @@ pub fn offer_menu(part: &impl IsA<gtk::Widget>, over: &gtk::Box, menu: &gio::Men
         popover.popup();
     });
     part.add_controller(click);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_account_nothing_comes_from_says_why() {
+        assert_eq!(Away::of(&json!({ "id": "a", "muted": true })), None);
+        assert_eq!(Away::of(&json!({ "paused": true })), Some(Away::Paused));
+        // Signing in again comes first.
+        let says = |account| Away::of(&account).map(Away::says);
+        assert_eq!(
+            says(json!({ "paused": true, "needs_reconnect": true })),
+            Some("Needs reconnect")
+        );
+        assert_eq!(
+            says(json!({ "needs_reconnect": true, "from_sync": true, "auth_type": "gmail_oauth" })),
+            Some("Sign in to finish setup")
+        );
+        assert!(matches!(
+            Away::of(&json!({ "signed_out": true, "paused": true })),
+            Some(Away::SignedOut(_))
+        ));
+    }
 }

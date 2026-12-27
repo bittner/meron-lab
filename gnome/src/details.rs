@@ -204,7 +204,7 @@ pub fn panel(subject: &str, messages: &[Value], own: &[String], actions: &Action
 fn person_row(person: &Person, actions: &Actions) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.add_css_class("person-row");
-    row.append(&adw::Avatar::new(32, Some(&person.name), true));
+    row.append(&crate::avatar::new(32, Some(&person.name), true));
     let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
     names.set_hexpand(true);
     names.set_valign(gtk::Align::Center);

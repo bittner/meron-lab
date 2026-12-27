@@ -2,8 +2,9 @@
 //! of what it opens, marking it read, and taking it off the strip.
 
 use super::boards::ColumnSpec;
+use super::chats::is_waiting;
 use super::i18n::{Msg, msg, t};
-use super::prefs::{CALENDAR_IN_STRIP, UNIFIED};
+use super::prefs::{ALL_CHATS, CALENDAR_IN_STRIP, UNIFIED};
 use super::views::Rail;
 use super::{Window, ask, boards, str_of};
 use adw::prelude::*;
@@ -96,8 +97,7 @@ impl Window {
     fn rail_choices(self: &Rc<Self>, item: &Rail) -> Choices {
         match item {
             Rail::Unified => self.unified_choices(),
-            // There only while there are several accounts.
-            Rail::Chats => Vec::new(),
+            Rail::Chats => self.all_chats_choices(),
             Rail::View(view) => self.view_choices(&str_of(view, "id")),
             Rail::Board(board) => self.board_choices(board),
             Rail::Account(account) => self.account_choices(account),
@@ -121,6 +121,43 @@ impl Window {
             choices.push((t("threads.actions.markAllAsRead"), read));
         }
         choices.push(self.hiding(UNIFIED));
+        choices
+    }
+
+    /// Whether everybody's chats have an icon to show: with several accounts,
+    /// or where one has none of its own.
+    pub fn offers_all_chats(&self) -> bool {
+        let accounts = self.chats.accounts.borrow();
+        let hidden = |account: &Value| self.prefs.hides(&str_of(account, "id"));
+        accounts.len() > 1 || accounts.iter().any(hidden)
+    }
+
+    fn all_chats_choices(self: &Rc<Self>) -> Choices {
+        let accounts = self.chats.accounts.borrow().clone();
+        let all: Vec<ColumnSpec> = accounts
+            .iter()
+            .map(|account| ColumnSpec::new(&format!("chat:{}", str_of(account, "id")), "all"))
+            .collect();
+        let sources: Vec<_> = all.iter().map(|one| one.source()).collect();
+        // What the badge leaves out, as of muted chats, is marked too.
+        let unread = self.chats_of(&sources).iter().any(|chat| {
+            chat["unread"].as_u64().unwrap_or_default() > 0
+                && !is_waiting(chat)
+                && !self.chats.is_paused(&str_of(chat, "account_id"))
+        });
+        let mut choices = Choices::new();
+        if unread {
+            let read = self.doing(move |w| w.mark_read(all.clone()));
+            choices.push((t("threads.actions.markAllAsRead"), read));
+        }
+        if accounts.iter().any(|account| account["can_join"] == true) {
+            choices.push((t("chats.joinChat"), self.doing(|w| w.join_chat())));
+        }
+        if let Some(first) = accounts.first() {
+            let page = format!("chat:{}", str_of(first, "id"));
+            choices.push((t("chats.accounts"), self.settings_of(page)));
+        }
+        choices.push(self.hiding(ALL_CHATS));
         choices
     }
 

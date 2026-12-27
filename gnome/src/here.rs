@@ -19,6 +19,8 @@ pub const UPDATE_CHECKS: &str = "auto_update_check";
 pub const DISMISSED_UPDATE: &str = "dismissed_update_version";
 /// The side panel left open, by its name; empty for none.
 pub const SIDE_PANEL: &str = "side_panel";
+/// What the window last showed (see place.rs).
+pub const PLACE: &str = "place";
 
 /// Whether the full calendar shows a week, "week", rather than a month.
 pub const CALENDAR_VIEW: &str = "calendar_view";

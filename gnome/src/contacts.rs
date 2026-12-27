@@ -181,7 +181,7 @@ impl Window {
                 };
                 text.append(&label(below, &["caption", "dim-label"]));
                 let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-                let avatar = adw::Avatar::new(32, Some(&shown), true);
+                let avatar = crate::avatar::new(32, Some(&shown), true);
                 self.picture(&avatar, &addr);
                 row_box.append(&avatar);
                 row_box.append(&text);
@@ -496,7 +496,7 @@ impl Window {
         name: &str,
         dialog: &adw::Dialog,
     ) -> adw::PreferencesGroup {
-        let avatar = adw::Avatar::new(72, Some(name), true);
+        let avatar = crate::avatar::new(72, Some(name), true);
         self.picture(&avatar, address);
         let names = gtk::Box::new(gtk::Orientation::Vertical, 6);
         names.append(&avatar);

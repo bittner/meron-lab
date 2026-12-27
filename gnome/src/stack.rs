@@ -186,7 +186,7 @@ fn preview(message: &Value) -> String {
 fn summary(message: &Value) -> gtk::Button {
     let name = sender_name(message);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    line.append(&adw::Avatar::new(24, Some(&name), true));
+    line.append(&crate::avatar::new(24, Some(&name), true));
     let who = label(&name, &["heading"]);
     who.set_ellipsize(gtk::pango::EllipsizeMode::End);
     who.set_max_width_chars(20);

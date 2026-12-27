@@ -354,6 +354,7 @@ impl Window {
         self.board
             .minimized
             .replace(prefs[MINIMIZED].as_object().cloned().unwrap_or_default());
+        self.restore_place();
     }
 
     /// The board there is until the user changes it: the unified inbox, then
@@ -839,7 +840,7 @@ impl Window {
                 }
             }
         };
-        let avatar = adw::Avatar::new(40, None, false);
+        let avatar = crate::avatar::new(40, None, false);
         avatar.set_icon_name(Some("meron-board-symbolic"));
         avatar.set_custom_image(self.board_picture(board).as_ref());
         let set = look("avatarUrl");

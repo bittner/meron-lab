@@ -1204,7 +1204,7 @@ impl Window {
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         header.add_css_class("conversation-head");
-        let avatar = adw::Avatar::new(40, Some(other), true);
+        let avatar = crate::avatar::new(40, Some(other), true);
         self.picture(&avatar, address);
         avatar.set_valign(gtk::Align::Start);
         header.append(&avatar);
@@ -2221,7 +2221,7 @@ impl Window {
             gtk::Align::Start
         });
         if !outgoing {
-            let avatar = adw::Avatar::new(32, Some(&sender_name(message)), true);
+            let avatar = crate::avatar::new(32, Some(&sender_name(message)), true);
             self.picture(&avatar, &str_of(message, "from_addr"));
             avatar.set_valign(gtk::Align::End);
             row.append(&avatar);

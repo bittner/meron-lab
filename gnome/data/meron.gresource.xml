@@ -11,6 +11,7 @@
     <file alias="scalable/actions/meron-inbox-symbolic.svg">meron-inbox-symbolic.svg</file>
     <file alias="scalable/actions/meron-rules-symbolic.svg">meron-rules-symbolic.svg</file>
     <file alias="scalable/actions/meron-search-options-symbolic.svg">meron-search-options-symbolic.svg</file>
+    <file alias="scalable/actions/meron-smart-folder-symbolic.svg">meron-smart-folder-symbolic.svg</file>
     <file alias="scalable/actions/meron-tag-symbolic.svg">meron-tag-symbolic.svg</file>
     <file alias="scalable/actions/meron-matrix.svg">meron-matrix.svg</file>
     <file alias="scalable/actions/meron-signal.svg">meron-signal.svg</file>

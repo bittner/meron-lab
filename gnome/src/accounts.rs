@@ -356,7 +356,7 @@ fn tab_button(icon_name: &str, title: &str) -> gtk::Button {
 }
 
 /// A chat service's own mark, from Simple Icons (CC0) as in Meron.
-fn service_icon(service: &str) -> &'static str {
+pub fn service_icon(service: &str) -> &'static str {
     match service {
         "telegram" => "meron-telegram",
         "signal" => "meron-signal",

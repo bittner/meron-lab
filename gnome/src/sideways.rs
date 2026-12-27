@@ -63,7 +63,7 @@ impl Sideways {
     /// What `label` says, kept up with it.
     pub fn of(label: &gtk::Label) -> Sideways {
         let this: Sideways = glib::Object::new();
-        this.set_css_classes(&["heading"]);
+        this.set_css_classes(&["heading", "column-name"]);
         label
             .bind_property("label", &this.imp().label, "label")
             .sync_create()

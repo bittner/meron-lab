@@ -110,7 +110,7 @@ impl Window {
             .collect()
     }
 
-    fn view_of(&self, id: &str) -> Option<Value> {
+    pub fn view_of(&self, id: &str) -> Option<Value> {
         let views = self.prefs.views();
         views.into_iter().find(|view| str_of(view, "id") == id)
     }
@@ -184,7 +184,7 @@ impl Window {
     pub fn view_tile(&self, view: &Value) -> gtk::Widget {
         match self.kept_picture(&str_of(view, "avatarUrl")) {
             Some(picture) => {
-                let avatar = adw::Avatar::new(crate::frame::TILE, None, false);
+                let avatar = crate::avatar::new(crate::frame::TILE, None, false);
                 avatar.set_custom_image(Some(&picture));
                 avatar.upcast()
             }
@@ -429,7 +429,7 @@ impl Window {
         look.add(&name);
         look.add(&search);
         let picture = Rc::new(RefCell::new(str_of(&view, "avatarUrl")));
-        let avatar = adw::Avatar::new(36, None, false);
+        let avatar = crate::avatar::new(36, None, false);
         avatar.set_icon_name(Some(icon(!query.is_empty())));
         avatar.set_custom_image(self.kept_picture(&picture.borrow()).as_ref());
         let kept = picture.clone();
@@ -604,11 +604,11 @@ impl Window {
     }
 }
 
-fn icon(search: bool) -> &'static str {
+pub fn icon(search: bool) -> &'static str {
     if search {
         "folder-saved-search-symbolic"
     } else {
-        "view-list-symbolic"
+        "meron-smart-folder-symbolic"
     }
 }
 

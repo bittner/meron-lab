@@ -22,6 +22,7 @@ pub const AVATARS: &str = "show_thread_avatars";
 pub const PREVIEW: &str = "thread_preview_line";
 pub const BADGES: &str = "show_unread_account_badge";
 pub const UNIFIED: &str = "show_unified_inbox_in_sidenav";
+pub const ALL_CHATS: &str = "show_all_chats_in_sidenav";
 pub const CALENDAR_IN_STRIP: &str = "show_calendar_in_sidenav";
 pub const HIDDEN_ACCOUNTS: &str = "hidden_sidenav_accounts";
 pub const WEEK_NUMBERS: &str = "calendar_week_numbers";
@@ -40,7 +41,7 @@ pub const TASKS: &str = "tasks_enabled";
 pub const LAYOUT: &str = "conversation_layout";
 pub const TOOLBAR: &str = "conversation_toolbar";
 
-const KEYS: [&str; 30] = [
+const KEYS: [&str; 31] = [
     crate::i18n::LANGUAGE,
     crate::hotkeys::OVERRIDES,
     READ_AFTER,
@@ -54,6 +55,7 @@ const KEYS: [&str; 30] = [
     PREVIEW,
     BADGES,
     UNIFIED,
+    ALL_CHATS,
     CALENDAR_IN_STRIP,
     HIDDEN_ACCOUNTS,
     WEEK_NUMBERS,
@@ -241,6 +243,10 @@ impl Prefs {
         self.on(UNIFIED, true)
     }
 
+    pub fn all_chats(&self) -> bool {
+        self.on(ALL_CHATS, true)
+    }
+
     pub fn calendar_in_strip(&self) -> bool {
         self.on(CALENDAR_IN_STRIP, true)
     }
@@ -418,7 +424,7 @@ impl Window {
                 }
                 self.clone().load_threads(Load::Quiet);
             }
-            BADGES | UNIFIED | HIDDEN_ACCOUNTS | crate::rail_order::ORDER => {
+            BADGES | UNIFIED | ALL_CHATS | HIDDEN_ACCOUNTS | crate::rail_order::ORDER => {
                 self.redraw_strip();
                 if key == crate::rail_order::ORDER
                     && let Some(settings) = self
@@ -861,6 +867,10 @@ impl Window {
             UNIFIED,
             prefs.unified(),
         ));
+        // There only where the strip would show it.
+        if self.offers_all_chats() {
+            group.add(&self.pref_switch(t("chats.title"), "", ALL_CHATS, prefs.all_chats()));
+        }
         group.add(&self.pref_switch(
             t("calendar.title"),
             "",

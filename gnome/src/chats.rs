@@ -440,7 +440,7 @@ impl Window {
     /// An avatar with the picture the core keeps under `key`, or initials,
     /// also until it is read for the first time.
     pub fn chat_avatar(&self, name: &str, key: &str, size: i32) -> adw::Avatar {
-        let avatar = adw::Avatar::new(size, Some(name), true);
+        let avatar = crate::avatar::new(size, Some(name), true);
         self.show_chat_picture(&avatar, key);
         avatar
     }
@@ -574,6 +574,7 @@ impl Window {
                 self.before_calendar.replace("mail".to_string());
             }
         }
+        self.restore_chats();
     }
 
     /// What the strip shows of the chats.

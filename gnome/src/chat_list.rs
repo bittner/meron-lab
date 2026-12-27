@@ -727,7 +727,7 @@ impl Window {
         let above = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         above.append(&label(
             &name,
-            if unread > 0 { &["unread"] } else { &["read"] },
+            &["row-name", if unread > 0 { "unread" } else { "read" }],
         ));
         if chat["muted"] == true {
             above.append(&small_icon(
@@ -753,7 +753,7 @@ impl Window {
         } else {
             (chats::preview_text(chat), "dim-label")
         };
-        let words = label(&words, &[class]);
+        let words = label(&words, &["row-line", class]);
         words.set_hexpand(true);
         let below = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         below.append(&words);

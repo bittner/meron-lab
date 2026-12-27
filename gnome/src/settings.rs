@@ -1130,7 +1130,7 @@ impl Window {
                     for board in &boards {
                         let id = str_of(board, "id");
                         let name = str_of(board, "name");
-                        let avatar = adw::Avatar::new(22, None, false);
+                        let avatar = crate::avatar::new(22, None, false);
                         avatar.set_icon_name(Some("meron-board-symbolic"));
                         avatar.set_custom_image(w.board_picture(board).as_ref());
                         add_nav(

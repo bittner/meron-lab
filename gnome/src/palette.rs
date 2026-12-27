@@ -403,9 +403,11 @@ impl Window {
                     "mail-unread-symbolic",
                     "all mail accounts",
                 ),
-                crate::views::Rail::View(view) => {
-                    (str_of(&view, "name"), "view-list-symbolic", "smart folder")
-                }
+                crate::views::Rail::View(view) => (
+                    str_of(&view, "name"),
+                    crate::views::icon(crate::views::is_search(&view)),
+                    "smart folder",
+                ),
                 crate::views::Rail::Board(board) => (
                     str_of(&board, "name"),
                     "meron-board-symbolic",

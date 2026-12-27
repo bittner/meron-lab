@@ -85,6 +85,25 @@ const CSS: &str = r#"
 .rail-tile avatar > image {
   border-radius: 0;
 }
+/* Pictures and initials are dimmed until hovered or open, as in Meron. */
+.rail-tile avatar {
+  opacity: 0.75;
+  transition: opacity 200ms ease-out;
+}
+.rail-list > row:hover .rail-tile avatar,
+.rail-list > row:selected .rail-tile avatar {
+  opacity: 1;
+}
+/* Nothing comes from it: it is paused, or has to be signed in to again. */
+.rail-list > row .rail-tile.away avatar {
+  opacity: 0.4;
+  filter: grayscale(1);
+}
+/* Nor does the color of the open tile show through. */
+.rail-list > row:selected .rail-tile.away {
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
+}
 .rail-list > row:hover .rail-tile,
 .rail-button:hover .rail-tile {
   border-radius: 16px;
@@ -125,6 +144,31 @@ const CSS: &str = r#"
   min-width: 8px;
   box-shadow: 0 0 0 2px var(--sidebar-bg-color);
   transform: translate(4px, -4px);
+}
+/* On the corner below, why nothing comes from an account. */
+.rail-mark {
+  min-width: 18px;
+  min-height: 18px;
+  border-radius: 999px;
+  color: alpha(white, 0.9);
+  box-shadow: 0 0 0 2px var(--sidebar-bg-color);
+  transform: translate(4px, 4px);
+}
+.rail-mark.paused {
+  background-color: alpha(black, 0.6);
+}
+.rail-mark.signed-out {
+  background-color: #d97706;
+}
+/* A chat service's, as large as its ring leaves it. */
+.rail-mark.service {
+  min-width: 16px;
+  min-height: 16px;
+  color: inherit;
+  background-color: var(--sidebar-bg-color);
+}
+.rail-mark.at-start {
+  transform: translate(-4px, 4px);
 }
 
 /* The row at the top of a pane: what is shown there, and what can be done
@@ -180,6 +224,14 @@ const CSS: &str = r#"
 }
 .read {
   opacity: 0.85;
+}
+/* Lists are set smaller than the system's font, as in Meron, but follow it. */
+.row-name,
+.column-name {
+  font-size: 0.9em;
+}
+.row-line {
+  font-size: 0.85em;
 }
 .star {
   color: #e5a50a;
@@ -313,6 +365,39 @@ tabbar tabbox.single-tab tab:selected:hover {
 .kanban-column.minimized:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent-color) 50%, transparent);
   outline-offset: -2px;
+}
+/* Initials on the colors of Meron's avatars (see avatar.rs). */
+.tint-0 avatar:not(.image) {
+  color: white;
+  background-image: linear-gradient(to top right, #848de3, #6568d7);
+}
+.tint-1 avatar:not(.image) {
+  color: white;
+  background-image: linear-gradient(to top right, #a48ee7, #8660db);
+}
+.tint-2 avatar:not(.image) {
+  color: white;
+  background-image: linear-gradient(to top right, #47cdbc, #2eb1a2);
+}
+.tint-3 avatar:not(.image) {
+  color: white;
+  background-image: linear-gradient(to top right, #4ccb9d, #2ab184);
+}
+.tint-4 avatar:not(.image) {
+  color: white;
+  background-image: linear-gradient(to top right, #e67787, #d84760);
+}
+.tint-5 avatar:not(.image) {
+  color: white;
+  background-image: linear-gradient(to top right, #efbf43, #e5a02a);
+}
+.tint-6 avatar:not(.image) {
+  color: white;
+  background-image: linear-gradient(to top right, #4eb8e7, #27a0d6);
+}
+.tint-7 avatar:not(.image) {
+  color: white;
+  background-image: linear-gradient(to top right, #d880e6, #c44fd6);
 }
 .kanban-list {
   background: none;
@@ -1154,6 +1239,12 @@ button.event-chip.filled.starts:dir(rtl) {
 }
 .rail-badge:dir(rtl) {
   transform: translate(-4px, -4px);
+}
+.rail-mark:dir(rtl) {
+  transform: translate(-4px, 4px);
+}
+.rail-mark.at-start:dir(rtl) {
+  transform: translate(4px, 4px);
 }
 .account-bar:dir(rtl) {
   transform: translateX(10px);

@@ -315,7 +315,7 @@ impl Board {
         // Title row: the board's tile and name, then the filters.
         let plain = gtk::Image::from_icon_name("meron-board-symbolic");
         plain.add_css_class("board-tile");
-        let picture = adw::Avatar::new(32, None, false);
+        let picture = crate::avatar::new(32, None, false);
         let tile = gtk::Stack::builder()
             .valign(gtk::Align::Center)
             .css_classes(["board-tile-picture"])
@@ -1153,9 +1153,9 @@ impl Window {
                 let picture = str_of(&account, "avatar");
                 self.chat_avatar(&str_of(&account, "name"), &picture, 28)
             }
-            None => adw::Avatar::new(28, Some(t("accounts.unified")), true),
+            None => crate::avatar::new(28, Some(t("accounts.unified")), true),
         };
-        let title = label(&self.column_title(&spec), &["heading"]);
+        let title = label(&self.column_title(&spec), &["heading", "column-name"]);
         title.set_tooltip_text(Some(&self.column_place(&spec)));
         let (switch, name): (Option<gtk::MenuButton>, gtk::Widget) = if spec.of_chats() {
             title.set_hexpand(true);
@@ -1281,7 +1281,7 @@ impl Window {
                 part.set_visible(!minimized);
             }
             let width = if minimized {
-                64
+                48
             } else {
                 w.board.column_width.get()
             };
