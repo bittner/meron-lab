@@ -84,7 +84,9 @@ impl Window {
             Rc::new(move |proxy| {
                 let Some(w) = w.upgrade() else { return };
                 glib::spawn_future_local(async move {
-                    w.set_pref("proxy", proxy).await;
+                    if w.set_pref("proxy", proxy.clone()).await {
+                        w.board.web.follow_proxy(&proxy);
+                    }
                 });
             }),
         )

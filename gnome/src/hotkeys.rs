@@ -524,7 +524,7 @@ pub fn named(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
 
 /// Whether what is typed goes into `focus`.
 fn is_typing(focus: &gtk::Widget) -> bool {
-    focus.is::<gtk::Text>() || focus.is::<gtk::TextView>()
+    focus.is::<gtk::Text>() || focus.is::<gtk::TextView>() || super::web_page::is_page(focus)
 }
 
 impl Window {

@@ -4,8 +4,9 @@
 
 use super::boards::{Card, ColumnSpec, Dropped, columns, dropped, one_line};
 use super::chat_sources::Source;
-use super::i18n::{because, t, tf};
+use super::i18n::{because, t};
 use super::more::Pager;
+use super::web_columns::Placed;
 use super::{
     FOLDER_FILTER_FROM, FOLDERS, Load, Target, Window, ask, folders, is_feeds, label, str_of,
     unified_title,
@@ -30,7 +31,7 @@ pub struct Column {
     /// The search, filter and "Has Attachment" it was last read with.
     asked: RefCell<Option<(String, Filter, bool)>>,
     threads: RefCell<Vec<Value>>,
-    minimized: Cell<bool>,
+    minimized: Rc<Cell<bool>>,
     /// Loads started, and the latest one shown, so a slow load doesn't put
     /// older mail back over newer.
     loads_started: Cell<u64>,
@@ -191,15 +192,17 @@ pub struct Board {
     add_button: gtk::MenuButton,
     add_list: gtk::ListBox,
     add_filter: gtk::SearchEntry,
+    add_web: gtk::Button,
     /// What each row of `add_list` adds; None for section headings.
     add_choices: RefCell<Vec<Option<ColumnSpec>>>,
     pub filters: [gtk::ToggleButton; 3],
     columns: RefCell<Vec<Rc<Column>>>,
+    pub web: super::web_columns::WebColumns,
     filter: Cell<Filter>,
     /// The board menu's settings: only threads with attachments, and the
     /// columns' width with the stepper that changes it.
     attachments_only: Cell<bool>,
-    column_width: Cell<i32>,
+    pub column_width: Cell<i32>,
     width_label: gtk::Label,
     menu_button: gtk::MenuButton,
     narrower: gtk::Button,
@@ -374,6 +377,14 @@ impl Board {
         let add_content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         add_content.append(&add_filter);
         add_content.append(&add_scroll);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        line.append(&gtk::Image::from_icon_name("meron-globe-symbolic"));
+        line.append(&label(&format!("{}…", t("gnome.web.page")), &["body"]));
+        let add_web = gtk::Button::builder()
+            .child(&line)
+            .css_classes(["flat"])
+            .build();
+        add_content.append(&add_web);
         let add_button = gtk::MenuButton::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text(t("kanban.actions.addColumn"))
@@ -451,9 +462,11 @@ impl Board {
             add_button,
             add_list,
             add_filter,
+            add_web,
             add_choices: RefCell::default(),
             filters: [all, unread, starred],
             columns: RefCell::default(),
+            web: Default::default(),
             filter: Cell::new(Filter::All),
             attachments_only: Cell::new(false),
             column_width: Cell::new(COLUMN_WIDTH),
@@ -535,6 +548,13 @@ impl Window {
             }
         });
         self.scroll_while_dragging();
+        self.read_web_columns();
+        self.tell_web_notifiers();
+        let w = self.clone();
+        self.board.add_web.connect_clicked(move |_| {
+            w.board.add_button.popdown();
+            w.add_web_page();
+        });
     }
 
     /// The board search's options, plus Meron's "Search in" (every column or
@@ -735,6 +755,7 @@ impl Window {
         {
             column.widget.set_size_request(width, -1);
         }
+        self.board.web.set_width(width);
     }
 
     /// Mark everything in some columns read, the way Meron does per column: a
@@ -996,6 +1017,7 @@ impl Window {
             self.board.search_column.replace(None);
         }
         self.board.columns.replace(kept);
+        self.place_web_columns();
         if fewer {
             // With the columns in place, which it goes through.
             self.clear_picks();
@@ -1167,26 +1189,18 @@ impl Window {
             let (button, place) = self.folder_switch(&spec, &title);
             (Some(button), place.upcast())
         };
-        // Its name in the narrow strip a minimized column is.
-        let sideways = super::sideways::Sideways::of(&title);
-        sideways.set_halign(gtk::Align::Center);
         let count = gtk::Label::new(None);
         count.add_css_class("count-badge");
         count.set_valign(gtk::Align::Center);
         count.set_halign(gtk::Align::Center);
         count.set_visible(false);
-        let minimize = gtk::Button::from_icon_name("list-remove-symbolic");
-        minimize.set_tooltip_text(Some(t("kanban.actions.minimizeColumn")));
-        minimize.add_css_class("flat");
-        minimize.add_css_class("circular");
-        minimize.set_valign(gtk::Align::Center);
+        let minimize = super::column_fold::button();
         let menu = self.column_menu(&spec);
         menu.set_valign(gtk::Align::Center);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.add_css_class("kanban-head");
         head.append(&avatar);
         head.append(&name);
-        head.append(&sideways);
         head.append(&count);
         head.append(&minimize);
         head.append(&menu);
@@ -1218,13 +1232,13 @@ impl Window {
             pager,
             asked: RefCell::default(),
             threads: RefCell::default(),
-            minimized: Cell::new(false),
+            minimized: Rc::default(),
             loads_started: Cell::new(0),
             load_shown: Cell::new(0),
             fetched: Cell::new(false),
         });
         super::switch_folder::offer(&column, self.can_switch(&column.spec));
-        self.clone().make_draggable(&column, &head);
+        self.make_draggable(&column.widget, &head);
         self.take_cards(&column);
         self.wire_triage(&column.list);
 
@@ -1257,110 +1271,24 @@ impl Window {
             }
         });
 
-        // Minimized, a column shrinks to a narrow strip with its avatar, name
-        // and count, as in Meron.
-        let parts: Vec<glib::WeakRef<gtk::Widget>> = [
-            name.clone(),
-            menu.upcast(),
-            column.pager.widget.clone().upcast(),
-        ]
-        .map(|part| part.downgrade())
-        .into();
-        let (c, w) = (Rc::downgrade(&column), Rc::downgrade(self));
-        let (shrunk, head) = (minimize.downgrade(), head.downgrade());
-        let sideways = sideways.downgrade();
-        let show = move |minimized: bool| {
-            let (Some(c), Some(w)) = (c.upgrade(), w.upgrade()) else {
-                return;
-            };
-            let (Some(shrunk), Some(head)) = (shrunk.upgrade(), head.upgrade()) else {
-                return;
-            };
-            c.minimized.set(minimized);
-            for part in parts.iter().filter_map(|part| part.upgrade()) {
-                part.set_visible(!minimized);
-            }
-            let width = if minimized {
-                48
-            } else {
-                w.board.column_width.get()
-            };
-            c.widget.set_size_request(width, -1);
-            head.set_orientation(if minimized {
-                gtk::Orientation::Vertical
-            } else {
-                gtk::Orientation::Horizontal
-            });
-            // All of the strip is its head then, to click or to drag by.
-            head.set_vexpand(minimized);
-            shrunk.set_visible(!minimized);
-            if let Some(sideways) = sideways.upgrade() {
-                sideways.set_visible(minimized);
-            }
-            c.widget.set_focusable(minimized);
-            if minimized {
-                c.widget.add_css_class("minimized");
-                c.widget.set_cursor_from_name(Some("pointer"));
-            } else {
-                c.widget.remove_css_class("minimized");
-                c.widget.set_cursor(None);
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
+        let saved = move |minimized: bool| {
+            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                w.save_minimized(&c.spec, minimized);
             }
         };
-        show(self.is_minimized(&column.spec));
-        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
-        let button = minimize.downgrade();
-        let turn: Rc<dyn Fn(bool)> = Rc::new(move |minimized| {
-            let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) else {
-                return;
-            };
-            show(minimized);
-            w.save_minimized(&c.spec, minimized);
-            // What had the focus is hidden now.
-            if minimized {
-                c.widget.grab_focus();
-            } else if let Some(button) = button.upgrade() {
-                button.grab_focus();
-            }
-        });
-        let turned = turn.clone();
-        minimize.connect_clicked(move |_| turned(true));
-        // A click anywhere on the strip expands it, as in Meron, and so do
-        // the keys that press a button. One that turns into a drag doesn't.
-        let click = gtk::GestureClick::new();
-        let (c, turned) = (Rc::downgrade(&column), turn.clone());
-        click.connect_released(move |_, _, _, _| {
-            if c.upgrade().is_some_and(|c| c.minimized.get()) {
-                turned(false);
-            }
-        });
-        column.widget.add_controller(click);
-        let keys = gtk::EventControllerKey::new();
-        let c = Rc::downgrade(&column);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            use gtk::gdk::Key;
-            let presses = [Key::Return, Key::KP_Enter, Key::ISO_Enter, Key::space].contains(&key);
-            if presses && c.upgrade().is_some_and(|c| c.minimized.get()) {
-                turn(false);
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        column.widget.add_controller(keys);
-        // Which column it is, as its name may be cut short.
-        column.widget.set_has_tooltip(true);
-        let c = Rc::downgrade(&column);
-        column
-            .widget
-            .connect_query_tooltip(move |_, _, _, _, tooltip| {
-                let Some(c) = c.upgrade().filter(|c| c.minimized.get()) else {
-                    return false;
-                };
-                tooltip.set_text(Some(&tf(
-                    "kanban.actions.expandColumnNamed",
-                    &[("label", &c.title.label())],
-                )));
-                true
-            });
+        let w = Rc::downgrade(self);
+        super::column_fold::foldable(
+            &column.widget,
+            &head,
+            &minimize,
+            &title,
+            &[name, menu.upcast(), column.pager.widget.clone().upcast()],
+            &column.minimized,
+            self.is_minimized(&column.spec),
+            move || w.upgrade().map(|w| w.board.column_width.get()),
+            saved,
+        );
         column
     }
 
@@ -1588,30 +1516,30 @@ impl Window {
     /// Columns are reordered by dragging them by their header, as in Meron.
     /// The column dims while it is carried, and a line on the left or right
     /// of another column shows where it will land.
-    fn make_draggable(self: Rc<Self>, column: &Rc<Column>, head: &gtk::Box) {
-        // A column is known by its address while it is carried.
-        let id = |column: &Rc<Column>| Rc::as_ptr(column) as usize as u64;
+    pub(super) fn make_draggable(self: &Rc<Self>, column: &gtk::Box, head: &gtk::Box) {
+        // A column is known by its widget's address while it is carried.
+        let id = |column: &gtk::Box| column.as_ptr() as usize as u64;
         let source = gtk::DragSource::new();
         source.set_actions(gtk::gdk::DragAction::MOVE);
-        let carried = Rc::downgrade(column);
+        let carried = column.downgrade();
         source.connect_prepare(move |_, _, _| {
             Some(gtk::gdk::ContentProvider::for_value(
                 &id(&carried.upgrade()?).to_value(),
             ))
         });
-        let carried = Rc::downgrade(column);
+        let carried = column.downgrade();
         source.connect_drag_begin(move |source, _| {
             let Some(carried) = carried.upgrade() else {
                 return;
             };
-            let picture = gtk::WidgetPaintable::new(Some(&carried.widget)).current_image();
+            let picture = gtk::WidgetPaintable::new(Some(&carried)).current_image();
             source.set_icon(Some(&picture), 24, 24);
-            carried.widget.add_css_class("dragging");
+            carried.add_css_class("dragging");
         });
-        let carried = Rc::downgrade(column);
+        let carried = column.downgrade();
         source.connect_drag_end(move |_, _, _| {
             if let Some(carried) = carried.upgrade() {
-                carried.widget.remove_css_class("dragging");
+                carried.remove_css_class("dragging");
             }
         });
         // By its name too, which is a button.
@@ -1619,33 +1547,29 @@ impl Window {
         head.add_controller(source);
 
         let target = gtk::DropTarget::new(u64::static_type(), gtk::gdk::DragAction::MOVE);
-        let landing = Rc::downgrade(column);
+        let landing = column.downgrade();
         let mark = move |x: f64| {
             let Some(landing) = landing.upgrade() else {
                 return gtk::gdk::DragAction::empty();
             };
-            let before = lands_before(&landing.widget, x);
-            landing
-                .widget
-                .remove_css_class(if before { "drop-after" } else { "drop-before" });
-            landing
-                .widget
-                .add_css_class(if before { "drop-before" } else { "drop-after" });
+            let before = lands_before(&landing, x);
+            landing.remove_css_class(if before { "drop-after" } else { "drop-before" });
+            landing.add_css_class(if before { "drop-before" } else { "drop-after" });
             gtk::gdk::DragAction::MOVE
         };
         let marked = mark.clone();
         target.connect_enter(move |_, x, _| marked(x));
         target.connect_motion(move |_, x, _| mark(x));
-        let landing = Rc::downgrade(column);
+        let landing = column.downgrade();
         let unmark = move || {
             if let Some(landing) = landing.upgrade() {
-                landing.widget.remove_css_class("drop-before");
-                landing.widget.remove_css_class("drop-after");
+                landing.remove_css_class("drop-before");
+                landing.remove_css_class("drop-after");
             }
         };
         let unmarked = unmark.clone();
         target.connect_leave(move |_| unmarked());
-        let (w, landing) = (Rc::downgrade(&self), Rc::downgrade(column));
+        let (w, landing) = (Rc::downgrade(self), column.downgrade());
         target.connect_drop(move |_, value, x, _| {
             unmark();
             let (Some(w), Some(landing)) = (w.upgrade(), landing.upgrade()) else {
@@ -1654,39 +1578,88 @@ impl Window {
             let Ok(carried) = value.get::<u64>() else {
                 return false;
             };
-            let mut columns = w.board.columns.borrow_mut();
-            let Some(from) = columns.iter().position(|c| id(c) == carried) else {
-                return false;
-            };
-            if Rc::ptr_eq(&columns[from], &landing) {
-                return false;
+            let mut child = w.board.columns_box.first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                if let Some(moved) = widget
+                    .downcast_ref::<gtk::Box>()
+                    .filter(|c| id(c) == carried)
+                {
+                    return w.move_column(moved, &landing, !lands_before(&landing, x));
+                }
             }
-            let moved = columns.remove(from);
-            let to = columns
-                .iter()
-                .position(|c| Rc::ptr_eq(c, &landing))
-                .expect("the column dropped on is there");
-            let after = !lands_before(&landing.widget, x);
-            let to = to + usize::from(after);
-            columns.insert(to, moved.clone());
-            let previous = to.checked_sub(1).map(|at| columns[at].widget.clone());
-            w.board
-                .columns_box
-                .reorder_child_after(&moved.widget, previous.as_ref());
-            drop(columns);
-            // Before or after the same column in the board as stored, which
-            // may have others not shown here.
-            w.change_columns(|columns| {
-                let from = columns.iter().position(|spec| *spec == moved.spec);
-                let Some(from) = from else { return };
-                let spec = columns.remove(from);
-                let to = columns.iter().position(|spec| *spec == landing.spec);
-                let to = to.map_or(columns.len(), |to| to + usize::from(after));
-                columns.insert(to, spec);
-            });
-            true
+            false
         });
-        column.widget.add_controller(target);
+        // Before a web page takes what is dragged over it for its own.
+        target.set_propagation_phase(gtk::PropagationPhase::Capture);
+        column.add_controller(target);
+    }
+
+    /// Put a column before or after another, as the board and the web columns
+    /// are then kept.
+    fn move_column(self: &Rc<Self>, moved: &gtk::Box, landing: &gtk::Box, after: bool) -> bool {
+        let mut order = self.arranged();
+        let at = |order: &[Placed], widget: &gtk::Box| {
+            order
+                .iter()
+                .position(|placed| self.widget_of(placed).as_ref() == Some(widget))
+        };
+        let Some(from) = at(&order, moved).filter(|_| moved != landing) else {
+            return false;
+        };
+        let placed = order.remove(from);
+        let Some(to) = at(&order, landing) else {
+            return false;
+        };
+        order.insert(to + usize::from(after), placed);
+        let mail: Vec<ColumnSpec> = order
+            .iter()
+            .filter_map(|placed| match placed {
+                Placed::Mail(spec) => Some(spec.clone()),
+                Placed::Web(_) => None,
+            })
+            .collect();
+        if mail != self.columns_shown() {
+            let mail = mail.clone();
+            self.change_columns(|columns| *columns = mail);
+        }
+        self.keep_web_order(&order);
+        self.draw_columns(&mail);
+        true
+    }
+
+    /// The widget of a column, unless its account isn't here.
+    pub(super) fn widget_of(&self, placed: &Placed) -> Option<gtk::Box> {
+        match placed {
+            Placed::Mail(spec) => {
+                let columns = self.board.columns.borrow();
+                let column = columns.iter().find(|column| column.spec == *spec);
+                column.map(|column| column.widget.clone())
+            }
+            Placed::Web(id) => self.board.web.widget(id),
+        }
+    }
+
+    /// Put the web columns of the board shown among its others.
+    pub(super) fn place_web_columns(self: &Rc<Self>) {
+        let columns = &self.board.columns_box;
+        for gone in self.draw_web_columns() {
+            if gone.parent().is_some() {
+                columns.remove(&gone);
+            }
+        }
+        let mut before: Option<gtk::Box> = None;
+        for placed in self.arranged() {
+            let Some(widget) = self.widget_of(&placed) else {
+                continue;
+            };
+            if widget.parent().is_none() {
+                columns.insert_child_after(&widget, before.as_ref());
+            } else {
+                columns.reorder_child_after(&widget, before.as_ref());
+            }
+            before = Some(widget);
+        }
     }
 
     pub(super) fn load_board(self: Rc<Self>) {

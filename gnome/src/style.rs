@@ -436,6 +436,52 @@ entry.with-options {
   margin: 6px;
   min-width: 380px;
 }
+/* A web page's profile: its color along the head and in its icon. */
+.profile-red {
+  --profile-color: #e01b24;
+}
+.profile-orange {
+  --profile-color: #e66100;
+}
+.profile-amber {
+  --profile-color: #d9a400;
+}
+.profile-green {
+  --profile-color: #2ec27e;
+}
+.profile-teal {
+  --profile-color: #12a5a5;
+}
+.profile-blue {
+  --profile-color: #3584e4;
+}
+.profile-violet {
+  --profile-color: #9141ac;
+}
+.profile-pink {
+  --profile-color: #d6409f;
+}
+.kanban-column.with-profile > .kanban-head {
+  box-shadow: inset 0 3px var(--profile-color);
+}
+.profile-icon {
+  color: var(--profile-color);
+}
+.profile-choice {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+.profile-choice.swatch {
+  min-width: 22px;
+  min-height: 22px;
+  margin: 3px;
+  background: var(--profile-color);
+}
+.profile-choice.swatch:checked {
+  outline: 2px solid var(--profile-color);
+  outline-offset: 2px;
+}
 /* A column being dragged, and where it will land. */
 .kanban-column.dragging {
   opacity: 0.4;

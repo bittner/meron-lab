@@ -69,7 +69,7 @@ impl ColumnSpec {
 
     /// What tells it from the board's other columns, as Meron's settings
     /// name it.
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         let query = self.query.as_ref().map(|query| format!("\n{query}"));
         format!(
             "{}\n{}{}",
@@ -355,6 +355,10 @@ impl Window {
             .minimized
             .replace(prefs[MINIMIZED].as_object().cloned().unwrap_or_default());
         self.restore_place();
+        let awaited = self.board.web.awaited.take();
+        if let Some(column) = awaited {
+            self.show_web_column(&column);
+        }
     }
 
     /// The board there is until the user changes it: the unified inbox, then
@@ -375,7 +379,7 @@ impl Window {
         }
     }
 
-    fn save_boards(self: &Rc<Self>) {
+    pub fn save_boards(self: &Rc<Self>) {
         self.board.stored.set(true);
         let boards = json!(*self.board.boards.borrow());
         self.save_board_pref(BOARDS, boards);
@@ -456,9 +460,11 @@ impl Window {
     pub fn change_columns(self: &Rc<Self>, change: impl FnOnce(&mut Vec<ColumnSpec>)) {
         let id = self.board.shown.borrow().clone();
         self.change_board(&id, |board| {
-            let mut now = columns(board);
+            let before = columns(board);
+            let mut now = before.clone();
             change(&mut now);
             set_columns(board, &now);
+            self.follow_columns(&id, &before, &now);
         });
     }
 
@@ -529,6 +535,7 @@ impl Window {
                 .map(|board| str_of(board, "id"))
         };
         self.save_boards();
+        self.forget_web_columns(id);
         if shown {
             match next {
                 Some(next) => self.show_board_of(&next),
@@ -613,6 +620,7 @@ impl Window {
             }
             if new != old {
                 set_columns(board, &new);
+                self.follow_columns(&str_of(board, "id"), &old, &new);
                 changed = true;
             }
         }

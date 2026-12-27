@@ -34,6 +34,7 @@ mod chat_search;
 mod chat_sources;
 mod chat_text;
 mod chats;
+mod column_fold;
 mod compose;
 mod connection;
 mod contact_accounts;
@@ -118,6 +119,11 @@ mod triage;
 mod update_install;
 mod updates;
 mod views;
+mod web_columns;
+mod web_fullscreen;
+mod web_page;
+mod web_profiles;
+mod web_settings;
 mod week;
 mod whats_new;
 mod when;
@@ -230,6 +236,17 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&chat);
+    let page = gio::SimpleAction::new(web_page::SHOW_WEB_COLUMN, Some(glib::VariantTy::STRING));
+    let (showing, weak) = (start.clone(), app.downgrade());
+    page.connect_activate(move |_, target| {
+        let target = target.and_then(|target| target.get::<String>());
+        if let (Some(app), Some(target)) = (weak.upgrade(), target)
+            && let Some(w) = showing(&app)
+        {
+            w.show_notified_page(&target);
+        }
+    });
+    app.add_action(&page);
     let opening = start.clone();
     app.connect_activate(move |app| {
         start(app);
@@ -831,7 +848,8 @@ impl Window {
             .maximized(state.maximised)
             .width_request(window_state::MIN_WIDTH)
             .height_request(window_state::MIN_HEIGHT)
-            .content(&startup.notices)
+            // What a web page fills the screen over.
+            .content(&gtk::Overlay::builder().child(&startup.notices).build())
             .build();
         window_state::track(&window, state, state_path);
         // Below Meron's width for it, the side panel slides over the rest
@@ -1303,6 +1321,7 @@ impl Window {
             Some(gtk::CallbackAction::new(move |_, _| {
                 let typing = gtk::prelude::GtkWindowExt::focus(&w.window).is_some_and(|focus| {
                     focus.is::<gtk::Editable>()
+                        || web_page::is_page(&focus)
                         || (focus.is::<gtk::TextView>() && !reader::in_empty_reply(&focus))
                 });
                 if !w.on_board() || !w.board.shows_reader() || typing {

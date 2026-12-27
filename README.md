@@ -74,6 +74,7 @@ MERON_PROFILE=meron-gnome ./meron-gnome-linux-amd64.AppImage
 ## Features
 
 - Unified inbox, kanban boards and chat view
+- Web pages as columns of a board, each site or account with cookies of its own
 - Tags, smart folders, and rules for arriving mail
 - IMAP/SMTP email, with sign-in for Google and Microsoft, and RSS/Atom feeds
 - Rich-text writing, drafts, and mail sent later

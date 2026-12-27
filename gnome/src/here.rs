@@ -25,6 +25,13 @@ pub const PLACE: &str = "place";
 /// Whether the full calendar shows a week, "week", rather than a month.
 pub const CALENDAR_VIEW: &str = "calendar_view";
 
+/// The web pages on the boards, and the profiles their sign-ins are kept in:
+/// those stay on this computer (see web_columns.rs).
+pub const WEB_COLUMNS: &str = "web_columns";
+pub const WEB_PROFILES: &str = "web_profiles";
+/// The origins that asked to notify, and whether each may.
+pub const WEB_NOTIFIERS: &str = "web_notifiers";
+
 pub struct Here {
     path: PathBuf,
     values: RefCell<Value>,

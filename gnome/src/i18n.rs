@@ -1,6 +1,7 @@
 //! What the app says, in the reader's language, from the locale files every
 //! Meron app is built with. Texts that only this app has are there too, under
-//! `gnome.`. Read once, as the app starts; another language chosen in Settings
+//! `gnome.`, and those Meron doesn't have yet in this app's own `texts.json`.
+//! Read once, as the app starts; another language chosen in Settings
 //! is there from the next start on.
 
 use gtk::{gio, glib};
@@ -65,13 +66,20 @@ impl Texts {
             gio::resources_register_include!("locales.gresource")
                 .expect("bundled resources register");
         });
+        let own: HashMap<String, HashMap<String, String>> =
+            serde_json::from_str(include_str!("../data/texts.json"))
+                .expect("texts by their keys, by language");
         let mut texts = HashMap::new();
         for from in ["en", language] {
             let path = format!("/jp/nonbili/meron/locales/{from}.json");
             let file = gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE)
                 .expect("every language is bundled");
-            let read: HashMap<String, String> =
+            let mut read: HashMap<String, String> =
                 serde_json::from_slice(&file).expect("a locale file has texts by their keys");
+            // Meron's own come first, once it has them.
+            for (key, text) in own.get(from).into_iter().flatten() {
+                read.entry(key.clone()).or_insert_with(|| text.clone());
+            }
             texts.extend(read.into_iter().map(|(key, text)| {
                 // Quoted as ICU has it. Those with values are read later.
                 let plain = !text.contains('{') || text.contains("'{");

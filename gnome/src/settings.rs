@@ -388,6 +388,24 @@ const SETTINGS_INDEX: &[(&str, Msg, Msg, &str)] = &[
         "pgp encrypt sign keyserver",
     ),
     (
+        "web",
+        msg("gnome.web.pages"),
+        msg("gnome.web.profiles"),
+        "browser site account container",
+    ),
+    (
+        "web",
+        msg("gnome.web.pages"),
+        msg("settings.sections.notifications"),
+        "browser site permission",
+    ),
+    (
+        "web",
+        msg("gnome.web.pages"),
+        msg("gnome.web.clearData"),
+        "browser sign out privacy",
+    ),
+    (
         "sync",
         msg("sync.title"),
         msg("sync.title"),
@@ -1015,6 +1033,12 @@ impl Window {
                     );
                 }
 
+                add_nav(
+                    &sidebar_box,
+                    "web",
+                    icon_nav_button("meron-globe-symbolic", t("gnome.web.pages")),
+                );
+
                 // Collapsible Advanced group (Sync, Servers, AI Assistants).
                 let has_sync = w.core.offers("sync.status");
                 let has_mcp = w.server().is_none();
@@ -1459,6 +1483,7 @@ impl Window {
                 t("crypto.account.title"),
                 &self.encryption_page(settings),
             )),
+            "web" => Some(wrap_page(t("gnome.web.pages"), &self.web_settings_page())),
             "sync" if self.core.offers("sync.status") => {
                 Some(wrap_page(t("sync.title"), &self.sync_page(settings)))
             }

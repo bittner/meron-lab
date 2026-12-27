@@ -1,0 +1,1150 @@
+//! Web pages as columns of a board, among those of mail. They are kept on
+//! this computer alone, apart from the boards: their sign-ins are here, and
+//! Meron's other apps would drop columns they don't know.
+
+use super::boards::ColumnSpec;
+use super::here::WEB_COLUMNS;
+use super::i18n::{because, t};
+use super::web_fullscreen::{fill_the_screen, take_away, uncover};
+use super::web_page::{clear, follow_proxy, guard, host, seem_seen, site};
+use super::web_profiles::{Look, Profile};
+use super::{Window, ask, column_fold, feeds, label, open_uri, str_of};
+use adw::prelude::*;
+use gtk::glib;
+use serde_json::{Value, json};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use webkit::prelude::*;
+
+/// How large a page may be drawn, and by how much more each time.
+const ZOOM: (f64, f64) = (0.5, 2.0);
+const ZOOM_STEP: f64 = 0.1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    pub id: String,
+    board: String,
+    pub url: String,
+    /// What it is called; its site, when empty.
+    name: String,
+    /// The profile its cookies and storage are in; one for its site alone,
+    /// when empty.
+    pub profile: String,
+    zoom: f64,
+    minimized: bool,
+    /// Whether its page is let go of until the user wants it back.
+    paused: bool,
+    /// The key of the column of mail it comes after; none, when empty.
+    after: String,
+}
+
+impl Spec {
+    fn read(value: &Value) -> Option<Spec> {
+        let text = |key: &str| str_of(value, key);
+        let spec = Spec {
+            id: text("id"),
+            board: text("board"),
+            url: text("url"),
+            name: text("name"),
+            profile: text("profile"),
+            zoom: value["zoom"].as_f64().unwrap_or(1.0).clamp(ZOOM.0, ZOOM.1),
+            minimized: value["minimized"] == true,
+            paused: value["paused"] == true,
+            after: text("after"),
+        };
+        // The profile names a folder.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let fine = !spec.id.is_empty() && site(&spec.url).is_some();
+        (fine && spec.profile.chars().all(plain)).then_some(spec)
+    }
+
+    fn value(&self) -> Value {
+        json!({
+            "id": self.id,
+            "board": self.board,
+            "url": self.url,
+            "name": self.name,
+            "profile": self.profile,
+            "zoom": self.zoom,
+            "minimized": self.minimized,
+            "paused": self.paused,
+            "after": self.after,
+        })
+    }
+
+    /// What it is called.
+    pub fn title(&self) -> String {
+        match self.name.is_empty() {
+            true => site(&self.url).unwrap_or_default(),
+            false => self.name.clone(),
+        }
+    }
+
+    /// What its column says it is: the name it was given, or what the page
+    /// itself is `titled`.
+    fn heading(&self, titled: &str) -> String {
+        match self.name.is_empty() && !titled.is_empty() {
+            true => titled.to_string(),
+            false => self.title(),
+        }
+    }
+
+    /// All of what it is, as its heading may be cut short, and where it is
+    /// `at`, as a page may be titled anything.
+    fn tip(&self, titled: &str, profile: Option<&Profile>, at: &str) -> String {
+        let mut first = self.heading(titled);
+        if let Some(profile) = profile {
+            first = format!("{first} · {}", profile.name);
+        }
+        match self.name.is_empty() || titled.is_empty() {
+            true => format!("{first}\n{at}"),
+            false => format!("{first}\n{titled}\n{at}"),
+        }
+    }
+
+    /// The folder its cookies and storage are in.
+    fn folder(&self) -> String {
+        match self.profile.is_empty() {
+            true => format!("site-{}", site(&self.url).unwrap_or_default()),
+            false => super::web_profiles::folder(&self.profile),
+        }
+    }
+}
+
+/// A column of a board, of mail or a web page by its ID.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Placed {
+    Mail(ColumnSpec),
+    Web(String),
+}
+
+/// The columns of a board in order: each web page after the column it is
+/// kept with, or at the end where that is gone.
+fn arrange(mail: &[ColumnSpec], web: &[Spec]) -> Vec<Placed> {
+    let after = |key: &str| {
+        web.iter()
+            .filter(move |spec| spec.after == key)
+            .map(|spec| Placed::Web(spec.id.clone()))
+            .collect::<Vec<_>>()
+    };
+    let mut order = after("");
+    for column in mail {
+        order.push(Placed::Mail(column.clone()));
+        order.extend(after(&column.key()));
+    }
+    for spec in web {
+        let placed = Placed::Web(spec.id.clone());
+        if !order.contains(&placed) {
+            order.push(placed);
+        }
+    }
+    order
+}
+
+/// What a web page comes after once the mail columns changed: the same one,
+/// the one now in its place, or the nearest before it that is left.
+fn moved_on(after: &str, before: &[String], now: &[String]) -> String {
+    let left = |key: &String| now.contains(key);
+    let Some(at) = before.iter().position(|key| key == after) else {
+        return after.to_string();
+    };
+    if left(&before[at]) {
+        return after.to_string();
+    }
+    if before.len() == now.len() && !before.contains(&now[at]) {
+        return now[at].clone();
+    }
+    let nearest = before[..at].iter().rev().find(|key| left(key));
+    nearest.cloned().unwrap_or_default()
+}
+
+/// Where a page was when it was let go of, to go on from there.
+struct Left {
+    /// With what it went through before, and how far it was scrolled.
+    state: Option<webkit::WebViewSessionState>,
+    title: String,
+    at: String,
+}
+
+pub struct WebColumn {
+    pub spec: Spec,
+    pub widget: gtk::Box,
+    slot: adw::Bin,
+    icon: gtk::Image,
+    title: gtk::Label,
+    /// Its profile's icon.
+    badge: Option<gtk::Image>,
+    back: gtk::Button,
+    /// None until it is first on screen, and while minimized or paused: a
+    /// page takes too much memory to keep out of sight.
+    page: RefCell<Option<webkit::WebView>>,
+    left: RefCell<Option<Left>>,
+    minimized: Rc<Cell<bool>>,
+    paused: Cell<bool>,
+    /// Minimizes it, or widens it.
+    turn: OnceCell<Rc<dyn Fn(bool)>>,
+}
+
+impl WebColumn {
+    /// Look as its profile now does, with the page left as it is.
+    pub fn follow_profile(&self, profile: &Profile) {
+        let Some(badge) = &self.badge else {
+            return;
+        };
+        profile.color_only(&self.widget);
+        profile.show_in(badge);
+    }
+
+    /// What its page is titled; empty for none.
+    fn titled(&self) -> String {
+        if let Some(left) = self.left.borrow().as_ref().filter(|_| self.paused.get()) {
+            return left.title.clone();
+        }
+        let title = self.page.borrow().as_ref().and_then(|page| page.title());
+        title.map_or_else(String::new, |title| title.trim().to_string())
+    }
+
+    fn show_title(&self) {
+        self.title.set_label(&self.spec.heading(&self.titled()));
+    }
+
+    /// The address its page is at, or starts from.
+    pub fn at(&self) -> String {
+        if let Some(left) = self.left.borrow().as_ref() {
+            return left.at.clone();
+        }
+        let at = self.page.borrow().as_ref().and_then(|page| page.uri());
+        let at = at.filter(|url| host(url).is_some());
+        at.map_or_else(|| self.spec.url.clone(), |url| url.to_string())
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.page.borrow().is_some()
+    }
+
+    /// Let go of the page, to go on from where it is later.
+    fn leave(&self) {
+        let page = self.page.borrow().clone();
+        // One that got nowhere yet starts over, from where it was to go on.
+        let left = match page.filter(|page| page.uri().is_some()) {
+            Some(page) => Some(Left {
+                state: page.session_state(),
+                title: self.titled(),
+                at: self.at(),
+            }),
+            None => self.left.take(),
+        };
+        self.unload();
+        self.left.replace(left);
+    }
+
+    /// Let go of the page and what it runs in, and of where it was.
+    pub fn unload(&self) {
+        self.left.take();
+        self.slot.set_child(None::<&gtk::Widget>);
+        self.back.set_sensitive(false);
+        // WebKit would keep its process a while, for another page.
+        if let Some(page) = self.page.take() {
+            take_away(&page);
+            page.terminate_web_process();
+        }
+        self.show_title();
+    }
+}
+
+#[derive(Default)]
+pub struct WebColumns {
+    /// Those of every board.
+    pub specs: RefCell<Vec<Spec>>,
+    /// The profiles the user made.
+    pub profiles: RefCell<Vec<Profile>>,
+    /// Those drawn so far. One of a board not shown now keeps its page.
+    pub columns: RefCell<Vec<Rc<WebColumn>>>,
+    pub sessions: RefCell<BTreeMap<String, webkit::NetworkSession>>,
+    /// What pages notified of and wasn't closed yet.
+    pub notices: RefCell<BTreeMap<String, webkit::Notification>>,
+    /// The column to show once the boards are read, as a notification started
+    /// the app.
+    pub awaited: RefCell<Option<String>>,
+}
+
+impl WebColumns {
+    fn of_board(&self, board: &str) -> Vec<Spec> {
+        let specs = self.specs.borrow();
+        let of_it = specs.iter().filter(|spec| spec.board == board);
+        of_it.cloned().collect()
+    }
+
+    pub fn widget(&self, id: &str) -> Option<gtk::Box> {
+        let columns = self.columns.borrow();
+        let column = columns.iter().find(|column| column.spec.id == id);
+        column.map(|column| column.widget.clone())
+    }
+
+    pub fn set_width(&self, width: i32) {
+        for column in self.columns.borrow().iter() {
+            if !column.minimized.get() {
+                column.widget.set_size_request(width, -1);
+            }
+        }
+    }
+
+    /// Connect every page through `proxy`, as the app's was changed.
+    pub fn follow_proxy(&self, proxy: &Value) {
+        for session in self.sessions.borrow().values() {
+            follow_proxy(session, proxy);
+        }
+    }
+}
+
+impl Window {
+    pub(super) fn read_web_columns(&self) {
+        self.read_web_profiles();
+        let kept = self.here.get(WEB_COLUMNS);
+        let specs = kept.as_array().into_iter().flatten().filter_map(Spec::read);
+        self.board.web.specs.replace(specs.collect());
+    }
+
+    pub(super) fn save_web_columns(&self) {
+        let specs = self.board.web.specs.borrow();
+        let specs: Vec<Value> = specs.iter().map(Spec::value).collect();
+        if let Err(err) = self.here.set(WEB_COLUMNS, json!(specs)) {
+            eprintln!("meron-gnome: cannot save the web columns: {err}");
+        }
+    }
+
+    fn change_web_column(&self, id: &str, change: impl FnOnce(&mut Spec)) {
+        if let Some(spec) = self
+            .board
+            .web
+            .specs
+            .borrow_mut()
+            .iter_mut()
+            .find(|spec| spec.id == id)
+        {
+            change(spec);
+        }
+        self.save_web_columns();
+    }
+
+    /// Every column of the board shown, in order.
+    pub(super) fn arranged(&self) -> Vec<Placed> {
+        let web = self.board.web.of_board(&self.board.shown.borrow());
+        arrange(&self.columns_shown(), &web)
+    }
+
+    /// Keep the web pages of the board shown where `order` has them.
+    pub(super) fn keep_web_order(&self, order: &[Placed]) {
+        let mut specs = self.board.web.specs.borrow_mut();
+        let mut after = String::new();
+        for placed in order {
+            match placed {
+                Placed::Mail(column) => after = column.key(),
+                Placed::Web(id) => {
+                    // At the end, so those after the same column are in order.
+                    if let Some(at) = specs.iter().position(|spec| spec.id == *id) {
+                        let mut spec = specs.remove(at);
+                        spec.after = after.clone();
+                        specs.push(spec);
+                    }
+                }
+            }
+        }
+        drop(specs);
+        self.save_web_columns();
+    }
+
+    /// Keep web pages in place as a board's columns of mail change.
+    pub(super) fn follow_columns(&self, board: &str, before: &[ColumnSpec], now: &[ColumnSpec]) {
+        let keys = |columns: &[ColumnSpec]| columns.iter().map(ColumnSpec::key).collect::<Vec<_>>();
+        let (before, now) = (keys(before), keys(now));
+        let mut changed = false;
+        for spec in self.board.web.specs.borrow_mut().iter_mut() {
+            let after = moved_on(&spec.after, &before, &now);
+            if spec.board == board && spec.after != after {
+                spec.after = after;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_web_columns();
+        }
+    }
+
+    /// A board is gone, and its web pages with it.
+    pub(super) fn forget_web_columns(self: &Rc<Self>, board: &str) {
+        let web = &self.board.web;
+        web.specs.borrow_mut().retain(|spec| spec.board != board);
+        self.save_web_columns();
+        self.place_web_columns();
+    }
+
+    /// Fit the web columns drawn to those there are. Returns the widgets of
+    /// those not on the board shown.
+    pub(super) fn draw_web_columns(self: &Rc<Self>) -> Vec<gtk::Box> {
+        let web = &self.board.web;
+        let shown = self.board.shown.borrow().clone();
+        let there = web.specs.borrow().clone();
+        let mut kept = Vec::new();
+        let mut off = Vec::new();
+        for column in web.columns.take() {
+            let spec = there.iter().find(|spec| spec.id == column.spec.id);
+            // One changed is drawn anew.
+            let same = spec.is_some_and(|spec| {
+                (&spec.url, &spec.name, &spec.profile)
+                    == (&column.spec.url, &column.spec.name, &column.spec.profile)
+            });
+            if !same {
+                column.unload();
+            }
+            if !same || column.spec.board != shown {
+                off.push(column.widget.clone());
+            }
+            if same {
+                kept.push(column);
+            }
+        }
+        for spec in there.iter().filter(|spec| spec.board == shown) {
+            if !kept.iter().any(|column| column.spec.id == spec.id) {
+                kept.push(self.new_web_column(spec.clone()));
+            }
+        }
+        web.columns.replace(kept);
+        off
+    }
+
+    fn new_web_column(self: &Rc<Self>, spec: Spec) -> Rc<WebColumn> {
+        let name = spec.title();
+        // Which of several accounts it is.
+        let profile = self.web_profile(&spec.profile);
+        let icon = gtk::Image::builder()
+            .icon_name("meron-globe-symbolic")
+            .pixel_size(20)
+            .build();
+        let title = label(&name, &["heading", "column-name"]);
+        title.set_hexpand(true);
+        title.set_max_width_chars(1);
+        let button = |icon: &str, tip: &str| {
+            gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(tip)
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "circular"])
+                .build()
+        };
+        let back = button("go-previous-symbolic", t("buttons.back"));
+        back.set_sensitive(false);
+        let reload = button("view-refresh-symbolic", t("gnome.web.reload"));
+        let minimize = column_fold::button();
+        let menu = self.web_column_menu(&spec.id);
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        head.add_css_class("kanban-head");
+        head.append(&icon);
+        let badge = profile.as_ref().map(Profile::image);
+        if let Some(badge) = &badge {
+            head.append(badge);
+        }
+        head.append(&title);
+        head.append(&back);
+        head.append(&reload);
+        head.append(&minimize);
+        head.append(&menu);
+        let slot = adw::Bin::builder().vexpand(true).build();
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        widget.add_css_class("kanban-column");
+        widget.set_hexpand(false);
+        // The page's corners are cut to the column's.
+        widget.set_overflow(gtk::Overflow::Hidden);
+        if let Some(profile) = &profile {
+            widget.add_css_class("with-profile");
+            profile.color_only(&widget);
+        }
+        widget.append(&head);
+        widget.append(&slot);
+        let paused = Cell::new(spec.paused);
+        let column = Rc::new(WebColumn {
+            spec,
+            widget,
+            slot: slot.clone(),
+            icon,
+            title: title.clone(),
+            badge,
+            back: back.clone(),
+            page: RefCell::default(),
+            left: RefCell::default(),
+            minimized: Rc::default(),
+            paused,
+            turn: OnceCell::new(),
+        });
+        self.make_draggable(&column.widget, &head);
+
+        title.set_has_tooltip(true);
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
+        title.connect_query_tooltip(move |_, _, _, _, tooltip| {
+            let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) else {
+                return false;
+            };
+            let profile = w.web_profile(&c.spec.profile);
+            let tip = c.spec.tip(&c.titled(), profile.as_ref(), &c.at());
+            tooltip.set_text(Some(&tip));
+            true
+        });
+        let c = Rc::downgrade(&column);
+        back.connect_clicked(move |_| {
+            let page = c.upgrade().and_then(|c| c.page.borrow().clone());
+            if let Some(page) = page {
+                page.go_back();
+            }
+        });
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
+        reload.connect_clicked(move |_| {
+            let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) else {
+                return;
+            };
+            if c.paused.get() {
+                return w.pause_web_column(&c, false);
+            }
+            let page = c.page.borrow().clone();
+            match page {
+                Some(page) if page.uri().is_some() => page.reload(),
+                _ => {
+                    c.unload();
+                    w.load_web_column(&c);
+                }
+            }
+        });
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
+        let turned = move |minimized: bool| {
+            let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) else {
+                return;
+            };
+            w.change_web_column(&c.spec.id, |spec| spec.minimized = minimized);
+            match minimized {
+                true => c.leave(),
+                false => w.load_web_column(&c),
+            }
+        };
+        let w = Rc::downgrade(self);
+        let turn = column_fold::foldable(
+            &column.widget,
+            &head,
+            &minimize,
+            &title,
+            &[
+                title.clone().upcast(),
+                back.upcast(),
+                reload.upcast(),
+                menu.upcast(),
+                slot.upcast(),
+            ],
+            &column.minimized,
+            column.spec.minimized,
+            move || w.upgrade().map(|w| w.board.column_width.get()),
+            turned,
+        );
+        let _ = column.turn.set(turn);
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
+        column.widget.connect_map(move |_| {
+            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                w.load_web_column(&c);
+            }
+        });
+        column
+    }
+
+    /// Let go of a column's page until the user wants it back, or get it back.
+    fn pause_web_column(self: &Rc<Self>, column: &Rc<WebColumn>, pause: bool) {
+        self.change_web_column(&column.spec.id, |spec| spec.paused = pause);
+        column.paused.set(pause);
+        if pause {
+            column.leave();
+            column.show_title();
+        }
+        self.load_web_column(column);
+    }
+
+    /// Say in place of the page that it is paused, with a way to go on.
+    fn show_paused(self: &Rc<Self>, column: &Rc<WebColumn>) {
+        let resume = pill(t("chats.resume"));
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
+        resume.connect_clicked(move |_| {
+            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                w.pause_web_column(&c, false);
+            }
+        });
+        let says = adw::StatusPage::builder()
+            .icon_name("media-playback-pause-symbolic")
+            .title(t("settings.account.paused"))
+            .css_classes(["compact"])
+            .child(&resume)
+            .build();
+        column.slot.set_child(Some(&says));
+    }
+
+    /// Load a column's page, unless it is there, minimized or paused.
+    pub(super) fn load_web_column(self: &Rc<Self>, column: &Rc<WebColumn>) {
+        if column.minimized.get() || column.is_loaded() {
+            return;
+        }
+        if column.paused.get() {
+            return self.show_paused(column);
+        }
+        let spec = &column.spec;
+        let folder = spec.folder();
+        let known = self.board.web.sessions.borrow().get(&folder).cloned();
+        let session = match known {
+            Some(session) => session,
+            None => {
+                let kept = self.web_folder().join(&folder);
+                match self.web_session(&kept) {
+                    Ok(session) => session,
+                    Err(err) => return self.web_page_failed(column, &err.to_string()),
+                }
+            }
+        };
+        self.board
+            .web
+            .sessions
+            .borrow_mut()
+            .insert(folder, session.clone());
+        let page = webkit::WebView::builder()
+            .network_session(&session)
+            .vexpand(true)
+            .build();
+        self.pass_on_notices(&page, &spec.id);
+        guard(&page, &spec.url);
+        seem_seen(&page);
+        fill_the_screen(&page, &column.slot);
+        let zoom = {
+            let specs = self.board.web.specs.borrow();
+            specs
+                .iter()
+                .find(|one| one.id == spec.id)
+                .map(|one| one.zoom)
+        };
+        page.set_zoom_level(zoom.unwrap_or(1.0));
+        let c = Rc::downgrade(column);
+        page.connect_favicon_notify(move |page| {
+            if let (Some(c), Some(icon)) = (c.upgrade(), page.favicon()) {
+                c.icon.set_paintable(Some(&icon));
+            }
+        });
+        let c = Rc::downgrade(column);
+        page.connect_uri_notify(move |page| {
+            if let Some(c) = c.upgrade() {
+                c.back.set_sensitive(c.is_loaded() && page.can_go_back());
+            }
+        });
+        let c = Rc::downgrade(column);
+        page.connect_title_notify(move |_| {
+            // It has none for a moment as another page loads.
+            if let Some(c) = c.upgrade().filter(|c| !c.titled().is_empty()) {
+                c.show_title();
+            }
+        });
+        let c = Rc::downgrade(column);
+        page.connect_load_changed(move |page, now| {
+            if let Some(c) = c.upgrade() {
+                c.back.set_sensitive(c.is_loaded() && page.can_go_back());
+                if now == webkit::LoadEvent::Finished {
+                    c.show_title();
+                }
+            }
+        });
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
+        page.connect_web_process_terminated(move |_, why| {
+            if why == webkit::WebProcessTerminationReason::TerminatedByApi {
+                return;
+            }
+            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                w.web_page_failed(&c, "");
+            }
+        });
+        column.slot.set_child(Some(&page));
+        column.page.replace(Some(page.clone()));
+        let (w, column) = (self.clone(), column.clone());
+        glib::spawn_future_local(async move {
+            // Never around a proxy that is set.
+            match w.app_proxy().await {
+                Ok(proxy) => {
+                    follow_proxy(&session, &proxy);
+                    // Let go of again meanwhile.
+                    if column.page.borrow().as_ref() != Some(&page) {
+                        return;
+                    }
+                    let left = column.left.take();
+                    let state = left.as_ref().and_then(|left| left.state.as_ref());
+                    if let Some(state) = state {
+                        page.restore_session_state(state);
+                    }
+                    let last = page
+                        .back_forward_list()
+                        .and_then(|list| list.current_item());
+                    match (last, left) {
+                        (Some(last), _) => page.go_to_back_forward_list_item(&last),
+                        (None, Some(left)) => page.load_uri(&left.at),
+                        (None, None) => page.load_uri(&column.spec.url),
+                    }
+                }
+                Err(err) => w.web_page_failed(&column, &err),
+            }
+        });
+    }
+
+    /// Say in place of the page that it is gone, with a way to try again.
+    fn web_page_failed(self: &Rc<Self>, column: &Rc<WebColumn>, why: &str) {
+        column.unload();
+        let again = pill(t("updates.retry"));
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
+        again.connect_clicked(move |_| {
+            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
+                w.load_web_column(&c);
+            }
+        });
+        let says = adw::StatusPage::builder()
+            .icon_name("dialog-warning-symbolic")
+            .title(t("gnome.web.stopped"))
+            .description(glib::markup_escape_text(why))
+            .css_classes(["compact"])
+            .child(&again)
+            .build();
+        column.slot.set_child(Some(&says));
+    }
+
+    fn web_column_menu(self: &Rc<Self>, id: &str) -> gtk::MenuButton {
+        let menu = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text(t("kanban.actions.columnActions"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular"])
+            .build();
+        // Made as it opens, as a page is either paused or resumed.
+        let (w, id) = (Rc::downgrade(self), id.to_string());
+        menu.set_create_popup_func(move |menu| {
+            let column = w.upgrade().and_then(|w| Some((w.web_column(&id)?, w)));
+            if let Some((column, w)) = column {
+                menu.set_popover(Some(&w.web_column_choices(&column)));
+            }
+        });
+        menu
+    }
+
+    fn web_column_choices(self: &Rc<Self>, column: &WebColumn) -> gtk::Popover {
+        type Does = fn(&Rc<Window>, &str);
+        let pause = match column.paused.get() {
+            true => t("chats.resume"),
+            false => t("chats.pauseSound"),
+        };
+        let items: [(&str, Does); 8] = [
+            (
+                t("gnome.web.openInBrowser"),
+                Window::open_web_column_outside,
+            ),
+            (pause, |w, id| {
+                if let Some(column) = w.web_column(id) {
+                    w.pause_web_column(&column, !column.paused.get());
+                }
+            }),
+            (t("avatar.zoomIn"), |w, id| w.zoom_web_column(id, ZOOM_STEP)),
+            (t("avatar.zoomOut"), |w, id| {
+                w.zoom_web_column(id, -ZOOM_STEP)
+            }),
+            (t("buttons.edit"), |w, id| {
+                let spec = w.web_column(id).map(|column| column.spec.clone());
+                w.web_page_form(spec);
+            }),
+            (t("gnome.web.profiles"), |w, _| w.preferences_on("web")),
+            (t("gnome.web.clearData"), Window::clear_web_data),
+            (t("kanban.actions.hideColumn"), |w, id| {
+                w.board.web.specs.borrow_mut().retain(|spec| spec.id != id);
+                w.save_web_columns();
+                w.place_web_columns();
+            }),
+        ];
+        let items = items
+            .into_iter()
+            .map(|(says, does)| {
+                let (w, id) = (Rc::downgrade(self), column.spec.id.clone());
+                let run: Rc<dyn Fn()> = Rc::new(move || {
+                    if let Some(w) = w.upgrade() {
+                        does(&w, &id);
+                    }
+                });
+                (says, run)
+            })
+            .collect();
+        ask::popover(items)
+    }
+
+    pub(super) fn web_column(&self, id: &str) -> Option<Rc<WebColumn>> {
+        let columns = self.board.web.columns.borrow();
+        columns.iter().find(|column| column.spec.id == id).cloned()
+    }
+
+    /// Show the board a column is on, scrolled to it, and the page in it.
+    pub(super) fn show_web_column(self: &Rc<Self>, id: &str) {
+        if self.board.boards.borrow().is_empty() {
+            self.board.web.awaited.replace(Some(id.to_string()));
+            return;
+        }
+        let board = {
+            let specs = self.board.web.specs.borrow();
+            let spec = specs.iter().find(|spec| spec.id == id);
+            spec.map(|spec| spec.board.clone())
+        };
+        let Some(board) = board.filter(|board| self.board_of(board).is_some()) else {
+            return;
+        };
+        // Another may fill the screen.
+        for column in self.board.web.columns.borrow().iter() {
+            if let Some(page) = column.page.borrow().as_ref() {
+                uncover(page);
+            }
+        }
+        self.show_board_of(&board);
+        let Some(column) = self.web_column(id) else {
+            return;
+        };
+        if let Some(turn) = column.turn.get().filter(|_| column.minimized.get()) {
+            turn(false);
+        }
+        // Once the board is laid out with it.
+        glib::idle_add_local_once(move || {
+            let view = column.widget.ancestor(gtk::Viewport::static_type());
+            if let Some(view) = view.and_downcast::<gtk::Viewport>() {
+                view.scroll_to(&column.widget, None);
+            }
+            if let Some(page) = column.page.borrow().as_ref() {
+                page.grab_focus();
+            }
+        });
+    }
+
+    fn open_web_column_outside(self: &Rc<Self>, id: &str) {
+        let Some(column) = self.web_column(id) else {
+            return;
+        };
+        open_uri(&self.window, &column.at());
+    }
+
+    fn zoom_web_column(self: &Rc<Self>, id: &str, by: f64) {
+        let mut zoom = 1.0;
+        self.change_web_column(id, |spec| {
+            // In whole steps, however often it is changed.
+            let steps = ((spec.zoom + by) / ZOOM_STEP).round();
+            spec.zoom = (steps * ZOOM_STEP).clamp(ZOOM.0, ZOOM.1);
+            zoom = spec.zoom;
+        });
+        if let Some(column) = self.web_column(id)
+            && let Some(page) = column.page.borrow().as_ref()
+        {
+            page.set_zoom_level(zoom);
+        }
+    }
+
+    /// Clear what a column's profile keeps, if the user is sure.
+    fn clear_web_data(self: &Rc<Self>, id: &str) {
+        let Some(column) = self.web_column(id) else {
+            return;
+        };
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            let sure = ask::confirm(
+                &w.window,
+                t("gnome.web.clearData"),
+                t("gnome.web.clearDataHint"),
+                t("settings.storage.clearButton"),
+                true,
+            )
+            .await;
+            if sure {
+                w.clear_web_folders(vec![column.spec.folder()]).await;
+            }
+        });
+    }
+
+    /// Clear what is kept in `folders`, each of a profile or a site.
+    pub(super) async fn clear_web_folders(self: &Rc<Self>, folders: Vec<String>) {
+        let web = &self.board.web;
+        let columns = web.columns.borrow().clone();
+        let of_them: Vec<_> = columns
+            .into_iter()
+            .filter(|column| folders.contains(&column.spec.folder()))
+            .collect();
+        // A page still there would write some of it back.
+        of_them.iter().for_each(|column| column.unload());
+        for folder in folders {
+            let session = web.sessions.borrow().get(&folder).cloned();
+            let kept = session.and_then(|session| session.website_data_manager());
+            let cleared = match kept {
+                Some(kept) => clear(&kept).await,
+                // Not in use since the app started.
+                None => self.remove_web_folder(&folder),
+            };
+            if let Err(err) = cleared {
+                self.say_in_front(&because(t("gnome.web.clearData"), &err));
+            }
+        }
+        for column in of_them.iter().filter(|column| column.widget.is_mapped()) {
+            self.load_web_column(column);
+        }
+    }
+
+    pub(super) fn add_web_page(self: &Rc<Self>) {
+        self.web_page_form(None);
+    }
+
+    /// Ask for a page to add, or change the one of `column`.
+    fn web_page_form(self: &Rc<Self>, column: Option<Spec>) {
+        let entry = |title: &str, text: Option<&String>| {
+            adw::EntryRow::builder()
+                .title(title)
+                .text(text.map(String::as_str).unwrap_or_default())
+                .build()
+        };
+        let address = entry(t("gnome.web.address"), column.as_ref().map(|c| &c.url));
+        address.set_input_purpose(gtk::InputPurpose::Url);
+        let name = entry(t("feeds.name"), column.as_ref().map(|c| &c.name));
+        let made = self.board.web.profiles.borrow().clone();
+        let mut names = vec![t("settings.messages.meronpanPortUseAutomatic").to_string()];
+        names.extend(made.iter().map(|profile| profile.name.clone()));
+        names.push(format!("{}…", t("gnome.web.newProfile")));
+        let new = names.len() as u32 - 1;
+        let at = column.as_ref().and_then(|column| {
+            let at = made.iter().position(|made| made.id == column.profile)?;
+            Some(at as u32 + 1)
+        });
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let profile = adw::ComboRow::builder()
+            .title(t("settings.account.profile"))
+            .model(&gtk::StringList::new(&names))
+            .selected(at.unwrap_or_default())
+            .build();
+        let look = Look::new(&Profile::new(&made));
+        for row in look.rows() {
+            profile
+                .bind_property("selected", &row, "visible")
+                .transform_to(move |_, at: u32| Some(at == new))
+                .sync_create()
+                .build();
+        }
+        let group = adw::PreferencesGroup::new();
+        group.add(&address);
+        group.add(&name);
+        let kept = adw::PreferencesGroup::builder()
+            .description(t("gnome.web.profileHint"))
+            .build();
+        kept.add(&profile);
+        for row in look.rows() {
+            kept.add(&row);
+        }
+
+        let (title, action) = match column {
+            Some(_) => (t("buttons.edit"), t("buttons.save")),
+            None => (t("gnome.web.page"), t("common.add")),
+        };
+        let w = self.clone();
+        let (typed, wanted, picked) = (address.clone(), name.clone(), profile.clone());
+        let called = look.name.clone();
+        let (dialog, done) = feeds::form(title, action, &[&group, &kept], move || {
+            let url = web_address(&typed.text()).unwrap_or_default();
+            let profile = match picked.selected() {
+                0 => String::new(),
+                at if at == new => {
+                    let made = look.profile();
+                    let id = made.id.clone();
+                    w.keep_web_profile(made);
+                    id
+                }
+                at => made[at as usize - 1].id.clone(),
+            };
+            w.keep_web_page(column.as_ref(), url, wanted.text().trim(), profile);
+            async { Ok(()) }
+        });
+        let ready = {
+            let (address, profile) = (address.downgrade(), profile.downgrade());
+            let (called, done) = (called.downgrade(), done.downgrade());
+            Rc::new(move || {
+                let (Some(address), Some(profile), Some(called), Some(done)) = (
+                    address.upgrade(),
+                    profile.upgrade(),
+                    called.upgrade(),
+                    done.upgrade(),
+                ) else {
+                    return;
+                };
+                let known = profile.selected() != new || !called.text().trim().is_empty();
+                done.set_sensitive(known && web_address(&address.text()).is_some());
+            })
+        };
+        ready();
+        for entry in [&address, &called] {
+            let ready = ready.clone();
+            entry.connect_changed(move |_| ready());
+        }
+        profile.connect_selected_notify(move |_| ready());
+        for entry in [&address, &name, &called] {
+            let done = done.downgrade();
+            entry.connect_entry_activated(move |_| {
+                if let Some(done) = done.upgrade().filter(|done| done.is_sensitive()) {
+                    done.emit_clicked();
+                }
+            });
+        }
+        dialog.present(Some(&self.window));
+        address.grab_focus();
+    }
+
+    /// Add a page at the end of the board shown, or change the one of
+    /// `column`.
+    fn keep_web_page(
+        self: &Rc<Self>,
+        column: Option<&Spec>,
+        url: String,
+        name: &str,
+        profile: String,
+    ) {
+        // Kept by the board's ID, which a board not stored yet loses.
+        if !self.board.stored.get() {
+            self.save_boards();
+        }
+        let name = name.to_string();
+        match column {
+            Some(column) => self.change_web_column(&column.id, |spec| {
+                (spec.url, spec.name, spec.profile) = (url, name, profile);
+            }),
+            None => {
+                let mut order = self.arranged();
+                let id = glib::uuid_string_random().to_string();
+                self.board.web.specs.borrow_mut().push(Spec {
+                    id: id.clone(),
+                    board: self.board.shown.borrow().clone(),
+                    url,
+                    name,
+                    profile,
+                    zoom: 1.0,
+                    minimized: false,
+                    paused: false,
+                    after: String::new(),
+                });
+                order.push(Placed::Web(id));
+                self.keep_web_order(&order);
+            }
+        }
+        self.place_web_columns();
+    }
+}
+
+/// A button in place of a page.
+fn pill(says: &str) -> gtk::Button {
+    gtk::Button::builder()
+        .label(says)
+        .halign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .build()
+}
+
+/// The web address `typed` is, with or without its scheme.
+fn web_address(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let url = match typed.contains("://") {
+        true => typed.to_string(),
+        false => format!("https://{typed}"),
+    };
+    let one = !typed.is_empty() && !typed.contains(char::is_whitespace);
+    (one && site(&url).is_some()).then_some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(id: &str, after: &ColumnSpec) -> Spec {
+        let after = after.key();
+        let value = json!({ "id": id, "board": "b", "url": "https://x.com", "after": after });
+        Spec::read(&value).unwrap()
+    }
+
+    fn mail() -> [ColumnSpec; 3] {
+        ["INBOX", "Work", "Done"].map(|folder| ColumnSpec::new("me", folder))
+    }
+
+    #[test]
+    fn a_column_is_headed_by_its_name_or_the_title_of_its_page() {
+        let [inbox, ..] = mail();
+        let mut spec = page("one", &inbox);
+        let at = "https://x.com/home";
+        assert_eq!(spec.heading(""), "x.com");
+        assert_eq!(spec.heading("(2) Home / X"), "(2) Home / X");
+        assert_eq!(spec.tip("Home / X", None, at), format!("Home / X\n{at}"));
+        spec.name = "News".into();
+        assert_eq!(spec.heading("Home / X"), "News");
+        assert_eq!(spec.tip("", None, at), format!("News\n{at}"));
+        assert_eq!(
+            spec.tip("Home / X", None, at),
+            format!("News\nHome / X\n{at}")
+        );
+    }
+
+    #[test]
+    fn a_page_is_kept_as_it_was() {
+        let [inbox, ..] = mail();
+        let mut spec = page("one", &inbox);
+        (spec.zoom, spec.minimized, spec.paused) = (1.3, true, true);
+        assert_eq!(Spec::read(&spec.value()), Some(spec.clone()));
+        assert_eq!(spec.folder(), "site-x.com");
+        spec.profile = "ab-1".into();
+        assert_eq!(spec.folder(), "profile-ab-1");
+        spec.profile = "../..".into();
+        assert_eq!(Spec::read(&spec.value()), None);
+        assert_eq!(
+            Spec::read(&json!({ "id": "a", "url": "file:///etc" })),
+            None
+        );
+    }
+
+    #[test]
+    fn pages_go_after_their_columns() {
+        let mail = mail();
+        let [inbox, work, done] = mail.clone();
+        let mut first = page("first", &inbox);
+        first.after.clear();
+        let gone = page("gone", &ColumnSpec::new("me", "Old"));
+        let web = [gone, page("a", &work), first, page("b", &work)];
+        let id = |id: &str| Placed::Web(id.into());
+        assert_eq!(
+            arrange(&mail, &web),
+            [
+                id("first"),
+                Placed::Mail(inbox),
+                Placed::Mail(work),
+                id("a"),
+                id("b"),
+                Placed::Mail(done),
+                id("gone"),
+            ]
+        );
+    }
+
+    #[test]
+    fn pages_stay_in_place_as_columns_change() {
+        let keys = |all: &[&str]| all.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        let before = keys(&["a", "b", "c"]);
+        // Moved, switched to another folder, taken away.
+        assert_eq!(moved_on("b", &before, &keys(&["c", "b", "a"])), "b");
+        assert_eq!(moved_on("b", &before, &keys(&["a", "x", "c"])), "x");
+        assert_eq!(moved_on("b", &before, &keys(&["a", "c"])), "a");
+        assert_eq!(moved_on("a", &before, &keys(&["b", "c"])), "");
+        assert_eq!(moved_on("", &before, &keys(&["b"])), "");
+    }
+
+    #[test]
+    fn an_address_may_lack_its_scheme() {
+        assert_eq!(web_address(" x.com/home ").unwrap(), "https://x.com/home");
+        assert_eq!(web_address("http://a.test").unwrap(), "http://a.test");
+        for wrong in ["", "two words", "file:///etc/passwd", "https://"] {
+            assert_eq!(web_address(wrong), None, "{wrong}");
+        }
+    }
+}

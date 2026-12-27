@@ -568,6 +568,11 @@ impl Window {
                 t("crypto.account.title"),
                 "openpgp keys sign keyserver",
             ),
+            (
+                "web",
+                t("gnome.web.pages"),
+                "browser profiles cookies notifications",
+            ),
             ("sync", t("sync.title"), "devices join code"),
             (
                 "servers",
