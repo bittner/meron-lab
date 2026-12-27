@@ -1,0 +1,8 @@
+- Meron GNOME now comes in Meron's languages, laid out right to left for Arabic.
+- The full calendar has a week view, a calendar sidebar, calendar colors and bars for events over several days. Drag events to move them, or resize them in the week view.
+- Add Account, Settings, the title bar, side rail, boards and menus now follow Meron's closely, as do avatars and text sizes.
+- Switch a column's folder from its name.
+- Meron reopens the view and the side panel you left open.
+- A conversation opens at the top of its first unread or newest message, and stays drawn while a long message loads.
+- Account colors show as a bar along the row.
+- Fixed copying a card dragged with Ctrl held from the start.

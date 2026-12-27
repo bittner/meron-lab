@@ -86,9 +86,10 @@ The app shares its major and minor version with the Meron it is built with;
 the patch version is its own. `package.sh` refuses any other. To release:
 
 1. Set `meron.rev` to a released Meron, as told by
-   `git -C ../meron rev-parse 'vX.Y.Z^{commit}'`. The two apps share a mail
-   database, which a newer core would upgrade past what the released desktop
-   app knows, so CI refuses others.
+   `git -C ../meron rev-parse 'vX.Y.Z^{commit}'`, or to a later commit that
+   adds no database migrations since the last release. The two apps share
+   their mail and chat databases, which new migrations would upgrade past what
+   the released desktop app knows, so CI refuses a commit that adds any.
 2. Set the version in `gnome/Cargo.toml`, and run `cargo check` for the lock file.
 3. Write what is new in `metadata/changelogs/vX.Y.Z.txt`, which starts the
    release's notes. CI refuses a tag without it.

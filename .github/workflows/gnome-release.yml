@@ -54,17 +54,34 @@ jobs:
             echo "::error::metadata/changelogs/v$version.txt is missing or empty"
             exit 1
           fi
-      # The app shares its mail database with the desktop app. A core newer
-      # than any released would upgrade it past what the desktop app knows.
-      - name: Check that the pinned Meron is released
+      # The app shares its mail and chat databases with the desktop app. A core
+      # with migrations newer than any released would upgrade them past what the
+      # desktop app knows. Without any, a pin may be newer than the last release.
+      - name: Check that the pinned Meron adds no unreleased migrations
         if: github.ref_type == 'tag'
         working-directory: meron
         run: |
           git config --global --add safe.directory "$PWD"
-          if [[ -z $(git tag --list 'v*' --contains HEAD) ]]; then
-            echo "::error::meron.rev is newer than every Meron release; release Meron first"
+          if [[ -n $(git tag --list 'v*' --contains HEAD) ]]; then
+            exit 0
+          fi
+          if ! released=$(git describe --tags --match 'v*' --abbrev=0 HEAD); then
+            echo "::error::no Meron release precedes meron.rev"
             exit 1
           fi
+          for path in \
+            meron-core/src/store/db/migrations/checksums.txt \
+            meron-core/src/chat/store/migrations; do
+            if ! pinned=$(git rev-parse --verify "HEAD:$path"); then
+              echo "::error::$path is missing from the pinned Meron; update this check"
+              exit 1
+            fi
+            if [[ $(git rev-parse --verify --quiet "$released:$path") != "$pinned" ]]; then
+              echo "::error::meron.rev changes $path since Meron $released; release Meron first"
+              exit 1
+            fi
+          done
+          echo "meron.rev is newer than $released, with the same migrations"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
