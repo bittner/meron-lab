@@ -63,6 +63,23 @@
   </content_rating>
 
   <releases>
+    <release version="0.7.2" date="2026-12-28">
+      <url type="details">https://github.com/nonbili/meron-lab/releases/tag/gnome%2Fv0.7.2</url>
+      <description>
+        <ul>
+          <li>Web pages as columns of a board, with profiles to sign in to, notifications, and desktop or mobile sites.</li>
+          <li>Move a column to another board, and have a board's columns share the window's width.</li>
+          <li>The mail composer is laid out as in Meron, with recipients as chips to drag between To, Cc and Bcc.</li>
+          <li>An image viewer for pictures in mail and chats.</li>
+          <li>Avatars beside the bubbles of a mail conversation where several people wrote.</li>
+          <li>Drag to reorder the side rail.</li>
+          <li>Marking mail shows at once, before the server agrees.</li>
+          <li>Menus, cards, quick reply, contacts and chats follow Meron's more closely.</li>
+          <li>The AppImage and the tarball put the app among your apps as they start.</li>
+          <li>Fixed read rows standing out in the dark style.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.1" date="2026-12-27">
       <url type="details">https://github.com/nonbili/meron-lab/releases/tag/gnome%2Fv0.7.1</url>
       <description>

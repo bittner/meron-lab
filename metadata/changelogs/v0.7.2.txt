@@ -1,0 +1,10 @@
+- Web pages as columns of a board, with profiles to sign in to, notifications, and desktop or mobile sites.
+- Move a column to another board, and have a board's columns share the window's width.
+- The mail composer is laid out as in Meron, with recipients as chips to drag between To, Cc and Bcc.
+- An image viewer for pictures in mail and chats.
+- Avatars beside the bubbles of a mail conversation where several people wrote.
+- Drag to reorder the side rail.
+- Marking mail shows at once, before the server agrees.
+- Menus, cards, quick reply, contacts and chats follow Meron's more closely.
+- The AppImage and the tarball put the app among your apps as they start.
+- Fixed read rows standing out in the dark style.
