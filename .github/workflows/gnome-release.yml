@@ -118,6 +118,9 @@ jobs:
           path: dist
       - name: Pack the snap
         run: |
+          # The runner's apt lists only amd64v3 packages, of which snapcraft's
+          # own apt finds none.
+          echo '#clear APT::Architecture-Variants;' | sudo tee /etc/apt/apt.conf.d/99-no-variants
           snap/stage.sh "$(find dist -name 'meron-gnome-linux-amd64.tar.gz')"
           sudo snap install snapcraft --classic --channel stable
           sudo snapcraft pack --destructive-mode
