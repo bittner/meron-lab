@@ -49,12 +49,19 @@ chmod +x meron-gnome-linux-amd64.AppImage
 ./meron-gnome-linux-amd64.AppImage
 ```
 
-**Tarball**: unpack it into `~/.local` to have Meron GNOME among your apps.
+**Tarball**: unpack it, for example into `~/.local`, and run
+`bin/meron-gnome` there.
 
 ```sh
 mkdir -p ~/.local
 tar -xzf meron-gnome-linux-amd64.tar.gz -C ~/.local --strip-components=1
 ```
+
+Once started, either is among your apps, wherever you keep it: it writes
+`applications/jp.nonbili.meron.gnome.desktop` and
+`icons/hicolor/512x512/apps/jp.nonbili.meron.gnome.png` in `~/.local/share`.
+After moving it, start it once from its new place. Delete the two files along
+with the app.
 
 Either tells you of a new version, and installs it once you ask it to. "Check
 for Updates" in the main menu looks for one at once, and Settings has a
@@ -120,3 +127,7 @@ Meron GNOME is licensed under the
 [GNU Affero General Public License v3.0](LICENSE).
 
 Copyright © 2026 Nonbili Inc.
+
+---
+
+<p align="center">The one-in-a-melon open source and cross-platform email client.</p>

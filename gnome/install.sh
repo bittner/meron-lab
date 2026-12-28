@@ -24,3 +24,6 @@ install -Dm644 "data/$id.desktop" "$to/share/applications/$id.desktop"
 install -Dm644 "data/$id.metainfo.xml" "$to/share/metainfo/$id.metainfo.xml"
 install -Dm644 "$meron/metadata/flatpak/jp.nonbili.meron.png" \
     "$to/share/icons/hicolor/512x512/apps/$id.png"
+# An icon cache there counts as current until its folder changes, and would hide
+# the new icon.
+touch "$to/share/icons/hicolor"

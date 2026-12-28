@@ -74,7 +74,8 @@ To check staged Rust formatting and whitespace before committing, run
 `gnome/dist/`, for x86_64. Neither holds libraries. Beside them goes
 `latest.json`, by which installed copies learn of the release and check what
 they download. Only these two packages update themselves. To try that, point
-`MERON_UPDATE_MANIFEST_URL` at a manifest of your own.
+`MERON_UPDATE_MANIFEST_URL` at a manifest of your own. Only these two write
+a desktop entry for themselves as they start, too.
 
 A distribution's package made from `install.sh` leaves updates alone. Set
 `MERON_DISABLE_SELF_UPDATE=1` to have either package say that updates are

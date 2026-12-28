@@ -62,6 +62,7 @@ mod i18n;
 mod invites;
 mod keyring;
 mod keys;
+mod launcher;
 mod local_folders;
 mod lock;
 mod logs;
@@ -193,6 +194,7 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| {
         i18n::lay_out();
         style::load();
+        launcher::install();
     });
     // The app's one window, and what it was asked to open before it could.
     let main: Rc<RefCell<std::rc::Weak<Window>>> = Rc::default();
