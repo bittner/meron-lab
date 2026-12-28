@@ -2,7 +2,12 @@
 //! screen, kept apart from GTK so it can be tested.
 
 use super::i18n::{t, tf};
-use serde_json::Value;
+use super::mcp;
+use super::reader::MailThread;
+use serde_json::{Value, json};
+
+/// The action a mail notification opens its conversation with.
+pub const SHOW_MAIL: &str = "show-mail";
 
 /// What to show for a batch of arrivals.
 #[derive(Debug, PartialEq)]
@@ -17,6 +22,8 @@ pub enum Alert {
         id: String,
         title: String,
         body: String,
+        /// The newest arrival's conversation, or its feed, for a click.
+        thread: Option<Value>,
     },
 }
 
@@ -67,7 +74,40 @@ pub fn alert(detail: &Value, window_active: bool) -> Alert {
         id: format!("new-mail-{}", text("account")),
         title,
         body,
+        thread: thread(detail),
     }
+}
+
+/// The conversation the newest arrival is in, as far as the event tells.
+fn thread(detail: &Value) -> Option<Value> {
+    let text = |key: &str| detail[key].as_str().unwrap_or_default().to_string();
+    let (account, key) = (text("account"), text("threadKey"));
+    if account.is_empty() || key.is_empty() {
+        return None;
+    }
+    let thread_id = if mcp::is_feeds(&account) {
+        format!("{account}#rss#{key}")
+    } else {
+        // The event says "inbox", the lists "INBOX".
+        let folder = match text("folder") {
+            name if name.is_empty() || name.eq_ignore_ascii_case("inbox") => "INBOX".into(),
+            name => name,
+        };
+        let ids = MailThread {
+            account: account.clone(),
+            folder,
+            key,
+        };
+        ids.thread_id()
+    };
+    // Shown by GTK, unlike the ids, so without a NUL.
+    let shown = |key: &str| text(key).replace('\0', "");
+    Some(json!({
+        "thread_id": thread_id,
+        "account_id": account,
+        "from_name": shown("from"),
+        "subject": shown("subject"),
+    }))
 }
 
 #[cfg(test)]
@@ -123,6 +163,7 @@ mod tests {
                 id: "new-mail-ann@x.com".into(),
                 title: "Bob".into(),
                 body: "Lunch?\nNoon at the usual place".into(),
+                thread: None,
             }
         );
     }
@@ -137,8 +178,31 @@ mod tests {
                 id: "new-mail-ann@x.com".into(),
                 title: "4 new messages".into(),
                 body: "Bob: Lunch?".into(),
+                thread: None,
             }
         );
+    }
+
+    #[test]
+    fn a_click_opens_the_newest_arrivals_conversation() {
+        let opened = |account: &str, folder: &str, key: &str| {
+            let mut detail = one();
+            detail["account"] = json!(account);
+            detail["folder"] = json!(folder);
+            detail["threadKey"] = json!(key);
+            match alert(&detail, false) {
+                Alert::Notify { thread, .. } => thread,
+                other => panic!("expected a notification, not {other:?}"),
+            }
+        };
+        let thread = opened("ann@x.com", "inbox", "fresh#Fresh").unwrap();
+        assert_eq!(thread["thread_id"], "ann@x.com#INBOX#t.ZnJlc2gjRnJlc2g");
+        assert_eq!(thread["subject"], "Lunch?");
+        let thread = opened("ann@x.com", "Work", "a").unwrap();
+        assert_eq!(thread["thread_id"], "ann@x.com#Work#t.YQ");
+        let thread = opened("rss-1", "rss", "s1").unwrap();
+        assert_eq!(thread["thread_id"], "rss-1#rss#s1");
+        assert_eq!(opened("ann@x.com", "inbox", ""), None);
     }
 
     #[test]
@@ -146,9 +210,17 @@ mod tests {
         let mut detail = one();
         detail["from"] = json!("Bo\u{0}b");
         detail["preview"] = json!("\u{0}");
-        let Alert::Notify { title, body, .. } = alert(&detail, false) else {
+        detail["threadKey"] = json!("a");
+        let Alert::Notify {
+            title,
+            body,
+            thread,
+            ..
+        } = alert(&detail, false)
+        else {
             panic!("expected a notification");
         };
+        assert_eq!(thread.unwrap()["from_name"], "Bob");
         assert_eq!((title.as_str(), body.as_str()), ("Bob", "Lunch?"));
     }
 
@@ -161,6 +233,7 @@ mod tests {
                 id: "new-mail-ann@x.com".into(),
                 title: "unknown sender".into(),
                 body: "(no subject)".into(),
+                thread: None,
             }
         );
     }

@@ -54,7 +54,7 @@ type Redraw = Rc<dyn Fn()>;
 pub struct MailThread {
     pub account: String,
     pub folder: String,
-    key: String,
+    pub key: String,
 }
 
 impl MailThread {

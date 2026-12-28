@@ -235,6 +235,17 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&reminded);
+    let mail = gio::SimpleAction::new(arrival::SHOW_MAIL, Some(glib::VariantTy::STRING));
+    let (showing, weak) = (start.clone(), app.downgrade());
+    mail.connect_activate(move |_, target| {
+        let target = target.and_then(|target| target.get::<String>());
+        if let (Some(app), Some(target)) = (weak.upgrade(), target)
+            && let Some(w) = showing(&app)
+        {
+            w.show_notified_mail(&target);
+        }
+    });
+    app.add_action(&mail);
     let chat = gio::SimpleAction::new(chats::SHOW_CHAT, Some(glib::VariantTy::STRING));
     let (showing, weak) = (start.clone(), app.downgrade());
     chat.connect_activate(move |_, target| {
@@ -3109,7 +3120,12 @@ impl Window {
                 self.toasts.add_toast(toast);
             }
             // feature: app.notifications
-            Alert::Notify { id, title, body } => {
+            Alert::Notify {
+                id,
+                title,
+                body,
+                thread,
+            } => {
                 if let Some(app) = self.window.application() {
                     let notification = gio::Notification::new(&title);
                     // The freedesktop service may read the body as markup;
@@ -3121,11 +3137,53 @@ impl Window {
                     };
                     notification.set_body(Some(&body));
                     notification.set_icon(&gio::ThemedIcon::new(ICON_NAME));
+                    if let Some(thread) = thread {
+                        notification.set_default_action_and_target_value(
+                            &format!("app.{}", arrival::SHOW_MAIL),
+                            Some(&thread.to_string().to_variant()),
+                        );
+                    }
                     app.send_notification(Some(&id), &notification);
                 }
             }
         }
         self.mail_changed();
+    }
+
+    /// Open the conversation, or the feed, a notification was of.
+    fn show_notified_mail(self: Rc<Self>, target: &str) {
+        self.window.present();
+        let Ok(thread) = serde_json::from_str::<Value>(target) else {
+            return;
+        };
+        let account = str_of(&thread, "account_id");
+        if !mcp::is_feeds(&account) {
+            self.open_thread(thread, Target::NewTab);
+            return;
+        }
+        // A feed's menu, and reading it, go by its row in the list. Until that
+        // is read it is the pick being loaded, which a later one overtakes.
+        let opened = self.pane_closes.get();
+        let thread_id = str_of(&thread, "thread_id");
+        let target = if self.prefs.tabs() {
+            Target::NewTab
+        } else {
+            self.drop_pick();
+            self.open_thread_id.replace(Some(thread_id.clone()));
+            Target::Current
+        };
+        glib::spawn_future_local(async move {
+            let params = json!({ "account": account, "folder": "INBOX", "limit": 1000 });
+            let listed = self.core.call("messages.recent", params).await;
+            if !self.still_wanted(&thread_id, target, opened) {
+                return;
+            }
+            let row = listed.ok().and_then(|listed| {
+                let mut rows = listed["threads"].as_array()?.iter();
+                rows.find(|row| row["thread_id"] == thread_id).cloned()
+            });
+            self.open_thread(row.unwrap_or(thread), target);
+        });
     }
 
     /// The store changed under what is shown: arrivals, or flags changed
