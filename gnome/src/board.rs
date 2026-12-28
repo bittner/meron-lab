@@ -3,7 +3,7 @@
 //! in the same tabbed reading pane the mail view uses.
 
 use super::boards::{Card, ColumnSpec, Dropped, columns, dropped, one_line};
-use super::chat_sources::Source;
+use super::chat_sources::{Source, space_of};
 use super::i18n::{because, t};
 use super::marks::{Mark, Marks, Stored};
 use super::menus::{self, Item};
@@ -841,11 +841,15 @@ impl Window {
     /// or to none.
     fn limit_search(&self, column: Option<Rc<Column>>) {
         let hint = match &column {
-            Some(column) => format!(
-                "{}: {}",
-                t("kanban.actions.searchColumn"),
-                self.column_title(&column.spec)
-            ),
+            Some(column) => {
+                // No avatar here to tell the service of chats.
+                let name = if column.spec.of_chats() {
+                    self.column_place(&column.spec)
+                } else {
+                    self.column_title(&column.spec)
+                };
+                format!("{}: {name}", t("kanban.actions.searchColumn"))
+            }
             None => t("kanban.searchBoardAction").to_string(),
         };
         self.board.search.set_placeholder_text(Some(&hint));
@@ -1239,10 +1243,9 @@ impl Window {
         let title = self.column_title(spec);
         if let Some(account) = self.source_account(&spec.account) {
             let whose = self.chat_account_label(&account);
-            return if whose == title {
-                title
-            } else {
-                format!("{whose} / {title}")
+            return match space_of(&spec.source(), &self.chats.folders.borrow()) {
+                Some(_) => format!("{whose} / {title}"),
+                None => whose,
             };
         }
         match self.account(&spec.account) {
@@ -1301,6 +1304,9 @@ impl Window {
             w.list_folders().await;
             for column in w.board.columns.borrow().iter() {
                 column.title.set_label(&w.column_title(&column.spec));
+                column
+                    .title
+                    .set_tooltip_text(Some(&w.column_place(&column.spec)));
                 super::switch_folder::offer(column, w.can_switch(&column.spec));
             }
             w.watch_columns();
@@ -2416,6 +2422,12 @@ impl Window {
         column
             .service
             .set_icon_name(Some(super::accounts::service_icon(&service)));
+        // The title leaves the service to this mark, which so has to say it.
+        column
+            .service
+            .update_property(&[gtk::accessible::Property::Label(
+                super::chats::service_name(&service),
+            )]);
         column.title.set_label(&self.column_title(spec));
         column
             .title

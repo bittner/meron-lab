@@ -119,16 +119,18 @@ pub fn foldable(
         glib::Propagation::Proceed
     });
     widget.add_controller(keys);
-    // Which column it is, as its name may be cut short.
+    // Which column it is, as its name may be cut short: with whose it is, where
+    // the title's own tooltip tells.
     widget.set_has_tooltip(true);
     let (state, title) = (minimized.clone(), title.downgrade());
     widget.connect_query_tooltip(move |_, _, _, _, tooltip| {
         let Some(title) = title.upgrade().filter(|_| state.get()) else {
             return false;
         };
+        let name = title.tooltip_text().unwrap_or_else(|| title.label());
         tooltip.set_text(Some(&tf(
             "kanban.actions.expandColumnNamed",
-            &[("label", &title.label())],
+            &[("label", &name)],
         )));
         true
     });

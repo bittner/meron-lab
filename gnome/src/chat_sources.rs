@@ -65,7 +65,7 @@ fn chats_in(source: &Source, chats: &[Value], spaces: &[Value]) -> Vec<Value> {
 }
 
 /// The space a source lists, if that is what it is.
-fn space_of<'a>((account, folder): &Source, spaces: &'a [Value]) -> Option<&'a Value> {
+pub fn space_of<'a>((account, folder): &Source, spaces: &'a [Value]) -> Option<&'a Value> {
     let (account, id) = (chat_account_of(account)?, folder.strip_prefix(SPACE)?);
     spaces.iter().find(|space| {
         str_of(space, "account_id") == account && plain(&space["id"]).as_deref() == Some(id)
@@ -141,14 +141,15 @@ impl Window {
         self.chats.account(chat_account_of(account)?)
     }
 
-    /// What a column of chats is called: its space, or else its account.
+    /// What a column of chats is called: its space, or else its account, whose
+    /// service the mark on its avatar tells.
     pub fn chat_source_title(&self, source: &Source) -> String {
         if let Some(space) = space_of(source, &self.chats.folders.borrow()) {
             return str_of(space, "title");
         }
         self.source_account(&source.0).map_or_else(
             || t("chats.title").to_string(),
-            |account| self.chat_account_label(&account),
+            |account| str_of(&account, "name"),
         )
     }
 
