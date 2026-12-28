@@ -5,7 +5,7 @@ use super::chat_bubble::sender_of;
 use super::chat_media::{duration, pause_all};
 use super::chat_pane::{Pane, id_of};
 use super::chats::{self, Unsent, masked_text, message_text};
-use super::i18n::{Msg, msg, send_with, t, tf, with_keys};
+use super::i18n::{Msg, msg, plain, send_with, t, tf, with_keys};
 use super::recorder::{self, Recording, Voice};
 use super::{Window, ask, label, str_of};
 use crate::attachments::{Attached, Attachments};
@@ -1182,7 +1182,7 @@ impl Composer {
                         w.chat_command("chat.send", params).await
                     }
                     Err(err) => {
-                        w.say(&err);
+                        w.say(&plain(&err));
                         false
                     }
                 },
@@ -1242,7 +1242,7 @@ impl Composer {
         });
         let recording = match begun {
             Ok(recording) => recording,
-            Err(err) => return w.say(&err),
+            Err(err) => return w.say(&plain(&err)),
         };
         self.stop_naming();
         self.recording.replace(Some(recording));
@@ -1406,7 +1406,7 @@ impl Composer {
                     let file = w.chats.keep_voice(&voice);
                     w.keep_chat_files(&key, vec![file]);
                 }
-                Err(err) => w.say(&err),
+                Err(err) => w.say(&plain(&err)),
             }
         });
     }

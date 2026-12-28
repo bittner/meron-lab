@@ -38,8 +38,15 @@ pub struct Pager {
     waits: Cell<bool>,
     empty: Cell<u32>,
     looking: Cell<bool>,
+    /// The list is what this computer has of a search; the servers' answer is
+    /// yet to come.
+    searching: Cell<bool>,
     read_on: RefCell<Option<Box<dyn Fn()>>>,
 }
+
+/// How long the words of a search stand before the servers are asked: each
+/// asking looks through whole folders there.
+const TYPED: Duration = Duration::from_millis(500);
 
 /// A page being read: where it starts, and of which list.
 pub struct Reading {
@@ -77,6 +84,7 @@ impl Pager {
             waits: Cell::new(false),
             empty: Cell::new(0),
             looking: Cell::new(false),
+            searching: Cell::new(false),
             read_on: RefCell::default(),
         });
         let on = |pager: &Rc<Pager>, run: fn(&Rc<Pager>)| {
@@ -117,6 +125,32 @@ impl Pager {
         self.loading.set(false);
         self.waits.set(false);
         self.empty.set(0);
+        self.searching.set(false);
+        self.show_foot();
+        self.scroll.vadjustment().set_value(0.0);
+    }
+
+    /// Say that the servers are searched, and have `ask` do so unless another
+    /// list takes the place of this one meanwhile.
+    pub fn search(self: &Rc<Self>, ask: impl FnOnce() + 'static) {
+        self.searching.set(true);
+        self.show_foot();
+        let (pager, round) = (Rc::downgrade(self), self.round.get());
+        glib::timeout_add_local_once(TYPED, move || {
+            let still = |pager: Rc<Pager>| pager.round.get() == round && pager.is_searching();
+            if pager.upgrade().is_some_and(still) {
+                ask();
+            }
+        });
+    }
+
+    pub fn is_searching(&self) -> bool {
+        self.searching.get()
+    }
+
+    /// The servers answered, or won't.
+    pub fn searched(&self) {
+        self.searching.set(false);
         self.show_foot();
     }
 
@@ -209,7 +243,7 @@ impl Pager {
     }
 
     fn show_foot(&self) {
-        let says = if self.loading.get() {
+        let says = if self.loading.get() || self.searching.get() {
             Some("loading")
         } else if self.waits.get() && self.has_more() {
             Some("again")

@@ -1,7 +1,7 @@
 //! Working with an account's own folders: moving a conversation to one, and
 //! making, renaming and deleting them from the folder switcher.
 
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::reader::MailThread;
 use super::triage::Destination;
 use super::{FOLDER_FILTER_FROM, FOLDERS, Load, Mailbox, Shown, Window, folders, label, str_of};
@@ -255,7 +255,7 @@ impl Window {
                 let listed = match answer {
                     Ok(listed) => listed["folders"].as_array().cloned().unwrap_or_default(),
                     Err(err) => {
-                        w.say(&err);
+                        w.say(&plain(&err));
                         return;
                     }
                 };

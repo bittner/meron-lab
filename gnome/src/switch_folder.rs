@@ -6,7 +6,7 @@ use super::at_start::AtStart;
 use super::board::Column;
 use super::boards::ColumnSpec;
 use super::folder_actions::{row_name, same_folder};
-use super::i18n::t;
+use super::i18n::{plain, t};
 use super::{FOLDER_FILTER_FROM, FOLDERS, Window, folders, is_feeds, label, str_of, unified_title};
 use adw::prelude::*;
 use gtk::glib;
@@ -239,7 +239,7 @@ impl Window {
                         fill();
                     }
                     // Those known already can still be picked.
-                    Err(err) => w.say(&err),
+                    Err(err) => w.say(&plain(&err)),
                 }
                 if let Some(list) = listing.upgrade() {
                     list.set_placeholder(Some(&label(t("folders.noneAvailable"), &["dim-label"])));

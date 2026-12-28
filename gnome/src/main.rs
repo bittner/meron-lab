@@ -50,9 +50,11 @@ mod events;
 mod export;
 mod feeds;
 mod files;
+mod fill;
 mod floating;
 mod fold;
 mod folder_actions;
+mod folder_lists;
 mod folders;
 mod forms;
 mod frame;
@@ -126,9 +128,11 @@ mod thread_search;
 mod translation;
 mod tray;
 mod triage;
+mod trouble;
 mod update_install;
 mod updates;
 mod views;
+mod wake;
 mod web_columns;
 mod web_fullscreen;
 mod web_page;
@@ -337,6 +341,11 @@ struct Window {
     place: place::Place,
     prefs: prefs::Prefs,
     picks: triage::Picks,
+    trouble: trouble::Trouble,
+    looks: fill::Looks,
+    folder_lists: folder_lists::FolderLists,
+    wake: wake::Wake,
+    told: arrival::Told,
     reactions: reactions::Reactions,
     /// Holds the views; menus of the lists in them open over it.
     under_views: gtk::Box,
@@ -345,6 +354,9 @@ struct Window {
     /// The app's proxy, once read, and what mail loads through, by the
     /// address of the proxy it goes through.
     mail_proxy: RefCell<Option<Value>>,
+    /// Whether passwords are kept in a file with its key beside it, for want
+    /// of a system keyring.
+    key_file: Cell<bool>,
     mail_sessions: RefCell<std::collections::BTreeMap<String, webkit::NetworkSession>>,
     assistants: mcp::Assistants,
     meronpan: meronpan::Meronpan,
@@ -741,6 +753,8 @@ impl Window {
         let thread_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         thread_column.add_css_class("thread-pane");
         thread_column.append(&heading);
+        let trouble = trouble::Trouble::default();
+        thread_column.append(&trouble.banner);
         thread_column.append(&thread_stack);
         let thread_page = adw::NavigationPage::builder()
             .title(t("folders.roles.inbox"))
@@ -943,8 +957,14 @@ impl Window {
             prefs,
             revealed: RefCell::default(),
             mail_proxy: RefCell::default(),
+            key_file: Cell::new(false),
             mail_sessions: RefCell::default(),
             picks,
+            trouble,
+            looks: fill::Looks::default(),
+            folder_lists: folder_lists::FolderLists::default(),
+            wake: wake::Wake::default(),
+            told: arrival::Told::default(),
             reactions: reactions::Reactions::default(),
             under_views,
             search_everywhere: gtk::ToggleButton::with_label(t("search.scope.all")),
@@ -1052,12 +1072,22 @@ impl Window {
         this.add_actions();
         this.wire_updates();
         this.wire_tray();
+        this.wire_wake();
+        let w = Rc::downgrade(&this);
+        this.window.connect_is_active_notify(move |window| {
+            if window.is_active()
+                && let Some(w) = w.upgrade()
+            {
+                w.withdraw(w.told.take_all());
+            }
+        });
 
         let events = this.core.events.clone();
         let w = Rc::downgrade(&this);
         glib::spawn_future_local(async move {
             while let Ok((event, detail)) = events.recv().await {
                 match event.as_str() {
+                    "core.migrating" => startup.migrating(),
                     "core.inUse" | "core.newerSchema" | "core.fatal" | core::STOPPED => {
                         match event.as_str() {
                             "core.inUse" => startup.in_use(&detail),
@@ -1091,6 +1121,7 @@ impl Window {
                             }
                             startup.show_app();
                             w.blocked.set(false);
+                            w.key_file.set(detail["localKeyring"] == true);
                             w.start_assistants();
                             w.load_chats();
                             if w.recovery.over() {
@@ -1100,6 +1131,7 @@ impl Window {
                     }
                     "mail.newMessages" => {
                         if let Some(w) = w.upgrade() {
+                            w.account_answered(&detail);
                             w.conversations_changed(&detail);
                             w.new_mail(&detail);
                         }
@@ -1109,7 +1141,14 @@ impl Window {
                     // or the server's copy of a sent one: redraw from the store.
                     "mail.synced" | "mail.sentCopyCached" => {
                         if let Some(w) = w.upgrade() {
+                            // Told after changes made here too, without these.
+                            if !detail["synced"].is_null() || detail["folders"] == true {
+                                w.account_answered(&detail);
+                            }
                             w.conversations_changed(&detail);
+                            if detail["folders"] == true {
+                                w.folders_answered(&detail);
+                            }
                             w.mail_changed();
                         }
                     }
@@ -1189,6 +1228,10 @@ impl Window {
                     "mail.syncError" => {
                         if let Some(w) = w.upgrade() {
                             w.sync_failed(&detail);
+                            w.account_in_trouble(&detail);
+                            if detail["folder"].is_null() {
+                                w.folders_answered(&detail);
+                            }
                         }
                     }
                     server::CLOSED => {
@@ -1497,6 +1540,7 @@ impl Window {
         self.read_pictures_pref().await;
         self.read_lock_pref().await;
         self.read_boards().await;
+        self.read_folder_lists();
         self.rename_shown();
         let changed = self.accounts_changed.borrow().clone();
         if let Some(changed) = changed {
@@ -1801,6 +1845,7 @@ impl Window {
             }
         };
         self.mailbox_title.set_label(&title);
+        self.show_trouble();
         (shown, account)
     }
 
@@ -1866,6 +1911,18 @@ impl Window {
         if load == Load::Show {
             self.thread_stack.set_visible_child_name("loading");
             self.pager.restart();
+            // What is stored shows meanwhile.
+            if !query.trim().is_empty()
+                && shown != Shown::Starred
+                && self.searches_server(account.as_deref().unwrap_or_default())
+            {
+                let w = Rc::downgrade(&self);
+                self.pager.search(move || {
+                    if let Some(w) = w.upgrade() {
+                        w.load_threads(Load::Fetch);
+                    }
+                });
+            }
         }
         let more = match load {
             Load::More => match self.pager.begin() {
@@ -1999,6 +2056,9 @@ impl Window {
             // shows over a redraw from the store. Otherwise a fetch brings
             // mail the later load may have read the store too early for.
             let live_search = load == Load::Fetch && !query.is_empty();
+            if live_search {
+                self.pager.searched();
+            }
             if seq < self.load_shown.get() && !live_search {
                 if let Some(more) = &more {
                     self.pager.end(more);
@@ -2021,9 +2081,13 @@ impl Window {
                     }
                     return;
                 }
+                // What this computer has of it stays.
+                Err(err) if live_search && !self.threads.borrow().is_empty() => {
+                    return self.say(&because(t("mobile.status.loadFailed"), &err));
+                }
                 Err(err) => {
                     self.thread_empty.set_title(t("mobile.status.loadFailed"));
-                    self.thread_empty.set_description(Some(&err));
+                    self.thread_empty.set_description(Some(&i18n::plain(&err)));
                     self.thread_empty.set_child(None::<&gtk::Widget>);
                     self.thread_stack.set_visible_child_name("empty");
                     return;
@@ -2092,7 +2156,21 @@ impl Window {
             // A folder never fetched isn't empty yet: the spinner stays until
             // its first sync is in, or fails (see sync_failed). A paused
             // account doesn't sync, so it says so instead.
-            let unsynced = result["folder_synced"].as_bool() == Some(false) && query.is_empty();
+            // Of several accounts, the core names those folders.
+            let unsynced_there = result["unsynced_folders"].as_array().and_then(|folders| {
+                folders.iter().find(|folder| {
+                    self.account(&str_of(folder, "account_id"))
+                        .is_some_and(|account| account["paused"] != true)
+                })
+            });
+            let unlisted = account.is_none()
+                && matches!(&shown, Shown::Role(_))
+                && !shown.is_inbox()
+                && self.awaits_folders();
+            let unsynced = query.is_empty()
+                && (result["folder_synced"].as_bool() == Some(false)
+                    || unsynced_there.is_some()
+                    || unlisted);
             let waiting = unsynced
                 && !paused
                 && threads.is_empty()
@@ -2100,9 +2178,12 @@ impl Window {
                     || self.thread_stack.visible_child_name().as_deref() == Some("loading"));
             let awaited = waiting
                 .then(|| {
+                    let there =
+                        |folder| (str_of(folder, "account_id"), str_of(folder, "folder_id"));
                     account
                         .clone()
                         .zip(result["folder_name"].as_str().map(str::to_string))
+                        .or(unsynced_there.map(there))
                 })
                 .flatten();
             self.awaiting_sync.replace(awaited);
@@ -2213,13 +2294,33 @@ impl Window {
             self.thread_stack
                 .set_visible_child_name(if !threads.is_empty() {
                     "list"
-                } else if waiting {
+                } else if waiting || self.pager.is_searching() {
                     "loading"
                 } else {
                     "empty"
                 });
             *self.threads.borrow_mut() = threads;
         });
+    }
+
+    /// Says how passwords are kept, where that isn't in the system's keyring.
+    fn key_file_notice(&self) -> Option<gtk::Label> {
+        // A server keeps its accounts' passwords itself.
+        (self.key_file.get() && self.server().is_none()).then(|| {
+            let notice = label(
+                t("settings.sections.keyFileNotice"),
+                &["caption", "dim-label"],
+            );
+            notice.set_ellipsize(gtk::pango::EllipsizeMode::None);
+            notice.set_wrap(true);
+            notice
+        })
+    }
+
+    /// Whether the mail of `account`, or of several, is searched on a server.
+    fn searches_server(&self, account: &str) -> bool {
+        self.account(account)
+            .is_none_or(|known| account != "local" && !is_feeds(&known) && known["paused"] != true)
     }
 
     /// One page of a mail account's folder. The account's folders are read
@@ -2233,11 +2334,13 @@ impl Window {
         params: Value,
     ) -> Result<Value, String> {
         let since = self.board.marks.now();
+        // A search needs no new list of them, and does without a connection.
+        let refresh = load == Load::Fetch && str_of(&params, "query").is_empty();
         let listed = self
             .core
             .call(
                 "folders.list",
-                json!({ "account": account, "refresh": load == Load::Fetch }),
+                json!({ "account": account, "refresh": refresh }),
             )
             .await?;
         let listed = listed["folders"].as_array().cloned().unwrap_or_default();
@@ -2496,7 +2599,7 @@ impl Window {
                 .set_icon_name(Some("network-error-symbolic"));
             self.thread_empty.set_title(t("mobile.status.loadFailed"));
             self.thread_empty
-                .set_description(Some(&str_of(detail, "message")));
+                .set_description(Some(&i18n::plain(&str_of(detail, "message"))));
             self.thread_empty.set_child(None::<&gtk::Widget>);
             self.thread_stack.set_visible_child_name("empty");
         }
@@ -2504,46 +2607,6 @@ impl Window {
 
     /// A thread: avatar, sender and date, then subject and preview. Hovering
     /// swaps the date for quick actions, as in Meron's own list.
-    /// Put `threads` in `list` in place of `shown`, what it held. The open
-    /// thread stays selected, and the row the keyboard was on keeps focus, so
-    /// a refresh as mail comes in doesn't throw the user off.
-    fn fill_list(self: Rc<Self>, list: &gtk::ListBox, shown: &[Value], threads: &[Value]) -> usize {
-        let focused = list
-            .focus_child()
-            .and_downcast::<gtk::ListBoxRow>()
-            .and_then(|row| shown.get(row.index() as usize))
-            .map(|thread| str_of(thread, "thread_id"));
-        let stays = |id: &String| threads.iter().any(|one| str_of(one, "thread_id") == *id);
-        // Taken away, the one next to it is worked on.
-        let focused = match focused {
-            Some(id) if !stays(&id) => triage::focus_after(shown, threads, &id),
-            focused => focused,
-        };
-        // Read on, it keeps the rows it has.
-        let kept = if !shown.is_empty() && threads.len() > shown.len() && threads.starts_with(shown)
-        {
-            shown.len()
-        } else {
-            list.remove_all();
-            0
-        };
-        let open = self.open_thread_id.borrow().clone();
-        let on_board = list.has_css_class("kanban-list");
-        for thread in &threads[kept..] {
-            let id = str_of(thread, "thread_id");
-            let row = self.clone().thread_row(thread, on_board);
-            list.append(&row);
-            if open.as_deref() == Some(id.as_str()) {
-                list.select_row(Some(&row));
-            }
-            if focused.as_deref() == Some(id.as_str()) {
-                row.grab_focus();
-            }
-        }
-        self.follow_picks(list, threads);
-        kept
-    }
-
     fn thread_row(self: Rc<Self>, thread: &Value, on_board: bool) -> gtk::ListBoxRow {
         if chat_sources::is_chat(thread) {
             let card = self.chat_card(thread, false, if on_board { 40 } else { 44 });
@@ -3137,7 +3200,16 @@ impl Window {
 
     /// Mail the core's watch on a folder brought in: shown at once, and told
     /// as a toast, or as a desktop notification while the window is away.
+    fn withdraw(&self, notifications: Vec<String>) {
+        if let Some(app) = self.window.application() {
+            for id in notifications {
+                app.withdraw_notification(&id);
+            }
+        }
+    }
+
     fn new_mail(self: Rc<Self>, detail: &Value) {
+        let detail = &self.told.with_earlier(detail);
         match arrival::alert(detail, self.window.is_active()) {
             Alert::None => {}
             Alert::Toast(text) => {
@@ -3171,6 +3243,7 @@ impl Window {
                         );
                     }
                     app.send_notification(Some(&id), &notification);
+                    self.told.shown(detail);
                 }
             }
         }
@@ -3259,6 +3332,8 @@ impl Window {
             self.unreads_at.set(since);
             self.render_mailboxes(unreads);
             self.count_boards();
+            // Read here, or on another device.
+            self.withdraw(self.told.take_read(unreads));
         }
     }
 

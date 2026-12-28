@@ -5,7 +5,7 @@
 use super::chat_files::ChatFiles;
 use super::chat_list::ListView;
 use super::chat_pane::Pane;
-use super::i18n::{t, tf};
+use super::i18n::{plain, t, tf};
 use super::recorder::Voice;
 use super::{Window, ask, notifies_by_freedesktop, str_of};
 use crate::attachments::Attached;
@@ -740,7 +740,7 @@ impl Window {
     pub async fn chat_command(self: &Rc<Self>, command: &str, params: Value) -> bool {
         let account = str_of(&params, "account_id");
         if let Err(err) = self.core.call(command, params).await {
-            self.say(&err);
+            self.say(&plain(&err));
             return false;
         }
         for pane in self.chats.open_panes() {

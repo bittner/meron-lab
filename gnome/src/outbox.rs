@@ -2,7 +2,7 @@
 //! held up, or went out with a problem.
 
 use super::compose::Draft;
-use super::i18n::{Msg, because, date, msg, t, tf};
+use super::i18n::{Msg, because, date, msg, plain, t, tf};
 use super::when::{When, local_of, next_slot, on_day, unix_of};
 use super::{Window, ask, frame, label, long_date, scrolled, str_of};
 use adw::prelude::*;
@@ -609,7 +609,7 @@ impl Window {
             match w.core.call(method, params).await {
                 Ok(_) if done.is_empty() => {}
                 Ok(_) => w.say_in_front(done),
-                Err(err) => w.say_in_front(&err),
+                Err(err) => w.say_in_front(&plain(&err)),
             }
             w.outbox_changed();
             if act == Act::Restore {

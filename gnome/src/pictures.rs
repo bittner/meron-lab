@@ -28,6 +28,12 @@ pub struct Pictures {
     running: Cell<usize>,
 }
 
+impl Pictures {
+    pub fn are_on(&self) -> bool {
+        self.on.get()
+    }
+}
+
 /// The picture in a data URL.
 fn decode(src: &str) -> Option<Vec<u8>> {
     let (_, data) = src.strip_prefix("data:")?.split_once(";base64,")?;

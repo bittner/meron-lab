@@ -3,7 +3,7 @@
 //! those that wait for an answer. The chat picked opens beside it.
 
 use super::chats::{self, ChatKey, key_of};
-use super::i18n::{t, tf};
+use super::i18n::{plain, t, tf};
 use super::{Card, Window, ask, label, scrolled, str_of};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -380,7 +380,7 @@ impl Window {
                 }
                 Err(err) => {
                     view.hits.take();
-                    w.say(&err);
+                    w.say(&plain(&err));
                 }
             }
             w.draw_chat_list();

@@ -1,7 +1,7 @@
 //! Mail rules, as pages of Preferences: what they do with mail that matches,
 //! in which order, and what they did lately. The core keeps and runs them.
 
-use super::i18n::{Msg, because, fill_in, msg, t, tf};
+use super::i18n::{Msg, because, fill_in, msg, plain, t, tf};
 use super::settings::{SettingsDialog, WeakSettingsDialog};
 use super::{Window, ask, folders, long_date, str_of};
 use adw::prelude::*;
@@ -781,7 +781,7 @@ impl Page {
         glib::spawn_future_local(async move {
             let Some(w) = this.w.upgrade() else { return };
             if let Err(err) = w.core.call("mail.stopRule", json!({ "id": id })).await {
-                w.say_in_front(&err);
+                w.say_in_front(&plain(&err));
             }
             this.read_status().await;
             this.fill();

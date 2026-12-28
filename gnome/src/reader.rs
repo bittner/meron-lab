@@ -2,7 +2,7 @@
 //! bubbles (the other side on the left, yours on the right), the actions Meron
 //! keeps above a conversation, and a quick reply at the bottom.
 
-use super::i18n::{because, send_with, t, tf};
+use super::i18n::{because, plain, send_with, t, tf};
 use super::lock::{Lock, Route, Secrecy};
 use super::marks::Mark;
 use super::stack::Stack;
@@ -187,8 +187,11 @@ impl Window {
             if thread["unread_count"].as_u64().unwrap_or(0) > 0
                 && let Some(seconds) = self.prefs.read_after()
                 && looked_at(view, seconds).await
+                && let Err(err) = self.try_mark(&thread, Mark::Read(true)).await
+                // Nobody asked for it: without a connection, it can be read.
+                && !crate::i18n::is_unreachable(&err)
             {
-                self.mark(&thread, Mark::Read(true)).await;
+                self.say(&plain(&err));
             }
         });
     }
@@ -1305,7 +1308,7 @@ impl Window {
                 let muted = !is_muted.get();
                 let params = json!({ "thread_id": id, "muted": muted });
                 if let Err(err) = w.core.call("mail.setMuted", params).await {
-                    return w.say(&err);
+                    return w.say(&plain(&err));
                 }
                 is_muted.set(muted);
                 if let Some(button) = button.upgrade() {
@@ -2173,7 +2176,7 @@ impl Window {
         }
         match self.core.call("tasks.create", params).await {
             Ok(_) => self.say(t("tasks.addedFromMessage")),
-            Err(err) => self.say(&err),
+            Err(err) => self.say(&plain(&err)),
         }
     }
 
@@ -2376,7 +2379,7 @@ impl Window {
             let read = match self.core.call("messages.thread", params).await {
                 Ok(read) => read,
                 Err(err) => {
-                    self.say(&err);
+                    self.say(&plain(&err));
                     return;
                 }
             };
@@ -2417,7 +2420,7 @@ impl Window {
                 glib::spawn_future_local(async move {
                     let source = match w.core.fetch_media(&key).await {
                         Ok(source) => source,
-                        Err(err) => return w.say(&err),
+                        Err(err) => return w.say(&plain(&err)),
                     };
                     let (copy, _progress) = gio::File::for_path(&source).copy_future(
                         &target,

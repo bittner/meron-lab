@@ -3,7 +3,7 @@
 //! Meron.
 
 use super::accounts::{Server, provider_name};
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::settings::SettingsDialog;
 use super::{Window, feeds, str_of};
 use adw::prelude::*;
@@ -124,7 +124,7 @@ impl Window {
             let profile = match signed_in {
                 Ok(Some(profile)) => profile,
                 Ok(None) => return,
-                Err(err) => return w.say_in_front(&err),
+                Err(err) => return w.say_in_front(&plain(&err)),
             };
             let address = str_of(&profile, "email");
             if !address.trim().eq_ignore_ascii_case(email.trim()) {

@@ -87,6 +87,13 @@ impl Startup {
         self.screens.set_visible_child_name("page");
     }
 
+    /// The core brings the store up to its version before it opens it.
+    pub fn migrating(&self) {
+        self.show("", APP_NAME, t("connectivity.upgradingStore"), &[]);
+        self.page
+            .set_paintable(Some(&adw::SpinnerPaintable::new(Some(&self.page))));
+    }
+
     /// Another Meron app has the accounts open: the core waits for it to
     /// quit, and can ask it to, as it may be running with no window.
     pub fn in_use(self: &Rc<Self>, detail: &Value) {

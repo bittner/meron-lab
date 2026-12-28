@@ -2,7 +2,7 @@
 //! of this computer's mail, and what follows from one being open: its events,
 //! and being signed out by it.
 
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::server::{self, Server};
 use super::server_profiles::{ServerProfile, ServerProfiles, SignedIn, in_the_clear, normalized};
 use super::settings::SettingsDialog;
@@ -231,7 +231,7 @@ impl Window {
             .await;
             let Some(name) = name else { return };
             if let Err(err) = w.server_profiles().rename(&profile.id, &name) {
-                w.say_in_front(&err);
+                w.say_in_front(&plain(&err));
             }
             w.tell_servers_changed();
         });
@@ -261,7 +261,7 @@ impl Window {
                 return;
             }
             if let Err(err) = w.drop_server(&profile).await {
-                w.say_in_front(&err);
+                w.say_in_front(&plain(&err));
             }
             w.tell_servers_changed();
         });

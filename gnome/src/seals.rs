@@ -3,7 +3,7 @@
 //! saying, as in Meron. Drawn by the app, never inside the message, so that
 //! a message can't fake them.
 
-use super::i18n::{t, tf};
+use super::i18n::{plain, t, tf};
 use super::keys::{copy_button, grouped};
 use super::{Window, label, str_of};
 use adw::prelude::*;
@@ -312,7 +312,7 @@ impl Window {
         glib::spawn_future_local(async move {
             match w.core.call("pgp.offer.dismiss", params).await {
                 Ok(_) => w.keys_changed(),
-                Err(err) => w.say(&err),
+                Err(err) => w.say(&plain(&err)),
             }
         });
     }

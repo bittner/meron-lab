@@ -2,7 +2,7 @@
 //! next, from the newest one up.
 
 use super::chat_pane::Pane;
-use super::i18n::t;
+use super::i18n::{plain, t};
 use super::{Window, label};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -214,7 +214,7 @@ impl ChatSearch {
             Ok(found) => found,
             Err(err) => {
                 self.forget();
-                return w.say(&err);
+                return w.say(&plain(&err));
             }
         };
         let hits = found["hits"].as_array().into_iter().flatten();

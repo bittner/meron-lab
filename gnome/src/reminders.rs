@@ -2,7 +2,7 @@
 //! core plans the reminders, and keeps which were given across restarts and
 //! among Meron's apps.
 
-use super::i18n::{t, tf};
+use super::i18n::{plain, t, tf};
 use super::menus::Item;
 use super::outbox::{ask_time, presets};
 use super::when::on_day;
@@ -127,7 +127,7 @@ impl Window {
     async fn remind_at(&self, title: &str, account: &str, thread: &str, at: i64) {
         match self.set_reminder(title, account, thread, at).await {
             Ok(()) => self.say(&tf("tasks.reminderSet", &[("time", &long_date(at))])),
-            Err(err) => self.say(&err),
+            Err(err) => self.say(&plain(&err)),
         }
     }
 

@@ -2,7 +2,7 @@
 //! verified, beginning a chat, who is in one, and where a message goes on to.
 
 use super::chats::{self, ChatKey, can_compare, key_of, or_unknown, service_name};
-use super::i18n::{t, tf};
+use super::i18n::{plain, t, tf};
 use super::{Window, ask, label, scrolled, str_of};
 use crate::sync_setup::qr_code;
 use adw::prelude::*;
@@ -1194,7 +1194,7 @@ impl Window {
                     Err(err) => {
                         // Closed while a file was fetched, say.
                         if !list.is_mapped() {
-                            w.say(&err);
+                            w.say(&plain(&err));
                         }
                         state.set_label(&err);
                         list.set_sensitive(true);
@@ -1413,7 +1413,7 @@ impl Window {
                     return;
                 }
                 if let Err(err) = leave(true).await {
-                    return w.say_in_front(&err);
+                    return w.say_in_front(&plain(&err));
                 }
             }
             w.forget_chat_account(&id);

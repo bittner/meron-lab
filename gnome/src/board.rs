@@ -4,7 +4,7 @@
 
 use super::boards::{Card, ColumnSpec, Dropped, columns, dropped, one_line};
 use super::chat_sources::{Source, space_of};
-use super::i18n::{because, t};
+use super::i18n::{because, plain, t};
 use super::marks::{Mark, Marks, Stored};
 use super::menus::{self, Item};
 use super::more::Pager;
@@ -1186,9 +1186,9 @@ impl Window {
                 self.board.redraw.set(true);
                 continue;
             }
-            let kept = self.clone().fill_list(&column.list, &shown, &threads);
+            let made = self.clone().fill_list(&column.list, &shown, &threads);
             column.threads.replace(threads);
-            self.carry_cards(column, kept);
+            self.carry_cards(column, &made);
         }
         self.show_list_marked();
         self.redraw_strip();
@@ -2102,10 +2102,13 @@ impl Window {
     }
 
     /// Let the column's cards be dragged to another.
-    fn carry_cards(self: &Rc<Self>, column: &Rc<Column>, first: usize) {
-        for (at, thread) in column.threads.borrow().iter().enumerate().skip(first) {
-            let (Some(row), Some(card)) = (column.list.row_at_index(at as i32), Card::of(thread))
-            else {
+    fn carry_cards(self: &Rc<Self>, column: &Rc<Column>, made: &[usize]) {
+        let threads = column.threads.borrow();
+        for at in made {
+            let (Some(row), Some(card)) = (
+                column.list.row_at_index(*at as i32),
+                threads.get(*at).and_then(Card::of),
+            ) else {
                 continue;
             };
             let source = gtk::DragSource::new();
@@ -2580,6 +2583,19 @@ impl Window {
         if *column.asked.borrow() != asked {
             column.asked.replace(asked);
             column.pager.restart();
+            if searched
+                && !typed.trim().is_empty()
+                && !column.spec.starred()
+                && load != Load::Fetch
+                && self.searches_server(&column.spec.account)
+            {
+                let (w, at) = (Rc::downgrade(&self), Rc::downgrade(&column));
+                column.pager.search(move || {
+                    if let (Some(w), Some(column)) = (w.upgrade(), at.upgrade()) {
+                        w.load_column(column, Load::Fetch);
+                    }
+                });
+            }
         }
         let more = match load {
             Load::More => match column.pager.begin() {
@@ -2600,16 +2616,23 @@ impl Window {
                 // Redrawn, it goes as far as it did.
                 None => params["limit"] = json!(limit),
             }
-            let result = match self.core.call(method, params).await {
+            let result = self.core.call(method, params).await;
+            let board = &self.board;
+            // The servers' answer to a search shows over a redraw of what is
+            // stored, which has less.
+            let live_search = load == Load::Fetch && !query.is_empty();
+            if live_search && board.search.text() == typed {
+                column.pager.searched();
+            }
+            let result = match result {
                 Ok(result) => result,
                 Err(err) => {
                     if let Some(more) = &more {
                         column.pager.failed(more);
                     }
-                    return self.say(&err);
+                    return self.say(&plain(&err));
                 }
             };
-            let board = &self.board;
             if board.search.text() != typed || self.column_filter(&column) != (filter, attachments)
             {
                 // Nothing if it is another list by now.
@@ -2630,7 +2653,7 @@ impl Window {
             {
                 self.clone().load_column(column.clone(), Load::Fetch);
             }
-            if seq < column.load_shown.get() {
+            if seq < column.load_shown.get() && !live_search {
                 if let Some(more) = &more {
                     column.pager.end(more);
                 }
@@ -2644,7 +2667,7 @@ impl Window {
                 }
                 return;
             }
-            column.load_shown.set(seq);
+            column.load_shown.set(seq.max(column.load_shown.get()));
             let page = &result[if column.spec.starred() {
                 "items"
             } else {
@@ -2691,9 +2714,11 @@ impl Window {
             });
             column.counted.replace(counted);
             self.show_column_count(&column, &threads);
-            let kept = self.clone().fill_list(&column.list, &shown, &threads);
+            let made = self.clone().fill_list(&column.list, &shown, &threads);
             // Emptied, a list lets go of what it says when empty.
-            let says = if !query.is_empty() || attachments {
+            let says = if column.pager.is_searching() {
+                t("crypto.lookup.searching")
+            } else if !query.is_empty() || attachments {
                 t("empty.noMatchingMail")
             } else {
                 match filter {
@@ -2704,7 +2729,7 @@ impl Window {
             };
             column.list.set_placeholder(Some(&nothing_here(says)));
             *column.threads.borrow_mut() = threads;
-            self.carry_cards(&column, kept);
+            self.carry_cards(&column, &made);
         });
     }
 }

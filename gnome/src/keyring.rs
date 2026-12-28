@@ -2,7 +2,7 @@
 //! brought in from a file, checked and removed, and where keys are looked
 //! up, as in Meron.
 
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::keys::{owner, print_row, source_name, swap_rows, unusable};
 use super::lock::WHEN_POSSIBLE;
 use super::settings::SettingsDialog;
@@ -417,7 +417,7 @@ impl Page {
                 .await
                 {
                     if let Err(err) = w.core.call("pgp.peers.setVerified", params).await {
-                        w.say_in_front(&err);
+                        w.say_in_front(&plain(&err));
                     }
                     w.keys_changed();
                 }
@@ -444,7 +444,7 @@ impl Page {
                 .await
                 {
                     if let Err(err) = w.core.call("pgp.peers.remove", params).await {
-                        w.say_in_front(&err);
+                        w.say_in_front(&plain(&err));
                     }
                     w.keys_changed();
                 }
@@ -460,7 +460,7 @@ impl Page {
             let Some(w) = this.w.upgrade() else { return };
             match w.core.call("pgp.lookup.sources", json!({})).await {
                 Ok(answer) => this.show_servers(&answer["sources"], &answer["defaults"]),
-                Err(err) => w.say_in_front(&err),
+                Err(err) => w.say_in_front(&plain(&err)),
             }
         });
     }
@@ -564,7 +564,7 @@ impl Page {
             let Some(w) = this.w.upgrade() else { return };
             let params = json!({ "sources": sources });
             if let Err(err) = w.core.call("pgp.lookup.setSources", params).await {
-                w.say_in_front(&err);
+                w.say_in_front(&plain(&err));
             }
             // As the core holds them, taken or not.
             this.load_servers();

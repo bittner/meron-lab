@@ -3,7 +3,7 @@
 //! way back.
 
 use super::chat_sources::is_chat;
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::marks::Mark;
 use super::menus::{self, Item};
 use super::reader::{MailThread, Place};
@@ -1043,7 +1043,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let known = match w.core.call("tasks.lists", json!({})).await {
                 Ok(known) => known,
-                Err(err) => return w.say(&err),
+                Err(err) => return w.say(&plain(&err)),
             };
             let Some(menu) = menu.upgrade() else { return };
             let items = known["lists"]
@@ -1115,7 +1115,7 @@ impl Window {
                 return;
             }
             match (w.core.call(method, params).await, &deed) {
-                (Err(err), _) => w.say(&err),
+                (Err(err), _) => w.say(&plain(&err)),
                 (Ok(result), Deed::Place(to)) => w.say(&match nothing_done(&result) {
                     None => tf("common.copiedTo", &[("place", &to.path)]),
                     Some(why) => because(t("mail.toast.copyFailed"), &why),
@@ -1129,16 +1129,22 @@ impl Window {
     /// Mark a conversation or a feed. It looks so at once, and as it was again
     /// if the server refuses. Whether it took.
     pub async fn mark(self: &Rc<Self>, thread: &Value, mark: Mark) -> bool {
+        let result = self.try_mark(thread, mark).await;
+        if let Err(err) = &result {
+            self.say(&plain(err));
+        }
+        result.is_ok()
+    }
+
+    /// The same, and why it didn't take, which is left to say.
+    pub async fn try_mark(self: &Rc<Self>, thread: &Value, mark: Mark) -> Result<(), String> {
         let (method, params) = Deed::from(mark).call(thread);
         let ticket = self.show_marks(std::slice::from_ref(thread), mark)[0];
         self.mark_turn(ticket).await;
         let result = self.core.call(method, params).await;
         self.board.marks.end(ticket, result.is_ok());
         self.marks_ended(&[]);
-        if let Err(err) = &result {
-            self.say(err);
-        }
-        result.is_ok()
+        result.map(drop)
     }
 
     /// The same, from a button that doesn't wait for it.
@@ -1153,7 +1159,7 @@ impl Window {
             let params = json!({ "account": account, "refresh": false });
             let listed = match w.core.call("folders.list", params).await {
                 Ok(listed) => listed["folders"].as_array().cloned().unwrap_or_default(),
-                Err(err) => return w.say(&err),
+                Err(err) => return w.say(&plain(&err)),
             };
             match folders::for_role(&listed, "junk") {
                 Some(folder) => w.do_to(
@@ -1204,7 +1210,7 @@ impl Window {
                 if let Some(from) = from {
                     from.set_sensitive(true);
                 }
-                self.say(&err);
+                self.say(&plain(&err));
                 return;
             }
         };

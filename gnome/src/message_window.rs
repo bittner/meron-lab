@@ -2,7 +2,7 @@
 //! own, a message's source, and .eml files, saved, opened and printed.
 
 use super::fold::Bodies;
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::reader::{MailThread, Place, readable};
 use super::thread_search::ThreadSearch;
 use super::{APP_NAME, Window, ask, scrolled, str_of};
@@ -291,7 +291,7 @@ impl Window {
             let thread_id = ids.thread_id();
             let messages = match w.read_thread(&ids).await {
                 Ok(messages) => messages,
-                Err(err) => return w.say(&err),
+                Err(err) => return w.say(&plain(&err)),
             };
             let (window, view) = w.beside_window(titled(&subject), (820, 720), &thread_id);
             let page = w.conversation_page(&ids, &subject, &messages, starred, place);

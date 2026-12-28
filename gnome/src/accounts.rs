@@ -669,6 +669,9 @@ impl Window {
         let pass_group = adw::PreferencesGroup::new();
         pass_group.add(&password);
         custom_panel.append(&pass_group);
+        if let Some(notice) = self.key_file_notice() {
+            custom_panel.append(&notice);
+        }
 
         // "Sign in with Google / Outlook instead" info card.
         let sign_in_hint_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -810,13 +813,21 @@ impl Window {
         }
 
         let (custom_error_box, custom_error_label) = error_box();
-        custom_panel.append(&custom_error_box);
 
         let custom_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&custom_panel)
             .build();
-        stack.add_named(&custom_scroll, Some("custom"));
+        // Below what scrolls, so it is seen where Save is pressed.
+        custom_scroll.set_vexpand(true);
+        custom_error_box.set_margin_start(18);
+        custom_error_box.set_margin_end(18);
+        custom_error_box.set_margin_top(6);
+        custom_error_box.set_margin_bottom(6);
+        let custom_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        custom_page.append(&custom_scroll);
+        custom_page.append(&custom_error_box);
+        stack.add_named(&custom_page, Some("custom"));
 
         // 3) Chat Panel ───────────────────────────────────────────────────────
         let chat_panel = gtk::Box::new(gtk::Orientation::Vertical, 14);

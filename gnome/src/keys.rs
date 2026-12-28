@@ -2,7 +2,7 @@
 //! deleted; and checking that someone else's key is theirs, or finding it
 //! online, as in Meron. Passphrases pass through and are never kept.
 
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::{Window, ask, str_of};
 use adw::prelude::*;
 use base64::Engine as _;
@@ -633,7 +633,7 @@ impl Window {
                         Err(err) => {
                             added.set(false);
                             take.set_sensitive(true);
-                            w.say_in_front(&err);
+                            w.say_in_front(&plain(&err));
                         }
                     }
                 });

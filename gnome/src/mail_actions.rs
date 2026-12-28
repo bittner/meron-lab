@@ -4,7 +4,7 @@
 
 use super::boards::ColumnSpec;
 use super::compose::Draft;
-use super::i18n::{Msg, because, msg, t, tf};
+use super::i18n::{Msg, because, msg, plain, t, tf};
 use super::mcp::is_feeds;
 use super::menus::{self, Item};
 use super::reader::{Among, MailThread};
@@ -599,7 +599,7 @@ impl Window {
             }
             let result = match w.core.call("mail.delete", one_of(&ids, &message)).await {
                 Ok(result) => result,
-                Err(err) => return w.say(&err),
+                Err(err) => return w.say(&plain(&err)),
             };
             let trashed = !str_of(&result, "trash").is_empty() && result["permanent"] != true;
             w.say(if trashed {
@@ -779,7 +779,7 @@ impl Window {
         glib::spawn_future_local(async move {
             match w.core.call("mail.tagList", json!({})).await {
                 Ok(known) => fill(known["tags"].as_array().map_or(&[], Vec::as_slice)),
-                Err(err) => w.say(&err),
+                Err(err) => w.say(&plain(&err)),
             }
         });
         page
@@ -815,7 +815,7 @@ impl Window {
                     // One open shows them too.
                     w.conversations_changed(&json!({ "account": account }));
                 }
-                Err(err) => w.say(&err),
+                Err(err) => w.say(&plain(&err)),
             }
             w.reload_quiet();
         });
@@ -828,7 +828,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let known = match w.core.call("mail.tagList", json!({})).await {
                 Ok(known) => known,
-                Err(err) => return w.say(&err),
+                Err(err) => return w.say(&plain(&err)),
             };
             let had: BTreeSet<String> = line.tags.borrow().iter().cloned().collect();
             let mut names = had.clone();
@@ -1068,7 +1068,7 @@ impl Window {
             match w.core.call("mail.folderSetNotify", params).await {
                 Ok(_) if on => w.say(&tf("folders.notify.enabled", &[("folder", &name)])),
                 Ok(_) => w.say(&tf("folders.notify.disabled", &[("folder", &name)])),
-                Err(err) => w.say(&err),
+                Err(err) => w.say(&plain(&err)),
             }
             w.reload_folders();
         });

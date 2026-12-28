@@ -243,13 +243,73 @@ pub fn tf(key: &str, values: &[(&str, &dyn Display)]) -> String {
     }
 }
 
+/// The usual ways a connection to a server fails, as the core and the servers
+/// word them: the first that `error` is, as in Meron.
+fn reason(error: &str) -> Option<&'static str> {
+    let error = error.to_ascii_lowercase();
+    let says = |ways: &[&str]| ways.iter().any(|way| error.contains(way));
+    if says(&[
+        "network unreachable",
+        "network is unreachable",
+        "network down",
+        "network is down",
+        "no route to host",
+        "host is down",
+        "host is unreachable",
+    ]) {
+        Some(t("errors.offline"))
+    } else if says(&[
+        "dns lookup",
+        "failed to lookup address",
+        "name or service not known",
+        "no such host",
+    ]) {
+        Some(t("errors.serverNotFound"))
+    } else if says(&["connection refused"]) {
+        Some(t("errors.refused"))
+    } else if says(&[
+        "authenticationfailed",
+        "authentication failed",
+        "authentication failure",
+        "authentication unsuccessful",
+        "login failed",
+        "invalid login",
+        "invalid credentials",
+        "username and password not accepted",
+    ]) {
+        Some(t("errors.signIn"))
+    } else if says(&["timed out", "time out", "timeout"]) {
+        Some(t("errors.timeout"))
+    } else {
+        None
+    }
+}
+
+/// What went wrong in plain words, where it is a failure people meet, and
+/// otherwise as it came. The log keeps the rest.
+pub fn plain(error: &str) -> String {
+    match reason(error) {
+        Some(reason) => {
+            eprintln!("meron-gnome: {error}");
+            reason.to_string()
+        }
+        None => error.to_string(),
+    }
+}
+
+/// Whether `error` is of a server that can't be reached.
+pub fn is_unreachable(error: &str) -> bool {
+    reason(error).is_some_and(|reason| reason != t("errors.signIn"))
+}
+
 /// "Couldn't do it: why", of a text and what went wrong.
 pub fn because(message: &str, error: &dyn Display) -> String {
+    let error = plain(&error.to_string());
     // Some of Meron's end as a sentence.
     let message = message.trim_end_matches(['.', '。']);
     tf(
         "common.errorWithReason",
-        &[("message", &message), ("error", error)],
+        &[("message", &message), ("error", &error)],
     )
 }
 
@@ -521,6 +581,18 @@ fn in_order(format: &str, language: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_people_meet_are_said_plainly() {
+        let refused = "tcp connect: connect 127.0.0.1:1143: Connection refused (os error 111)";
+        assert_eq!(plain(refused), t("errors.refused"));
+        assert!(is_unreachable(refused));
+        let wrong = "imap login: NO [AUTHENTICATIONFAILED] Authentication failed.";
+        assert_eq!(plain(wrong), t("errors.signIn"));
+        assert!(!is_unreachable(wrong));
+        assert_eq!(plain("permanent: bad address"), "permanent: bad address");
+        assert!(because("Sync failed", &refused).ends_with(t("errors.refused")));
+    }
     use std::collections::{BTreeMap, BTreeSet};
 
     /// The code outside its tests, by file.

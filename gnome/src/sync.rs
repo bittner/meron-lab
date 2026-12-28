@@ -3,7 +3,7 @@
 //! of Preferences, and taking up what other devices changed, as in Meron.
 //! Starting, joining and adding a device are in `sync_setup.rs`.
 
-use super::i18n::{Msg, because, msg, t, tf};
+use super::i18n::{Msg, because, msg, plain, t, tf};
 use super::keys::swap_rows;
 use super::settings::{SettingsDialog, WeakSettingsDialog};
 use super::{Window, ask, is_feeds, str_of};
@@ -378,7 +378,7 @@ impl Window {
             self.close_tabs_of(gone);
             self.leave_account(gone);
             if let Err(err) = self.ungrant_account(gone) {
-                self.say(&err);
+                self.say(&plain(&err));
             }
         }
         self.clone().show_accounts();

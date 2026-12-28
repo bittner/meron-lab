@@ -4,7 +4,7 @@
 use super::attachments::{Attached, Attachments};
 use super::chips::{Chips, Fields};
 use super::drafts::{Keeper, Saved, Writing, Written};
-use super::i18n::{because, send_with, t, tf};
+use super::i18n::{because, plain, send_with, t, tf};
 use super::lock::{Guard, Lock, Route, Secrecy};
 use super::{Mailbox, Window, signature, str_of};
 use adw::prelude::*;
@@ -1202,7 +1202,7 @@ impl Window {
                         Err(err) => {
                             unlock();
                             if !err.is_empty() {
-                                w.say(&err);
+                                w.say(&plain(&err));
                             }
                             return;
                         }

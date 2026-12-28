@@ -339,6 +339,11 @@ impl Window {
             page.add(&normal_servers);
             if self.core.offers("account.setProxy") {
                 page.add(&self.account_proxy_group(&account));
+                if let Some(notice) = self.key_file_notice() {
+                    let kept = adw::PreferencesGroup::new();
+                    kept.add(&notice);
+                    page.add(&kept);
+                }
             }
             if self.core.offers("account.setCertPin") {
                 page.add(&cert_group);

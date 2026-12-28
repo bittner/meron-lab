@@ -159,7 +159,10 @@ impl Arrivals {
                 let of = json!({ "folder": raw["folder"], "uids": [raw["uid"]], "seen": true });
                 let params = with(self.ids.params(), of);
                 if let Err(err) = w.core.call("messages.markRead", params).await {
-                    w.say(&err);
+                    // Without a connection, it can be read all the same.
+                    if !crate::i18n::is_unreachable(&err) {
+                        w.say(&crate::i18n::plain(&err));
+                    }
                     continue;
                 }
                 let id = str_of(message, "id");

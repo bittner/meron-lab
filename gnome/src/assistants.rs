@@ -1,7 +1,7 @@
 //! Which AI assistants may work with mail, and the question before one sends
 //! or deletes, as in Meron. The server itself is in mcp.rs.
 
-use super::i18n::{t, tf};
+use super::i18n::{plain, t, tf};
 use super::mcp::is_feeds;
 use super::{ICON_NAME, Window, ask, feeds, keys, label, str_of};
 use adw::prelude::*;
@@ -140,7 +140,7 @@ impl Window {
                 return;
             }
             if let Err(err) = w.enable_assistants(on.is_active()) {
-                w.say_in_front(&err);
+                w.say_in_front(&plain(&err));
                 quiet.set(true);
                 on.set_active(w.assistants.enabled());
                 quiet.set(false);
@@ -165,7 +165,7 @@ impl Window {
                         return;
                     };
                     if let Err(err) = w.move_assistants(port.value() as u16) {
-                        w.say_in_front(&err);
+                        w.say_in_front(&plain(&err));
                         quiet.set(true);
                         port.set_value(f64::from(w.assistants.port()));
                         quiet.set(false);
@@ -535,7 +535,7 @@ impl Window {
             }
             match w.renew_client(&str_of(&client, "id")) {
                 Ok(token) => w.show_credential(&token),
-                Err(err) => w.say_in_front(&err),
+                Err(err) => w.say_in_front(&plain(&err)),
             }
         });
     }
@@ -548,7 +548,7 @@ impl Window {
             if ask::confirm(&w.front(), &title, body, t("mcp.revoke"), true).await
                 && let Err(err) = w.revoke_client(&str_of(&client, "id"))
             {
-                w.say_in_front(&err);
+                w.say_in_front(&plain(&err));
             }
         });
     }

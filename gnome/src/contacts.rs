@@ -2,7 +2,7 @@
 //! a card for each with what is saved about them, a private note and their
 //! mail; and writing them in an address book, as in Meron.
 
-use super::i18n::{because, fill_in, t, tf};
+use super::i18n::{because, fill_in, plain, t, tf};
 use super::panels::address_line;
 use super::{Target, Window, ask, feeds, forms, label, str_of};
 use crate::compose::Draft;
@@ -163,7 +163,7 @@ impl Window {
             }
             let contacts = match result {
                 Ok(result) => result["contacts"].as_array().cloned().unwrap_or_default(),
-                Err(err) => return self.say(&err),
+                Err(err) => return self.say(&plain(&err)),
             };
             let list = &self.panels.contacts_list;
             list.remove_all();

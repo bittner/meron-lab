@@ -2,7 +2,7 @@
 //! conversation, or of one formatted message, with keys to go through them,
 //! zooming, and a way to save or copy each.
 
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::menus::{self, Item};
 use super::{Window, ask, label, str_of};
 use adw::prelude::*;
@@ -474,7 +474,7 @@ impl Gallery {
                 Ok(bytes) => bytes,
                 Err(err) => {
                     this.pages.set_visible_child_name("failed");
-                    return this.say(&err);
+                    return this.say(&plain(&err));
                 }
             };
             let kept = bytes.clone();

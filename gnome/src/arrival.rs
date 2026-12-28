@@ -5,6 +5,9 @@ use super::i18n::{t, tf};
 use super::mcp;
 use super::reader::MailThread;
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// The action a mail notification opens its conversation with.
 pub const SHOW_MAIL: &str = "show-mail";
@@ -37,7 +40,7 @@ pub fn alert(detail: &Value, window_active: bool) -> Alert {
     if flag("muted") || flag("quiet") {
         return Alert::None;
     }
-    let count = detail["count"].as_u64().unwrap_or(1).max(1);
+    let count = count_of(detail);
     if window_active {
         let folder = match text("folderName") {
             name if name.is_empty() => t("folders.roles.inbox").to_string(),
@@ -71,11 +74,79 @@ pub fn alert(detail: &Value, window_active: bool) -> Alert {
         (from, body)
     };
     Alert::Notify {
-        id: format!("new-mail-{}", text("account")),
+        id: id_of(&text("account")),
         title,
         body,
         thread: thread(detail),
     }
+}
+
+/// The notifications of mail still shown, by what they are of: an account.
+#[derive(Default)]
+pub struct Told(RefCell<HashMap<String, Showing>>);
+
+struct Showing {
+    count: u64,
+    /// Whether all it tells of came to the inbox, whose unread is known.
+    inbox: bool,
+    since: Instant,
+}
+
+/// Counts read as the mail came in may not have it yet.
+const COUNTED: Duration = Duration::from_secs(5);
+
+impl Told {
+    /// `detail` with the mail a notification of the same account still tells
+    /// of counted in: this one takes its place.
+    pub fn with_earlier(&self, detail: &Value) -> Value {
+        let mut all = detail.clone();
+        let earlier = self.0.borrow();
+        if let Some(showing) = earlier.get(detail["account"].as_str().unwrap_or_default()) {
+            all["count"] = json!(count_of(detail) + showing.count);
+        }
+        all
+    }
+
+    /// `detail`, with the earlier counted in, is shown.
+    pub fn shown(&self, detail: &Value) {
+        let account = detail["account"].as_str().unwrap_or_default();
+        let folder = detail["folder"].as_str().unwrap_or_default();
+        let mut told = self.0.borrow_mut();
+        let before = told.get(account).is_none_or(|showing| showing.inbox);
+        let showing = Showing {
+            count: count_of(detail),
+            inbox: before && (folder.is_empty() || folder.eq_ignore_ascii_case("inbox")),
+            since: Instant::now(),
+        };
+        told.insert(account.to_string(), showing);
+    }
+
+    /// The ids of all of them, which are taken away.
+    pub fn take_all(&self) -> Vec<String> {
+        self.0.take().into_keys().map(|of| id_of(&of)).collect()
+    }
+
+    /// The ids of those whose mail was all read since, with what is `unread`
+    /// in each account's inbox.
+    pub fn take_read(&self, unread: &Value) -> Vec<String> {
+        let mut read = Vec::new();
+        self.0.borrow_mut().retain(|account, showing| {
+            let stays = !showing.inbox || unread[account] != 0 || showing.since.elapsed() < COUNTED;
+            if !stays {
+                read.push(id_of(account));
+            }
+            stays
+        });
+        read
+    }
+}
+
+fn id_of(account: &str) -> String {
+    format!("new-mail-{account}")
+}
+
+fn count_of(detail: &Value) -> u64 {
+    detail["count"].as_u64().unwrap_or(1).max(1)
 }
 
 /// The conversation the newest arrival is in, as far as the event tells.
@@ -137,6 +208,22 @@ mod tests {
             assert_eq!(alert(&detail, true), Alert::None, "{key}");
             assert_eq!(alert(&detail, false), Alert::None, "{key}");
         }
+    }
+
+    #[test]
+    fn mail_not_looked_at_yet_is_added_up() {
+        let told = Told::default();
+        let mut detail = one();
+        assert_eq!(told.with_earlier(&detail), detail);
+        told.shown(&detail);
+        detail["count"] = json!(2);
+        let all = told.with_earlier(&detail);
+        assert_eq!(all["count"], 3);
+        told.shown(&all);
+        // Counted too early to know of it.
+        assert!(told.take_read(&json!({ "ann@x.com": 0 })).is_empty());
+        assert_eq!(told.take_all(), ["new-mail-ann@x.com"]);
+        assert_eq!(told.with_earlier(&detail)["count"], 2);
     }
 
     #[test]

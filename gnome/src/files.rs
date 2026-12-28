@@ -3,7 +3,7 @@
 //! core keeps them by number and may drop them.
 
 use super::Window;
-use super::i18n::{because, t};
+use super::i18n::{because, plain, t};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::io;
@@ -120,7 +120,7 @@ impl Window {
                 glib::spawn_future_local(async move {
                     w.say(t("chats.downloading"));
                     if let Err(err) = w.core.fetch_media(&key).await {
-                        w.say(&err);
+                        w.say(&plain(&err));
                     }
                 });
                 return None;
@@ -148,7 +148,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let source = match w.core.fetch_media(&key).await {
                 Ok(source) => source,
-                Err(err) => return w.say(&err),
+                Err(err) => return w.say(&plain(&err)),
             };
             let copied = gio::spawn_blocking(move || {
                 if let Some(cutoff) = SystemTime::now().checked_sub(KEPT_OPEN) {

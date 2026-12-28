@@ -1,7 +1,7 @@
 //! Feed accounts: subscribing, what a feed's own menu does with it, and how
 //! often feeds are checked and how much of them is kept.
 
-use super::i18n::{because, t, tf};
+use super::i18n::{because, plain, t, tf};
 use super::menus::{self, Item};
 use super::{Load, Mailbox, Window, ask, is_feeds, str_of};
 use adw::prelude::*;
@@ -371,7 +371,7 @@ impl Window {
             let params = json!({ "account": thread["account_id"], "refresh": false });
             let listed = match self.core.call("folders.list", params).await {
                 Ok(listed) => listed,
-                Err(err) => return self.say(&err),
+                Err(err) => return self.say(&plain(&err)),
             };
             let own: Vec<String> = listed["folders"]
                 .as_array()
