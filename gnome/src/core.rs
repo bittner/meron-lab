@@ -45,6 +45,8 @@ pub struct Core {
     bin: PathBuf,
     running: RefCell<Rc<Running>>,
     next_id: AtomicU64,
+    /// What is being written and not in Drafts yet.
+    pub unsent: super::unsent::Unsent,
 }
 
 /// One run of the core's process.
@@ -109,6 +111,7 @@ impl Core {
             bin: bin.to_path_buf(),
             running: RefCell::new(Rc::new(running)),
             next_id: AtomicU64::new(1),
+            unsent: Default::default(),
         }))
     }
 
@@ -401,10 +404,20 @@ impl Profile {
         self.folder().join("gnome-chat-files")
     }
 
-    /// Forget the files of drafts edited when the app last ran.
-    pub fn clear_draft_files(&self) {
+    /// Forget the files of drafts edited when the app last ran, before
+    /// `started`, but not the `wanted` ones.
+    pub fn clear_draft_files(&self, started: std::time::SystemTime, wanted: &[PathBuf]) {
         for key in ["", "e2ee/"] {
-            let _ = std::fs::remove_dir_all(self.draft_files(key));
+            let folders = std::fs::read_dir(self.draft_files(key));
+            for folder in folders.into_iter().flatten().flatten() {
+                let made = folder.metadata().and_then(|info| info.modified());
+                let path = folder.path();
+                if made.is_ok_and(|made| made < started)
+                    && !wanted.iter().any(|file| file.starts_with(&path))
+                {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
         }
     }
 

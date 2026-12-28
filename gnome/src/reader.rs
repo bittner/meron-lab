@@ -11,7 +11,7 @@ use crate::attachments::Attached;
 use crate::attachments::Attachments;
 use crate::compose::{Draft, Opening};
 use crate::core::Core;
-use crate::drafts::{Keeper, Writing, Written};
+use crate::drafts::{Keeper, Saved, Writing, Written};
 use crate::floating;
 use crate::fold::{self, Bodies, FoldBox};
 use crate::hotkeys;
@@ -1561,19 +1561,35 @@ impl Window {
                 Written { draft, blank }
             }
         };
+        // That it can't be saved is said once, not at every pause.
+        let told = {
+            let w = Rc::downgrade(self);
+            move || {
+                let (w, failed) = (w.clone(), Cell::new(false));
+                move |saved: Saved| match saved {
+                    Saved::Failed(err) => {
+                        if !failed.replace(true)
+                            && let Some(w) = w.upgrade()
+                        {
+                            w.say(&because(t("mobile.status.draftSaveFailed"), &err));
+                        }
+                    }
+                    _ => failed.set(false),
+                }
+            }
+        };
         let new_keeper = {
-            let (core, written) = (self.core.clone(), written.clone());
+            let (core, written, told) = (self.core.clone(), written.clone(), told.clone());
             Rc::new(move || {
                 let keeper = Keeper::new(&core);
-                // Said when the reply is left, not while it is written.
-                keeper.follow(written.clone(), |_| {});
+                keeper.follow(written.clone(), told());
                 keeper
             })
         };
         // Written already, it goes on in the draft it was kept in.
         *slot.borrow_mut() = match begun.keeper {
             Some(keeper) => {
-                keeper.follow(written.clone(), |_| {});
+                keeper.follow(written.clone(), told());
                 keeper
             }
             None => new_keeper(),
@@ -2746,6 +2762,7 @@ impl Window {
                 &[],
                 &[],
             ));
+            run_in_page(&content, DARK_ALREADY_SCRIPT);
         }
         // A click (on a link, or the quote's toggle) leaves keyboard focus
         // where it is: focused, the view would scroll the conversation to the
@@ -2781,7 +2798,19 @@ impl Window {
             false
         });
         web.load_html(html, Some(MAIL_BASE));
+        follow_links_within(&web);
         crate::open_links_outside(&web);
+        show_where_links_go(&web);
+        // Its process can end by itself, and leaves a still picture. Not for
+        // ever, where the mail is what ends it.
+        let (whole, again) = (html.to_string(), Cell::new(2));
+        web.connect_web_process_terminated(move |web, why| {
+            eprintln!("meron-gnome: the process showing a mail ended: {why:?}");
+            if again.get() > 0 {
+                again.set(again.get() - 1);
+                web.load_html(&whole, Some(MAIL_BASE));
+            }
+        });
         // A web view doesn't grow with its page, so it takes the page's height
         // once loaded.
         web.connect_load_changed(|web, event| {
@@ -2804,6 +2833,97 @@ impl Window {
             }
         });
         web
+    }
+}
+
+/// Says where the link under the pointer goes, which its text may not tell,
+/// or tell wrong.
+pub fn show_where_links_go(web: &webkit::WebView) {
+    let under = Rc::new(RefCell::new(None::<glib::GString>));
+    let known = under.clone();
+    web.connect_mouse_target_changed(move |web, target, _| {
+        let link = target
+            .link_uri()
+            .filter(|link| target.context_is_link() && !link.starts_with(MAIL_BASE));
+        if *known.borrow() == link {
+            return;
+        }
+        let shown = link.is_some();
+        known.replace(link);
+        // What the page itself has to say of a part is told by WebKit.
+        if shown {
+            web.set_has_tooltip(true);
+        }
+        web.trigger_tooltip_query();
+    });
+    web.connect_query_tooltip(move |_, _, _, _, tooltip| match &*under.borrow() {
+        Some(link) => {
+            tooltip.set_text(Some(link));
+            true
+        }
+        None => false,
+    });
+}
+
+/// Links to a part of the same mail, as in "Jump to the terms", go there: the
+/// page doesn't scroll itself, but the conversation it is in.
+fn follow_links_within(web: &webkit::WebView) {
+    web.connect_decide_policy(|web, decision, kind| {
+        let to = decision
+            .downcast_ref::<webkit::NavigationPolicyDecision>()
+            .filter(|_| kind == webkit::PolicyDecisionType::NavigationAction)
+            .and_then(|decision| decision.navigation_action())
+            .filter(|action| action.navigation_type() == webkit::NavigationType::LinkClicked)
+            .and_then(|action| action.request())
+            .and_then(|request| request.uri());
+        let part = to.and_then(|to| {
+            let part = to.strip_prefix(MAIL_BASE)?.strip_prefix('#')?;
+            glib::Uri::unescape_string(part, None)
+        });
+        let Some(part) = part else { return false };
+        decision.ignore();
+        let script = format!(
+            "(() => {{
+               const name = {};
+               const part = document.getElementById(name) || document.getElementsByName(name)[0];
+               return part ? part.getBoundingClientRect().top + window.scrollY : -1;
+             }})()",
+            json!(part.as_str())
+        );
+        let page = web.downgrade();
+        web.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, move |top| {
+            let top = top.map_or(-1.0, |top| top.to_double());
+            if let Some(web) = page.upgrade().filter(|_| top >= 0.0) {
+                let top = top * web.zoom_level();
+                if let Some(fold) = web.parent().and_downcast::<FoldBox>() {
+                    fold.hold();
+                    // Opened where that is cut off.
+                    fold.focused_at(top + 24.0);
+                }
+                let laid_out = web.downgrade();
+                fold::after_layout(&web, move || {
+                    if let Some(web) = laid_out.upgrade() {
+                        scroll_to(&web, top);
+                    }
+                });
+            }
+        });
+        true
+    });
+}
+
+/// Scroll what `widget` is in to `y` in it, below what floats over the top.
+fn scroll_to(widget: &impl IsA<gtk::Widget>, y: f64) {
+    const ABOVE: f64 = 72.0;
+    let view = widget.ancestor(gtk::Viewport::static_type());
+    let Some(view) = view.and_downcast::<gtk::Viewport>() else {
+        return;
+    };
+    let (Some(scroll), Some(content)) = (view.vadjustment(), view.child()) else {
+        return;
+    };
+    if let Some(bounds) = widget.compute_bounds(&content) {
+        scroll.set_value(f64::from(bounds.y()) + y - ABOVE);
     }
 }
 
@@ -3395,6 +3515,7 @@ html:not(.meron-tall) body { height: auto !important; max-height: none !importan
 /// never less than the view's own height: so the view shrinks again when the
 /// quote closes.
 fn fit_page_height(web: &webkit::WebView) {
+    make_room(web);
     let sized = web.clone();
     web.evaluate_javascript(
         PAGE_HEIGHT_SCRIPT,
@@ -3414,6 +3535,31 @@ fn fit_page_height(web: &webkit::WebView) {
                     None::<&gio::Cancellable>,
                     |_| {},
                 );
+            }
+        },
+    );
+}
+
+/// Lets the bubble of a page wider than its view, as newsletters are laid
+/// out, reach over the free space beside it.
+fn make_room(web: &webkit::WebView) {
+    const MISSING: &str = "(() => {
+      const page = document.documentElement;
+      return page.clientWidth ? page.scrollWidth - page.clientWidth : 0;
+    })()";
+    let sized = web.clone();
+    web.evaluate_javascript(
+        MISSING,
+        None,
+        None,
+        None::<&gio::Cancellable>,
+        move |missing| {
+            let missing = missing.map_or(0.0, |missing| missing.to_double());
+            let side = sized.ancestor(Side::static_type()).and_downcast::<Side>();
+            if let Some(side) = side.filter(|_| missing > 0.0)
+                && let Some(bubble) = side.first_child()
+            {
+                side.make_room(bubble.width() + (missing * sized.zoom_level()).ceil() as i32);
             }
         },
     );
@@ -3623,9 +3769,30 @@ fn fold_quote_in_page(content: &webkit::UserContentManager, web: &webkit::WebVie
 
 /// Light mail turned dark, its pictures turned back to their own colors.
 const DARK_BODY_CSS: &str = "
-html { background: #fff; filter: invert(0.88) hue-rotate(180deg); }
-img, video, picture, svg { filter: invert(1) hue-rotate(180deg); }
+html:not(.meron-dark) { background: #fff; filter: invert(0.88) hue-rotate(180deg); }
+html:not(.meron-dark) :is(img, video, picture, svg) { filter: invert(1) hue-rotate(180deg); }
 ";
+
+/// Leaves a mail as it is where most of it is on a dark ground of its own.
+const DARK_ALREADY_SCRIPT: &str = r#"(() => {
+  const body = document.body;
+  if (!body) return;
+  const page = body.getBoundingClientRect();
+  const size = page.width * page.height;
+  let ground = null;
+  const look = (part, depth) => {
+    const [r, g, b, a = 1] = (getComputedStyle(part).backgroundColor.match(/[\d.]+/g) || [])
+      .map(Number);
+    if (a > 0.5) ground = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (depth > 20) return;
+    for (const child of part.children) {
+      const box = child.getBoundingClientRect();
+      if (box.width * box.height > size * 0.7) return look(child, depth + 1);
+    }
+  };
+  look(body, 0);
+  if (ground !== null && ground < 80) document.documentElement.classList.add('meron-dark');
+})()"#;
 
 const QUOTE_FOLD_CSS: &str = "
 .meron-quote-folded [data-meron-quote] { display: none !important; }

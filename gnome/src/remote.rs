@@ -53,6 +53,27 @@ pub fn is_blocked(html: &str) -> bool {
     !allowed && (LOADS.iter().any(|start| rest.contains(start)) || rest.contains("url(\"http"))
 }
 
+/// Whether nothing in the page could load a picture, whatever its policy. A
+/// page this says it of may share the policy of one whose pictures are shown,
+/// so anything that might is taken for something that does.
+pub fn loads_nothing(html: &str) -> bool {
+    const MAY_LOAD: [&str; 9] = [
+        "src",
+        "url",
+        "background",
+        "poster",
+        "import",
+        "image",
+        "<svg",
+        // Any of these written in another way.
+        "\\",
+        "&#",
+    ];
+    let own = policy(html).map_or(html, |policy| &html[policy.end..]);
+    let own = own.to_ascii_lowercase();
+    !MAY_LOAD.iter().any(|word| own.contains(word))
+}
+
 /// The page with its remote images and media let through, and nothing else:
 /// scripts stay out.
 pub fn allowed(html: &str) -> String {
@@ -181,6 +202,24 @@ mod tests {
         )));
         assert!(!is_blocked(PIXEL));
         assert!(is_blocked(&page("'self' data:", &PIXEL.to_uppercase())));
+    }
+
+    #[test]
+    fn only_a_page_that_can_load_nothing_is_said_to() {
+        assert!(loads_nothing(""));
+        assert!(loads_nothing(&page(
+            "'self' data:",
+            "<p style=\"color:red\">Hi <a href=\"https://example.org\">x</a>"
+        )));
+        for part in [
+            PIXEL,
+            "<img SRC = http://a.example/x>",
+            "<td background=//a.example/x>",
+            "<p style=\"background:u\\72l(//a.example/x)\">",
+            "<p style=\"list-style:&#117;rl(//a.example/x)\">",
+        ] {
+            assert!(!loads_nothing(&page("'self' data:", part)), "{part}");
+        }
     }
 
     #[test]

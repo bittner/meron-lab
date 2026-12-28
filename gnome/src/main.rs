@@ -130,6 +130,7 @@ mod translation;
 mod tray;
 mod triage;
 mod trouble;
+mod unsent;
 mod update_install;
 mod updates;
 mod views;
@@ -1053,7 +1054,6 @@ impl Window {
             badges_started: Cell::new(0),
             badges_shown: Cell::new(0),
         });
-        this.core.profile.clear_draft_files();
         this.chats.files.read(&this.core.profile.chat_files());
         let w = Rc::downgrade(&this);
         window.connect_close_request(move |_| match w.upgrade() {
@@ -1545,6 +1545,7 @@ impl Window {
         self.read_lock_pref().await;
         self.read_boards().await;
         self.read_folder_lists();
+        self.open_unsent().await;
         self.rename_shown();
         let changed = self.accounts_changed.borrow().clone();
         if let Some(changed) = changed {
@@ -3147,6 +3148,7 @@ impl Window {
             glib::spawn_future_local(async move {
                 let limit = std::time::Duration::from_secs(5);
                 let _ = glib::future_with_timeout(limit, w.save_everything()).await;
+                w.core.unsent.hold();
                 w.end_beside();
                 w.window.destroy();
             });
@@ -3812,6 +3814,7 @@ fn post_view(post: &Value, session: &webkit::NetworkSession) -> webkit::WebView 
         (!link.is_empty()).then_some(link.as_str()),
     );
     open_links_outside(&web);
+    reader::show_where_links_go(&web);
     web
 }
 

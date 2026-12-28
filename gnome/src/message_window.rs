@@ -128,12 +128,14 @@ fn print_page(message: &Value) -> String {
 }
 
 /// Several messages as one page to print. Each is in a tree of its own, so
-/// one's styles don't reach another, and nothing is fetched for any.
-fn print_pages(messages: &[Value]) -> String {
-    let mut page = String::from(
+/// one's styles don't reach another. They share one policy, so remote
+/// pictures are fetched for all of them or none.
+fn print_pages(messages: &[Value], remote: bool) -> String {
+    let remote = if remote { " http: https:" } else { "" };
+    let mut page = format!(
         "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" \
-         content=\"default-src 'none'; style-src 'unsafe-inline'; img-src meron-media: data:\">\
-         <body>",
+         content=\"default-src 'none'; style-src 'unsafe-inline'; \
+         img-src meron-media: data:{remote}\"><body>"
     );
     for message in messages {
         let html = str_of(message, "body_html");
@@ -473,14 +475,25 @@ impl Window {
     // feature: mail.print
     /// Print a message, with its own formatting where it has any.
     pub fn print_message(self: &Rc<Self>, message: &Value) {
-        self.print(print_page(message), &str_of(message, "account_id"));
+        let mut message = message.clone();
+        if self.shows_remote(&message) {
+            message["body_html"] = json!(super::remote::allowed(&str_of(&message, "body_html")));
+        }
+        self.print(print_page(&message), &str_of(&message, "account_id"));
     }
 
     /// Print a conversation, its messages one after the other.
     pub fn print_messages(self: &Rc<Self>, messages: &[Value]) {
         match messages {
             [only] => self.print_message(only),
-            [first, ..] => self.print(print_pages(messages), &str_of(first, "account_id")),
+            [first, ..] => {
+                // Not where that would load what another one holds back.
+                let remote = messages.iter().all(|message| {
+                    self.shows_remote(message)
+                        || super::remote::loads_nothing(&str_of(message, "body_html"))
+                });
+                self.print(print_pages(messages, remote), &str_of(first, "account_id"));
+            }
             [] => {}
         }
     }
@@ -629,10 +642,13 @@ mod tests {
 
     #[test]
     fn a_conversation_is_printed_as_one_page() {
-        let page = print_pages(&[
+        let messages = [
             json!({ "subject": "Plan", "from_addr": "maya@example.org", "body": "a < b" }),
             json!({ "subject": "Re: Plan", "body_html": "<style>p{}</style><p>Hi</p></template>" }),
-        ]);
+        ];
+        assert!(print_pages(&messages, true).contains("data: http: https:\">"));
+        let page = print_pages(&messages, false);
+        assert!(!page.contains("https:"));
         assert!(page.contains("a &lt; b"));
         assert!(page.contains("maya@example.org"));
         assert!(page.contains("default-src 'none'"));

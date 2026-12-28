@@ -16,6 +16,8 @@ mod imp {
     pub struct Side {
         /// On the side a line ends on: one's own.
         pub at_end: Cell<bool>,
+        /// How wide the bubble has to be to show all of its page.
+        pub needed: Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -70,14 +72,14 @@ mod imp {
     impl Side {
         fn child_width(&self, child: &gtk::Widget, width: i32) -> i32 {
             let (min, natural, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
-            share(width).min(natural).max(min)
+            most(width, self.needed.get()).min(natural).max(min)
         }
     }
 }
 
-/// The most of `width` a bubble gets.
-fn share(width: i32) -> i32 {
-    (f64::from(width) * SHARE) as i32
+/// The most of `width` a bubble gets, one that is cut off below `needed`.
+fn most(width: i32, needed: i32) -> i32 {
+    ((f64::from(width) * SHARE) as i32).max(needed.min(width))
 }
 
 glib::wrapper! {
@@ -87,6 +89,16 @@ glib::wrapper! {
 }
 
 impl Side {
+    /// Its bubble holds a page laid out for `width`, so it may take more than
+    /// its share, up to the whole conversation. Never less again: a page that
+    /// has the room no longer tells how much it needs.
+    pub fn make_room(&self, width: i32) {
+        if width > self.imp().needed.get() {
+            self.imp().needed.set(width);
+            self.queue_resize();
+        }
+    }
+
     /// `row`, a bubble, on one's own side or the other's. It is gone while
     /// `row` is hidden.
     pub fn new(row: &gtk::Box, at_end: bool) -> Self {
@@ -98,5 +110,18 @@ impl Side {
             .sync_create()
             .build();
         this
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::most;
+
+    #[test]
+    fn a_wide_page_takes_the_room_there_is() {
+        assert_eq!(most(1000, 0), 700);
+        assert_eq!(most(1000, 600), 700);
+        assert_eq!(most(1000, 850), 850);
+        assert_eq!(most(1000, 1400), 1000);
     }
 }

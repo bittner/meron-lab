@@ -818,7 +818,8 @@ impl FoldBox {
         self.imp().bodies.get().and_then(Weak::upgrade)
     }
 
-    fn hold(&self) {
+    /// Its conversation is moved from here: it no longer follows its end.
+    pub fn hold(&self) {
         if let Some(bodies) = self.bodies() {
             bodies.hold();
         }

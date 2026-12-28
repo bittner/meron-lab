@@ -95,7 +95,11 @@ impl Window {
                         "platform": "desktop",
                         "app_version": super::app_version(),
                     });
-                    let answer = w.core.call("backup.export", params).await?;
+                    let unsent = &w.core.unsent;
+                    unsent.put_aside(&w.core).await?;
+                    let answer = w.core.call("backup.export", params).await;
+                    unsent.put_back(&w.core).await;
+                    let answer = answer?;
                     let data = str_of(&answer, "backup");
                     if data.is_empty() {
                         return Err(t("settings.backup.exportFailed").into());
@@ -185,6 +189,8 @@ impl Window {
                     None => return,
                 }
             };
+            // The settings it brought replaced what isn't in Drafts yet.
+            w.core.unsent.write(&w.core).await;
             w.everything_changed().await;
             let missing: Vec<String> = summary["openpgp_missing_secret"]
                 .as_array()

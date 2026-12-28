@@ -207,6 +207,20 @@ fn change(item: &Value, start: i64, end: i64, one: bool) -> Value {
     params
 }
 
+/// `item` as it is once `change` gave it other times.
+fn moved_to(item: &Value, start: i64, end: i64, one: bool) -> Value {
+    let mut moved = item.clone();
+    moved["start"] = json!(start);
+    moved["end"] = json!(end);
+    // One date keeps the place it has in its series; a series moved as a whole
+    // counts this one from where it is now.
+    if !one && let Some(occurrence) = item["occurrence"].as_i64() {
+        let by = start - item["start"].as_i64().unwrap_or(start);
+        moved["occurrence"] = json!(occurrence + by);
+    }
+    moved
+}
+
 /// Which of the `count` equal columns of `widget` is at `x`.
 pub fn column_at(widget: &gtk::Widget, x: f64, count: usize) -> usize {
     let width = f64::from(widget.width().max(1));
@@ -464,7 +478,11 @@ impl Window {
             return false;
         }
         let saved = match self.save_times(item, start, end, asked).await {
-            Ok(saved) => saved,
+            Ok(None) => false,
+            Ok(Some(one)) => {
+                self.offer_times_back(item, start, end, one);
+                true
+            }
             Err(err) => {
                 self.say(&because(t("calendar.saveFailed"), &err));
                 false
@@ -481,13 +499,42 @@ impl Window {
         saved
     }
 
+    /// Say when an event is now, with a way back to when it was.
+    fn offer_times_back(self: &Rc<Self>, item: &Value, start: i64, end: i64, one: bool) {
+        let all_day = item["all_day"] == true;
+        let now = super::events::span(start, end, all_day);
+        let text = format!("{}: {now}", str_of(item, "title"));
+        let (was_start, was_end) = (&item["start"], &item["end"]);
+        let (Some(was_start), Some(was_end)) = (was_start.as_i64(), was_end.as_i64()) else {
+            return;
+        };
+        let back = change(&moved_to(item, start, end, one), was_start, was_end, one);
+        let w = Rc::downgrade(self);
+        self.offer_undo(&self.toasts, &text, move || {
+            let Some(w) = w.upgrade() else { return };
+            let back = back.clone();
+            glib::spawn_future_local(async move {
+                if let Err(err) = w.core.call("calendar.update", back).await {
+                    w.say(&because(t("notification.undoFailed"), &err));
+                }
+                if w.on_calendar() {
+                    w.draw_full_calendar().await;
+                } else {
+                    w.calendar_changed();
+                }
+            });
+        });
+    }
+
+    /// Whether only this date of a repeating event was given the new times;
+    /// none when it was left as it is.
     async fn save_times(
         &self,
         item: &Value,
         start: i64,
         end: i64,
         asked: Msg,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<bool>, String> {
         // A date already moved on its own moves as itself: the series would
         // leave it behind.
         let alone = item["occurrence"].is_i64()
@@ -499,13 +546,13 @@ impl Window {
         } else {
             match only_this_date(&self.window, item, asked).await {
                 Some(one) => one,
-                None => return Ok(false),
+                None => return Ok(None),
             }
         };
         self.core
             .call("calendar.update", change(item, start, end, one))
             .await?;
-        Ok(true)
+        Ok(Some(one))
     }
 }
 
@@ -542,6 +589,24 @@ mod tests {
                 assert_eq!(to, (at + 900, at + 4500));
             }
         }
+    }
+
+    #[test]
+    fn a_move_is_undone_from_where_it_led() {
+        let item =
+            json!({ "id": "e", "recurring": true, "occurrence": 100, "start": 100, "end": 200 });
+        let series = change(&moved_to(&item, 150, 250, false), 100, 200, false);
+        assert_eq!(
+            (&series["start"], &series["end"]),
+            (&json!(100), &json!(200))
+        );
+        assert_eq!(series["original"]["start"], 150);
+        assert_eq!(series["original"]["occurrence_start"], 150);
+        let one = change(&moved_to(&item, 150, 250, true), 100, 200, true);
+        assert_eq!(
+            (&one["start"], &one["recurrence_id"]),
+            (&json!(100), &json!(100))
+        );
     }
 
     #[test]

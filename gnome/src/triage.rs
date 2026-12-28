@@ -742,6 +742,7 @@ impl Window {
             let tickets = deed.mark().map(|mark| w.show_marks(&targets, mark));
             let mut finished = 0;
             let mut failed = None;
+            let mut back = Vec::new();
             // One at a time: the server gets one request, and where one fails
             // the rest are left as they are.
             for (at, thread) in targets.iter().enumerate() {
@@ -754,14 +755,22 @@ impl Window {
                 if let Some(ticket) = ticket {
                     w.board.marks.end(ticket, result.is_ok());
                 }
+                let id = str_of(thread, "thread_id");
                 // Gone meanwhile, or archived already: as asked for.
-                if let Err(err) = result {
-                    failed = Some(err);
-                    break;
+                match result {
+                    Ok(result) if deed.takes_away() => {
+                        back.extend(MailThread::parse(&id).and_then(|ids| way_back(&ids, &result)));
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        failed = Some(err);
+                        break;
+                    }
                 }
                 finished += 1;
-                let id = str_of(thread, "thread_id");
                 w.picks.picked.borrow_mut().remove(&id);
+                // Tells how many are left.
+                w.show_pick_bar();
                 if deed.takes_away() {
                     w.close_tabs(|open| open == id);
                 }
@@ -771,7 +780,10 @@ impl Window {
                 None => {
                     // Those it could not be done to are let go of too.
                     w.picks.picked.borrow_mut().clear();
-                    w.say(&deed.done(finished));
+                    match back.is_empty() {
+                        true => w.say(&deed.done(finished)),
+                        false => w.say_with_undo(&deed.done(finished), back),
+                    }
                 }
                 Some(err) if finished == 0 => {
                     w.say(&because(t("mobile.status.messageUpdateFailed"), &err))
@@ -1222,7 +1234,7 @@ impl Window {
             self.close_beside_with(from);
         }
         match way_back(ids, &result) {
-            Some(back) => self.say_with_undo(done, back),
+            Some(back) => self.say_with_undo(done, vec![back]),
             None => self.say(done),
         }
         self.clone().reload_quiet();
@@ -1271,20 +1283,23 @@ impl Window {
         !kept
     }
 
-    fn say_with_undo(self: &Rc<Self>, text: &str, back: Value) {
+    /// `back` moves each conversation where it was.
+    fn say_with_undo(self: &Rc<Self>, text: &str, back: Vec<Value>) {
         let w = Rc::downgrade(self);
         // A window of its own closed with the conversation.
         self.offer_undo(&self.toasts, text, move || {
             let Some(w) = w.upgrade() else { return };
             let back = back.clone();
             glib::spawn_future_local(async move {
-                match w.core.call("mail.move", back).await {
-                    Ok(result) => {
-                        if let Some(why) = nothing_done(&result) {
-                            w.say(&because(t("notification.undoFailed"), &why));
-                        }
+                for back in back {
+                    let failed = match w.core.call("mail.move", back).await {
+                        Ok(result) => nothing_done(&result).map(str::to_string),
+                        Err(err) => Some(err),
+                    };
+                    if let Some(why) = failed {
+                        w.say(&because(t("notification.undoFailed"), &why));
+                        break;
                     }
-                    Err(err) => w.say(&because(t("notification.undoFailed"), &err)),
                 }
                 w.clone().reload_quiet();
             });

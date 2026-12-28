@@ -22,6 +22,8 @@ const PAUSE: Duration = Duration::from_secs(2);
 /// The same for a message with large files, as each save uploads them again.
 const PAUSE_LARGE: Duration = Duration::from_secs(20);
 const LARGE: u64 = 2 * 1024 * 1024;
+/// How long until one that failed is tried again.
+const AGAIN: Duration = Duration::from_secs(60);
 
 /// A message as it is written now.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -49,8 +51,14 @@ struct Copy {
 type Read = Box<dyn Fn() -> Written>;
 type Told = Box<dyn Fn(Saved)>;
 
+/// How long after a change it is kept on this computer.
+const NOTED: Duration = Duration::from_millis(500);
+
 pub struct Keeper {
     core: Rc<Core>,
+    /// Its name among what isn't in Drafts yet (see `unsent`).
+    name: String,
+    noting: RefCell<Option<glib::SourceId>>,
     /// The message's copy in Drafts, once it has one.
     copy: RefCell<Option<Copy>>,
     /// Copies it left in other accounts' Drafts as its sender changed, to be
@@ -86,8 +94,14 @@ impl Drop for Turn {
 
 impl Keeper {
     pub fn new(core: &Rc<Core>) -> Rc<Keeper> {
+        Keeper::named(core, &glib::uuid_string_random())
+    }
+
+    fn named(core: &Rc<Core>, name: &str) -> Rc<Keeper> {
         Rc::new(Keeper {
             core: core.clone(),
+            name: name.to_string(),
+            noting: RefCell::default(),
             copy: RefCell::default(),
             left: RefCell::default(),
             kept: RefCell::default(),
@@ -110,6 +124,46 @@ impl Keeper {
             id: id.to_string(),
         }));
         keeper
+    }
+
+    /// The keeper of a message an earlier run could not save, as `entry` told
+    /// of it under `name`.
+    pub fn again(core: &Rc<Core>, name: &str, entry: &Value) -> Rc<Keeper> {
+        let copy = &entry["copy"];
+        let keeper = Keeper::named(core, name);
+        if copy.is_object() {
+            keeper.copy.replace(Some(Copy {
+                account: str_of(copy, "account"),
+                id: str_of(copy, "id"),
+            }));
+        }
+        // Whatever it says is news to Drafts.
+        keeper.kept.replace(Some(Draft::default()));
+        keeper
+    }
+
+    /// Keep it on this computer for as long as Drafts doesn't have it.
+    pub fn note(&self) {
+        if let Some(source) = self.noting.take() {
+            source.remove();
+        }
+        self.core.unsent.keep(&self.core, &self.name, self.entry());
+    }
+
+    /// What `again` takes to go on with it; none when Drafts has it all.
+    fn entry(&self) -> Option<Value> {
+        let written = self.written().filter(|written| {
+            !written.blank && Some(&written.draft) != self.kept.borrow().as_ref()
+        })?;
+        let copy = self.copy.borrow();
+        let copy = copy
+            .as_ref()
+            .map(|copy| json!({ "account": copy.account, "id": copy.id }));
+        Some(json!({
+            "server": super::unsent::place(&self.core),
+            "copy": copy,
+            "draft": super::unsent::write_draft(&written.draft),
+        }))
     }
 
     /// Remove these copies of the draft's files once it is let go.
@@ -214,14 +268,34 @@ impl Keeper {
             return;
         };
         let files: u64 = written.draft.attachments.iter().map(|f| f.size).sum();
-        let this = Rc::downgrade(self);
         let pause = if files > LARGE { PAUSE_LARGE } else { PAUSE };
+        self.keep_in(pause);
+        if self.noting.borrow().is_none() {
+            let this = Rc::downgrade(self);
+            let source = glib::timeout_add_local_once(NOTED, move || {
+                if let Some(this) = this.upgrade() {
+                    this.noting.take();
+                    this.note();
+                }
+            });
+            self.noting.replace(Some(source));
+        }
+    }
+
+    fn keep_in(self: &Rc<Self>, pause: Duration) {
+        self.stop_timer();
+        let this = Rc::downgrade(self);
         let source = glib::timeout_add_local_once(pause, move || {
             let Some(this) = this.upgrade() else { return };
             // Fired, so there is nothing left to remove.
             this.timer.take();
             glib::spawn_future_local(async move {
-                let _ = this.keep().await;
+                // The server may be back by then. Unless a change, or the
+                // end of it, came while this was tried.
+                if this.keep().await.is_err() && this.timer.borrow().is_none() && !this.ended.get()
+                {
+                    this.keep_in(AGAIN);
+                }
             });
         });
         self.timer.replace(Some(source));
@@ -246,6 +320,7 @@ impl Keeper {
         }
         let blank = written.blank;
         let result = self.write(written).await;
+        self.note();
         if let Some(told) = self.told.borrow().as_ref() {
             told(match &result {
                 Ok(()) if blank => Saved::Dropped,
@@ -330,6 +405,7 @@ impl Keeper {
     pub fn close(&self) {
         self.ended.set(true);
         self.stop_timer();
+        self.note();
         // These hold the fields, which hold this.
         self.read.take();
         self.told.take();
@@ -337,6 +413,10 @@ impl Keeper {
     }
 
     fn drop_files(&self) {
+        // The next start opens it again, with these.
+        if self.core.unsent.is_left(&self.name) {
+            return;
+        }
         // Each is alone in a folder of its own.
         for dir in self.files.take().iter().filter_map(|file| file.parent()) {
             let _ = std::fs::remove_dir_all(dir);
@@ -571,12 +651,15 @@ impl Window {
                         if w.compose_from(
                             written.draft,
                             Opening {
-                                keeper: Some(keeper),
+                                keeper: Some(keeper.clone()),
                                 signed: true,
                                 formatted: false,
                             },
                         ) {
                             writing.keeper.replace(Keeper::new(&w.core));
+                        } else if let Some(entry) = keeper.entry() {
+                            // Its account has to be signed in to first.
+                            w.core.unsent.wait(&w.core, entry);
                         }
                     }
                 }
@@ -752,6 +835,9 @@ impl Window {
             };
             w.saving.set(false);
             if go {
+                // Given up, it doesn't come back at the next start.
+                w.forget(&writings);
+                w.core.unsent.write(&w.core).await;
                 w.leave();
                 return;
             }
@@ -772,7 +858,11 @@ impl Window {
         self.save_note().await;
         self.settle_reactions().await;
         let writings = self.writings.borrow().clone();
+        // First where nothing is in the way.
+        writings.iter().for_each(|writing| writing.keeper().note());
+        self.core.unsent.write(&self.core).await;
         let _ = settle_all(&writings).await;
+        self.core.unsent.write(&self.core).await;
         self.tasks_saved().await;
         while self.chats.is_busy() {
             glib::timeout_future(std::time::Duration::from_millis(50)).await;
