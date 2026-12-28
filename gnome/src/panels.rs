@@ -499,7 +499,7 @@ impl Panels {
 
     /// Moves the buttons that go through the full calendar below it while the
     /// window is one of `narrow`.
-    pub fn follow_width(&self, narrow: [&adw::Breakpoint; 2]) {
+    pub fn follow_width(&self, narrow: [&adw::Breakpoint; 3]) {
         let start = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         self.foot.set_start_widget(Some(&start));
         for narrow in narrow {

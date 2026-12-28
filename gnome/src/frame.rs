@@ -15,6 +15,10 @@ pub const TILE: i32 = 40;
 /// app's own buttons, and the window's.
 pub struct TitleBar {
     pub root: adw::HeaderBar,
+    /// Where Meron's icon is, and what is there instead in a window with no
+    /// room for the strip: shows it, and hides it again.
+    pub logo: gtk::Box,
+    pub navigation: gtk::ToggleButton,
     /// The way back to the list in a narrow window, by view.
     backs: gtk::Stack,
     searches: gtk::Stack,
@@ -31,6 +35,15 @@ impl TitleBar {
         controls
             .bind_property("empty", &logo, "visible")
             .sync_create()
+            .build();
+        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        slot.append(&logo);
+        let navigation = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text(t("mobile.actions.openNavigation"))
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .visible(false)
             .build();
         let backs = gtk::Stack::builder().hhomogeneous(false).build();
         let searches = gtk::Stack::new();
@@ -56,11 +69,14 @@ impl TitleBar {
             .css_classes(["title-bar"])
             .build();
         root.pack_start(&controls);
-        root.pack_start(&logo);
+        root.pack_start(&slot);
+        root.pack_start(&navigation);
         root.pack_start(&backs);
         root.pack_end(tools);
         TitleBar {
             root,
+            logo: slot,
+            navigation,
             backs,
             searches,
         }

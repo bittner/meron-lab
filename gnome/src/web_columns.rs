@@ -775,7 +775,8 @@ impl Window {
         menu.set_create_popup_func(move |menu| {
             let column = w.upgrade().and_then(|w| Some((w.web_column(&id)?, w)));
             if let Some((column, w)) = column {
-                menu.set_popover(Some(&menus::popover(&w.web_column_items(&column))));
+                let items = w.with_moves(&column.widget, w.web_column_items(&column));
+                menu.set_popover(Some(&menus::popover(&items)));
             }
         });
         menu

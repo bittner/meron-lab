@@ -169,6 +169,8 @@ fn nothing_here(says: &str) -> gtk::Label {
 
 /// Column widths, as in Meron: its default, its limits, and the menu's step.
 const COLUMN_WIDTH: i32 = 360;
+/// The least a conversation beside the columns gets.
+const READER_WIDTH: i32 = 360;
 const COLUMN_WIDTH_RANGE: (i32, i32) = (240, 700);
 const COLUMN_WIDTH_STEP: i32 = 20;
 /// The room around the columns (see `.board-columns` in style.rs).
@@ -238,6 +240,9 @@ pub struct Board {
     picture: adw::Avatar,
     /// The board's background, behind its columns.
     behind: gtk::Overlay,
+    single: Cell<bool>,
+    /// From a conversation to the columns it hides.
+    pub back: gtk::Button,
     /// The user's boards as stored, whether any were, and the one shown.
     pub boards: RefCell<Vec<Value>>,
     pub stored: Cell<bool>,
@@ -342,6 +347,10 @@ fn board_menu() -> (
     (button, row, width_label, narrower, wider)
 }
 
+fn filter_names() -> [&'static str; 3] {
+    [t("filters.all"), t("filters.unread"), t("filters.starred")]
+}
+
 impl Board {
     fn save_sensitive(&self, column: bool) {
         let save = &self.search_field.options.save;
@@ -362,6 +371,29 @@ impl Board {
             self.placed.set(true);
         }
         self.reader_slot.set_visible(show);
+        self.show_one();
+    }
+
+    /// Whether there is room for the columns or the conversation, not both.
+    pub fn set_single(&self, single: bool) {
+        self.single.set(single);
+        self.reader_slot
+            .set_width_request(if single { -1 } else { READER_WIDTH });
+        // Only their icons fit then.
+        for (button, text) in self.filters.iter().zip(filter_names()) {
+            if let Some(content) = button.child().and_downcast::<adw::ButtonContent>() {
+                content.set_label(if single { "" } else { text });
+            }
+            button.set_tooltip_text(single.then_some(text));
+            button.update_property(&[gtk::accessible::Property::Label(text)]);
+        }
+        self.show_one();
+    }
+
+    fn show_one(&self) {
+        let covered = self.single.get() && self.shows_reader();
+        self.behind.set_visible(!covered);
+        self.back.set_visible(covered);
     }
 
     /// Give a column its width: as the user set it, or an equal share of the
@@ -484,9 +516,10 @@ impl Board {
                 .css_classes(["flat"])
                 .build()
         };
-        let all = filter_button("meron-inbox-symbolic", t("filters.all"));
-        let unread = filter_button("mail-unread-symbolic", t("filters.unread"));
-        let starred = filter_button("starred-symbolic", t("filters.starred"));
+        let names = filter_names();
+        let all = filter_button("meron-inbox-symbolic", names[0]);
+        let unread = filter_button("mail-unread-symbolic", names[1]);
+        let starred = filter_button("starred-symbolic", names[2]);
         unread.set_group(Some(&all));
         starred.set_group(Some(&all));
         all.set_active(true);
@@ -568,7 +601,7 @@ impl Board {
         // give either side more room.
         let reader_slot = adw::Bin::builder()
             .visible(false)
-            .width_request(360)
+            .width_request(READER_WIDTH)
             .build();
         let split = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -579,6 +612,9 @@ impl Board {
             .shrink_start_child(true)
             .shrink_end_child(false)
             .build();
+        let back = gtk::Button::from_icon_name("go-previous-symbolic");
+        back.set_tooltip_text(Some(t("buttons.back")));
+        back.set_visible(false);
         // The conversation opens under the title row, as in Meron: the
         // filters stay where they are as it comes and goes.
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -600,6 +636,8 @@ impl Board {
             tile,
             picture,
             behind,
+            single: Cell::new(false),
+            back,
             boards: RefCell::default(),
             stored: Cell::new(false),
             shown: RefCell::default(),
@@ -1794,7 +1832,8 @@ impl Window {
         let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
         column.menu.set_create_popup_func(move |button| {
             if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
-                button.set_popover(Some(&menus::popover(&w.column_items(&c))));
+                let items = w.with_moves(&c.widget, w.column_items(&c));
+                button.set_popover(Some(&menus::popover(&items)));
             }
         });
         let click = gtk::GestureClick::builder().button(3).build();
@@ -1804,7 +1843,7 @@ impl Window {
                 return;
             };
             click.set_state(gtk::EventSequenceState::Claimed);
-            let menu = menus::popover(&w.column_items(&c));
+            let menu = menus::popover(&w.with_moves(&c.widget, w.column_items(&c)));
             menu.set_halign(gtk::Align::Start);
             w.popup_over(over.upcast_ref(), (x, y), &menu);
         });
@@ -2402,6 +2441,54 @@ impl Window {
         // Before a web page takes what is dragged over it for its own.
         target.set_propagation_phase(gtk::PropagationPhase::Capture);
         self.board.columns_box.add_controller(target);
+    }
+
+    /// `items`, and before the last of them to move `column` a place to
+    /// either side, which dragging it needs a pointer for.
+    pub(super) fn with_moves(
+        self: &Rc<Self>,
+        column: &gtk::Box,
+        mut items: menus::Groups,
+    ) -> menus::Groups {
+        let mirrored = column.direction() == gtk::TextDirection::Rtl;
+        let beside = move |w: &Window, column: &gtk::Box, right: bool| {
+            let drawn = w.board.columns_drawn();
+            let at = drawn.iter().position(|other| other == column)?;
+            let to = match right != mirrored {
+                true => at + 1,
+                false => at.checked_sub(1)?,
+            };
+            drawn.get(to).cloned()
+        };
+        let mut moves = Vec::new();
+        for (icon, text, right) in [
+            (
+                "go-previous-symbolic",
+                t("kanban.actions.moveColumnLeft"),
+                false,
+            ),
+            (
+                "go-next-symbolic",
+                t("kanban.actions.moveColumnRight"),
+                true,
+            ),
+        ] {
+            if beside(self, column, right).is_none() {
+                continue;
+            }
+            let (w, column) = (Rc::downgrade(self), column.downgrade());
+            moves.push(Item::new(icon, text, move || {
+                if let (Some(w), Some(column)) = (w.upgrade(), column.upgrade())
+                    && let Some(landing) = beside(&w, &column, right)
+                {
+                    w.move_column(&column, &landing, right != mirrored);
+                }
+            }));
+        }
+        if !moves.is_empty() {
+            items.insert(items.len().saturating_sub(1), moves);
+        }
+        items
     }
 
     /// Put a column before or after another, as the board and the web columns

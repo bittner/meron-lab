@@ -326,6 +326,16 @@ pub fn cc_with(cc: &str, added: &[String]) -> String {
         .join(", ")
 }
 
+/// The button that shows and hides Cc and Bcc, with `count` in them. They get
+/// the message either way, so hidden, it says how many there are.
+fn copies_label(shown: bool, count: usize) -> String {
+    match (shown, count) {
+        (true, _) => t("composer.actions.hideCcBcc").to_string(),
+        (false, 0) => t("composer.actions.ccBcc").to_string(),
+        (false, _) => format!("{} ({count})", t("composer.actions.ccBcc")),
+    }
+}
+
 /// Whether `text` is an address and nothing else.
 pub fn is_bare_address(text: &str) -> bool {
     let odd = |char: char| char.is_whitespace() || "<>,;\"\\".contains(char);
@@ -744,17 +754,30 @@ impl Window {
             .active(!draft.cc.is_empty() || !draft.bcc.is_empty())
             .css_classes(["flat", "compose-copies"])
             .build();
-        copies
-            .bind_property("active", &copies, "label")
-            .transform_to(|_, shown: bool| {
-                Some(if shown {
-                    t("composer.actions.hideCcBcc")
-                } else {
-                    t("composer.actions.ccBcc")
-                })
+        // How many are in them, which hiding them doesn't take out.
+        let copied: Rc<dyn Fn() -> usize> = {
+            let fields = [Rc::downgrade(&cc), Rc::downgrade(&bcc)];
+            Rc::new(move || {
+                let fields = fields.iter().filter_map(std::rc::Weak::upgrade);
+                fields
+                    .map(|field| split_addresses(&field.text()).len())
+                    .sum()
             })
-            .sync_create()
-            .build();
+        };
+        let name_copies: Rc<dyn Fn()> = {
+            let (button, copied) = (copies.downgrade(), copied.clone());
+            Rc::new(move || {
+                if let Some(button) = button.upgrade() {
+                    button.set_label(&copies_label(button.is_active(), copied()));
+                }
+            })
+        };
+        name_copies();
+        for field in [&cc, &bcc] {
+            let name_copies = name_copies.clone();
+            field.connect_changed(move || name_copies());
+        }
+        copies.connect_active_notify(move |_| name_copies());
         // Who and what about, as Meron lays it out: the names in a column, and
         // what they name beside them.
         let fields = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -821,20 +844,15 @@ impl Window {
         });
         // Cc and Bcc open for a chip being dragged, to fold away again if it
         // went elsewhere. After the drag has begun or ended, not amid it.
-        let opened = Rc::new(Cell::new(false));
+        let opened = Rc::new(Cell::new(None));
         let copying = copies.downgrade();
-        let copied = [Rc::downgrade(&cc), Rc::downgrade(&bcc)];
-        // Somebody undone back into Cc and Bcc hidden as empty would be left
-        // out of the message unseen. Hidden with somebody in them, they were
-        // left out on purpose.
-        let was_empty = Rc::new(Cell::new(draft.cc.is_empty() && draft.bcc.is_empty()));
+        // Somebody undone back into Cc and Bcc hidden as empty is shown.
+        let was_empty = Rc::new(Cell::new(copied() == 0));
         for field in [&cc, &bcc] {
             let (copies, was_empty) = (copies.downgrade(), was_empty.clone());
-            let copied = [Rc::downgrade(&cc), Rc::downgrade(&bcc)];
+            let copied = copied.clone();
             field.connect_changed(move || {
-                let empty = copied
-                    .iter()
-                    .all(|field| field.upgrade().is_none_or(|field| field.text().is_empty()));
+                let empty = copied() == 0;
                 if was_empty.replace(empty)
                     && !empty
                     && let Some(copies) = copies.upgrade()
@@ -849,17 +867,12 @@ impl Window {
                 let Some(copies) = copying.upgrade() else {
                     return;
                 };
-                let empty = copied
-                    .iter()
-                    .all(|field| field.upgrade().is_none_or(|field| field.text().is_empty()));
                 if begins {
-                    // Anyone in them while hidden is left out of the message,
-                    // and a drag mustn't bring them back in.
-                    if empty && !copies.is_active() {
-                        opened.set(true);
+                    if !copies.is_active() {
+                        opened.set(Some(copied()));
                         copies.set_active(true);
                     }
-                } else if opened.take() && empty {
+                } else if opened.take() == Some(copied()) {
                     copies.set_active(false);
                 }
             });
@@ -926,14 +939,14 @@ impl Window {
         let lock = {
             let (from, senders) = (from.clone(), senders.clone());
             let fields = [to.clone(), cc.clone(), bcc.clone()];
-            let (copies, in_reply_to) = (copies.clone(), draft.in_reply_to.clone());
+            let in_reply_to = draft.in_reply_to.clone();
             Lock::new(self, draft.secrecy.clone(), move || {
                 let sender = &senders[from.selected() as usize];
-                let written = fields.iter().take(if copies.is_active() { 3 } else { 1 });
+
                 Route {
                     account: sender.account.clone(),
                     from: sender.from.clone(),
-                    to: written.map(|field| field.text()).collect(),
+                    to: fields.iter().map(|field| field.text()).collect(),
                     in_reply_to: in_reply_to.clone(),
                 }
             })
@@ -1034,7 +1047,7 @@ impl Window {
                 subject.clone(),
                 body.buffer(),
             );
-            let (copies, files, signed) = (copies.clone(), attachments.clone(), signed.clone());
+            let (files, signed) = (attachments.clone(), signed.clone());
             let lock = lock.clone();
             let rich = rich.clone();
             let senders = senders.clone();
@@ -1045,20 +1058,13 @@ impl Window {
                 draft.extra.clone(),
             );
             move || {
-                let copy = |field: &Chips| {
-                    if copies.is_active() {
-                        field.text()
-                    } else {
-                        String::new()
-                    }
-                };
                 let sender = &senders[from.selected() as usize];
                 let mut draft = Draft {
                     account: sender.account.clone(),
                     from: sender.from.clone(),
                     to: to.text(),
-                    cc: copy(&cc),
-                    bcc: copy(&bcc),
+                    cc: cc.text(),
+                    bcc: bcc.text(),
                     subject: subject.text().to_string(),
                     body: buffer
                         .text(&buffer.start_iter(), &buffer.end_iter(), false)
@@ -1322,8 +1328,7 @@ impl Window {
             let lock = Rc::downgrade(&lock);
             row.connect_changed(move || reroute(&lock));
         }
-        let weak = Rc::downgrade(&lock);
-        copies.connect_active_notify(move |_| reroute(&weak));
+
         let weak = Rc::downgrade(&lock);
         from.connect_selected_notify(move |_| reroute(&weak));
         for row in [&to, &cc, &bcc] {
@@ -1331,8 +1336,7 @@ impl Window {
         }
         let on_subject = changed.clone();
         subject.connect_changed(move |_| on_subject());
-        let on_toggle = changed.clone();
-        copies.connect_active_notify(move |_| on_toggle());
+
         let on_text = changed.clone();
         body.buffer().connect_changed(move |_| on_text());
         rich.connect_changed(changed.clone());
@@ -1491,6 +1495,13 @@ fn undelivered_warning(result: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_copies_are_counted() {
+        assert_eq!(copies_label(false, 0), "Cc/Bcc");
+        assert_eq!(copies_label(false, 2), "Cc/Bcc (2)");
+        assert_eq!(copies_label(true, 2), "Hide Cc/Bcc");
+    }
 
     #[test]
     fn a_reply_keeps_to_the_alias_it_was_sent_to() {

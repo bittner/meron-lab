@@ -829,17 +829,22 @@ impl Window {
         let panels = panels::Panels::new(core.offers("carddav.createContact"));
         // At the top right, as in Meron: Contacts, the calendar and Tasks in
         // the side panel, and the main menu.
+        let tools = tools();
         let title_bar = frame::TitleBar::new(
             &[
                 ("mail", mail_search.root.upcast_ref(), Some(&back)),
-                ("board", board.search_field.root.upcast_ref(), None),
+                (
+                    "board",
+                    board.search_field.root.upcast_ref(),
+                    Some(&board.back),
+                ),
                 (
                     "chats",
                     chats.view.search.upcast_ref(),
                     Some(&chats.view.back),
                 ),
             ],
-            &tools(),
+            &tools,
         );
         // Sized by the view on screen only, so a hidden board doesn't keep a
         // narrow window from fitting.
@@ -937,14 +942,58 @@ impl Window {
             700.0,
             adw::LengthUnit::Sp,
         ));
-        narrow.add_setter(&inner, "collapsed", Some(&true.to_value()));
-        narrow.add_setter(&chats.view.split, "collapsed", Some(&true.to_value()));
-        narrow.add_setter(&side, "collapsed", Some(&true.to_value()));
-        narrow.add_setter(&panels.full_side, "visible", Some(&false.to_value()));
-        panels.follow_width([&mid, &narrow]);
+        // Where that leaves too little beside the strip, it goes behind a
+        // button, and the panels' buttons into the menu (see main_menu).
+        let slim = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            480.0,
+            adw::LengthUnit::Sp,
+        ));
+        for narrow in [&narrow, &slim] {
+            narrow.add_setter(&inner, "collapsed", Some(&true.to_value()));
+            narrow.add_setter(&chats.view.split, "collapsed", Some(&true.to_value()));
+            narrow.add_setter(&side, "collapsed", Some(&true.to_value()));
+            narrow.add_setter(&panels.full_side, "visible", Some(&false.to_value()));
+        }
+        slim.add_setter(&title_bar.logo, "visible", Some(&false.to_value()));
+        slim.add_setter(&title_bar.navigation, "visible", Some(&true.to_value()));
+        if let Some(buttons) = tools.first_child() {
+            slim.add_setter(&buttons, "visible", Some(&false.to_value()));
+        }
+        slim.add_setter(&surface, "margin-start", Some(&4.to_value()));
+        let navigation = title_bar.navigation.clone();
+        slim.connect_apply({
+            let (rail, navigation) = (rail.clone(), navigation.clone());
+            move |_| {
+                navigation.set_active(false);
+                rail.set_visible(false);
+            }
+        });
+        slim.connect_unapply({
+            let rail = rail.clone();
+            move |_| rail.set_visible(true)
+        });
+        navigation.connect_toggled({
+            let rail = rail.clone();
+            move |button| rail.set_visible(button.is_active() || !button.get_visible())
+        });
+        // Something was chosen in it: that is what there is to see now.
+        let chosen = navigation.clone();
+        mailboxes.connect_row_activated(move |_, _| chosen.set_active(false));
+        for button in [
+            &compose,
+            outbox.button.upcast_ref::<gtk::Button>(),
+            calendar.upcast_ref(),
+        ] {
+            let chosen = navigation.clone();
+            button.connect_clicked(move |_| chosen.set_active(false));
+        }
+        panels.follow_width([&mid, &narrow, &slim]);
         // Of those that fit, the last one added applies.
         window.add_breakpoint(mid);
         window.add_breakpoint(narrow);
+        window.add_breakpoint(slim.clone());
+        let slim = slim.downgrade();
 
         let panel_action = gio::SimpleAction::new_stateful(
             "panel",
@@ -1053,6 +1102,27 @@ impl Window {
             redraw_queued: Cell::new(false),
             badges_started: Cell::new(0),
             badges_shown: Cell::new(0),
+        });
+        if let Some(slim) = slim.upgrade() {
+            for single in [true, false] {
+                let w = Rc::downgrade(&this);
+                let follow = move |_: &adw::Breakpoint| {
+                    if let Some(w) = w.upgrade() {
+                        w.board.set_single(single);
+                    }
+                };
+                if single {
+                    slim.connect_apply(follow);
+                } else {
+                    slim.connect_unapply(follow);
+                }
+            }
+        }
+        let w = Rc::downgrade(&this);
+        this.board.back.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.board.show_reader(false);
+            }
         });
         this.chats.files.read(&this.core.profile.chat_files());
         let w = Rc::downgrade(&this);
@@ -3864,10 +3934,9 @@ pub fn offer_tool(panel: &str, offered: bool) {
 
 /// The buttons at the top right, as in Meron: Contacts, the calendar and
 /// Tasks each show or hide the side panel, then the main menu.
-fn tools() -> gtk::Box {
-    let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    tools.set_valign(gtk::Align::Center);
-    for (icon, tooltip, panel) in [
+/// The side panels, each with its icon and title.
+fn panel_names() -> [(&'static str, &'static str, &'static str); 3] {
+    [
         ("system-users-symbolic", t("contacts.title"), "contacts"),
         (
             "x-office-calendar-symbolic",
@@ -3875,7 +3944,26 @@ fn tools() -> gtk::Box {
             "calendar",
         ),
         ("checkbox-checked-symbolic", t("tasks.title"), "tasks"),
-    ] {
+    ]
+}
+
+/// Whether a panel's button is offered, but not shown for want of room.
+fn lacks_room(panel: &str) -> bool {
+    TOOLS.with_borrow(|tools| {
+        tools
+            .iter()
+            .filter(|(of, _)| *of == panel)
+            .filter_map(|(_, button)| button.upgrade())
+            .any(|button| button.get_visible() && !button.is_visible())
+    })
+}
+
+fn tools() -> gtk::Box {
+    let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    tools.set_valign(gtk::Align::Center);
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    tools.append(&buttons);
+    for (icon, tooltip, panel) in panel_names() {
         let button = gtk::ToggleButton::builder()
             .icon_name(icon)
             .tooltip_text(tooltip)
@@ -3884,7 +3972,7 @@ fn tools() -> gtk::Box {
         button.set_action_name(Some("win.panel"));
         button.set_action_target_value(Some(&panel.to_variant()));
         TOOLS.with_borrow_mut(|tools| tools.push((panel, button.downgrade())));
-        tools.append(&button);
+        buttons.append(&button);
     }
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
@@ -4082,7 +4170,18 @@ fn main_menu(window: &gtk::ApplicationWindow) -> menus::Groups {
         t("store.newer.quit"),
         "quit",
     ));
-    vec![main, own]
+    let panels: Vec<menus::Item> = panel_names()
+        .into_iter()
+        .filter(|(_, _, panel)| lacks_room(panel))
+        .map(|(icon, title, panel)| {
+            menus::Item::act(window, icon, title, "win.panel", Some(panel.to_variant()))
+        })
+        .collect();
+    let mut groups = vec![main, own];
+    if !panels.is_empty() {
+        groups.insert(0, panels);
+    }
+    groups
 }
 
 /// A mailbox in the icon strip: just its icon, the name as tooltip, and the
