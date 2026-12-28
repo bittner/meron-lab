@@ -54,6 +54,10 @@ jobs:
             echo "::error::metadata/changelogs/v$version.txt is missing or empty"
             exit 1
           fi
+          if ! grep -q "<release version=\"$version\"" data/jp.nonbili.meron.gnome.metainfo.xml; then
+            echo "::error::the metainfo has no release $version"
+            exit 1
+          fi
       # The app shares its mail and chat databases with the desktop app. A core
       # with migrations newer than any released would upgrade them past what the
       # desktop app knows. Without any, a pin may be newer than the last release.
@@ -99,6 +103,39 @@ jobs:
             meron-lab/gnome/dist/meron-gnome-linux-*
             meron-lab/gnome/dist/latest.json
           if-no-files-found: error
+
+  # Apart from the release, which doesn't wait for the store.
+  snap:
+    needs: build
+    # As the snap's base, core26.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: meron-gnome
+          path: dist
+      - name: Pack the snap
+        run: |
+          snap/stage.sh "$(find dist -name 'meron-gnome-linux-amd64.tar.gz')"
+          sudo snap install snapcraft --classic --channel stable
+          sudo snapcraft pack --destructive-mode
+      - uses: actions/upload-artifact@v7
+        with:
+          name: meron-gnome-snap
+          path: meron-gnome_*.snap
+          if-no-files-found: error
+      - name: Publish the snap
+        if: github.ref_type == 'tag'
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          if [[ -z $SNAPCRAFT_STORE_CREDENTIALS ]]; then
+            echo "::notice::SNAPCRAFT_STORE_CREDENTIALS is not set: the snap isn't published"
+            exit 0
+          fi
+          snapcraft upload --release=stable meron-gnome_*.snap
 
   release:
     if: github.ref_type == 'tag'

@@ -1,0 +1,85 @@
+name: meron-gnome
+title: Meron GNOME
+base: core26
+adopt-info: meron-gnome
+summary: Chat-style email with boards
+description: |
+  Meron as a native GNOME app: email with kanban boards and a chat-style view,
+  and your Telegram, Signal and Matrix chats next to your mail.
+
+  - Unified inbox, kanban boards and chat-style mail
+  - Telegram, Signal and Matrix chats next to your mail
+  - Tags, smart folders, and rules for arriving mail
+  - IMAP/SMTP email, with sign-in for Google and Microsoft, and RSS/Atom feeds
+  - Rich-text composing, drafts and send later
+  - Built-in calendar, tasks and contacts, with CalDAV, CardDAV and Google
+  - End-to-end OpenPGP encryption
+  - Sync of settings between devices
+  - Optional MCP access for AI assistants, allowed per account
+license: AGPL-3.0-or-later
+website: https://github.com/nonbili/meron-lab
+source-code: https://github.com/nonbili/meron-lab
+issues: https://github.com/nonbili/meron-lab/issues
+
+grade: stable
+confinement: strict
+compression: xz
+platforms:
+  amd64:
+# Looked up before any part is built, so in what stage.sh unpacked.
+icon: snap/local/share/icons/hicolor/512x512/apps/jp.nonbili.meron.gnome.png
+
+# Nothing is compiled here: snap/stage.sh unpacks the release's tarball into
+# snap/local first.
+parts:
+  meron-gnome:
+    plugin: dump
+    source: snap/local
+    override-build: |
+      craftctl default
+      version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$CRAFT_PROJECT_DIR/gnome/Cargo.toml" | head -1)"
+      craftctl set version="$version"
+    # What records voice messages. The runtime has all but these tools.
+    stage-packages:
+      - gstreamer1.0-tools
+    stage:
+      - bin
+      - libexec
+      - share
+      - usr/bin/gst-inspect-1.0
+      - usr/bin/gst-launch-1.0
+
+apps:
+  meron-gnome:
+    command: bin/meron-gnome
+    # Brings GTK, libadwaita and WebKitGTK 6.0.
+    extensions: [gnome]
+    desktop: share/applications/jp.nonbili.meron.gnome.desktop
+    environment:
+      # snapd renames the desktop entry, and GNOME Shell drops GTK's own
+      # notifications from an app ID without one.
+      GNOTIFICATION_BACKEND: freedesktop
+    slots:
+      - meron-gnome
+    plugs:
+      - home
+      - network
+      # Signing in with the browser, and access for AI assistants.
+      - network-bind
+      # The tray icon.
+      - unity7
+      - browser-support
+      - audio-playback
+      # Connected by hand only. Without it the core keeps secrets in a file
+      # of its own, and goes on doing so once it has one.
+      - password-manager-service
+      # Voice messages; connected by hand only.
+      - audio-record
+
+slots:
+  # The app's ID, which GApplication owns: it doesn't start without. The store
+  # has to grant the name.
+  meron-gnome:
+    interface: dbus
+    bus: session
+    name: jp.nonbili.meron.gnome

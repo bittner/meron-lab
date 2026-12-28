@@ -93,7 +93,9 @@ the patch version is its own. `package.sh` refuses any other. To release:
    the released desktop app knows, so CI refuses a commit that adds any.
 2. Set the version in `gnome/Cargo.toml`, and run `cargo check` for the lock file.
 3. Write what is new in `metadata/changelogs/vX.Y.Z.txt`, which starts the
-   release's notes. CI refuses a tag without it.
+   release's notes, and add the release to
+   `gnome/data/jp.nonbili.meron.gnome.metainfo.xml`. CI refuses a tag without
+   either.
 4. Push a tag such as `gnome/v0.6.0`. CI builds it on Debian 13 and
    publishes it as the latest release, where installed copies look for
    `latest.json`. To try the packages first, run the workflow by hand: it only

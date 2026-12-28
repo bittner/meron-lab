@@ -22,11 +22,77 @@
     <binary>meron-gnome</binary>
   </provides>
 
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/nonbili/meron-lab/6d00a9dd3efd415d0ce3d53be9d38a448372b6705aa22ac950b77aee033d8062/screenshots/chat-view.png</image>
+      <caption>Chat view</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/nonbili/meron-lab/6d00a9dd3efd415d0ce3d53be9d38a448372b6705aa22ac950b77aee033d8062/screenshots/kanban-board.png</image>
+      <caption>Kanban board</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/nonbili/meron-lab/6d00a9dd3efd415d0ce3d53be9d38a448372b6705aa22ac950b77aee033d8062/screenshots/compose.png</image>
+      <caption>Compose</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/nonbili/meron-lab/6d00a9dd3efd415d0ce3d53be9d38a448372b6705aa22ac950b77aee033d8062/screenshots/calendar.png</image>
+      <caption>Calendar</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/nonbili/meron-lab/6d00a9dd3efd415d0ce3d53be9d38a448372b6705aa22ac950b77aee033d8062/screenshots/contacts.png</image>
+      <caption>Contacts</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/nonbili/meron-lab/6d00a9dd3efd415d0ce3d53be9d38a448372b6705aa22ac950b77aee033d8062/screenshots/dark.png</image>
+      <caption>Dark</caption>
+    </screenshot>
+  </screenshots>
+
   <url type="homepage">https://github.com/nonbili/meron-lab</url>
   <url type="bugtracker">https://github.com/nonbili/meron-lab/issues</url>
   <url type="vcs-browser">https://github.com/nonbili/meron-lab</url>
 
+  <branding>
+    <color type="primary" scheme_preference="light">#c8ecd9</color>
+    <color type="primary" scheme_preference="dark">#1d4d3f</color>
+  </branding>
+
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>
+
+  <releases>
+    <release version="0.7.1" date="2026-12-27">
+      <url type="details">https://github.com/nonbili/meron-lab/releases/tag/gnome%2Fv0.7.1</url>
+      <description>
+        <ul>
+          <li>Meron GNOME now comes in Meron's languages, laid out right to left for Arabic.</li>
+          <li>The full calendar has a week view, a calendar sidebar, calendar colors and bars for events over several days. Drag events to move them, or resize them in the week view.</li>
+          <li>Add Account, Settings, the title bar, side rail, boards and menus now follow Meron's closely, as do avatars and text sizes.</li>
+          <li>Switch a column's folder from its name.</li>
+          <li>Meron reopens the view and the side panel you left open.</li>
+          <li>A conversation opens at the top of its first unread or newest message, and stays drawn while a long message loads.</li>
+          <li>Account colors show as a bar along the row.</li>
+          <li>Fixed copying a card dragged with Ctrl held from the start.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.7.0" date="2026-12-26">
+      <url type="details">https://github.com/nonbili/meron-lab/releases/tag/gnome%2Fv0.7.0</url>
+      <description>
+        <p>The first release of Meron GNOME.</p>
+        <ul>
+          <li>Unified inbox, chat view and kanban boards, with tags, smart folders and rules for arriving mail.</li>
+          <li>Rich-text writing, drafts, mail sent later, reminders, and muted conversations.</li>
+          <li>Telegram, Signal and Matrix chats next to your mail, with attachments, voice messages and search.</li>
+          <li>Calendars, tasks and contacts, with CalDAV, CardDAV and Google, and RSS/Atom feeds.</li>
+          <li>End-to-end OpenPGP encryption, and sync of settings between devices.</li>
+          <li>Mail on a Meron server instead of this computer, if you run one.</li>
+          <li>Optional access for AI assistants over MCP, allowed per account.</li>
+          <li>Updates from within the app, for the AppImage and the tarball.</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
 </component>
