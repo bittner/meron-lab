@@ -371,7 +371,80 @@ tabbar tabbox.single-tab tab:selected:hover {
 
 /* A message being written fills its tab, as in Meron. */
 .compose-form {
-  margin: 12px;
+  background-color: var(--view-bg-color);
+}
+.compose-fields {
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+.compose-field {
+  min-height: 38px;
+}
+.compose-field:not(:last-child) {
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 55%, transparent);
+}
+/* The name of the field being filled in tells which it is, not a ring. */
+.compose-field > entry,
+.compose-field > entry:focus-within {
+  background: none;
+  outline: none;
+  box-shadow: none;
+  padding: 0;
+}
+.compose-field:focus-within > label {
+  color: var(--accent-color);
+  opacity: 1;
+}
+.compose-from > button {
+  background: none;
+  box-shadow: none;
+  padding: 0 6px;
+  margin: 0 -6px;
+  font-weight: normal;
+}
+.compose-from > button:hover {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+.compose-copies,
+.compose-copies:checked {
+  min-height: 26px;
+  padding: 0 8px;
+  background: none;
+  color: var(--accent-color);
+  font-size: smaller;
+}
+.compose-copies:hover {
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+.compose-actions > revealer > box {
+  padding: 6px 10px;
+}
+/* The two halves of Send, told apart by a thin line. */
+.compose-send > button:dir(ltr):not(:last-child),
+.compose-send > menubutton > button:dir(rtl) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.compose-send > button:dir(rtl):not(:last-child),
+.compose-send > menubutton > button:dir(ltr) {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.compose-send > menubutton > button {
+  min-width: 18px;
+  padding: 0 6px;
+  color: var(--accent-fg-color);
+  background-color: var(--accent-bg-color);
+}
+.compose-send > menubutton > button:hover,
+.compose-send > menubutton > button:checked {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 88%, var(--accent-fg-color));
+}
+.compose-send > menubutton > button:dir(ltr) {
+  border-left: 1px solid color-mix(in srgb, var(--accent-fg-color) 30%, transparent);
+}
+.compose-send > menubutton > button:dir(rtl) {
+  border-right: 1px solid color-mix(in srgb, var(--accent-fg-color) 30%, transparent);
 }
 .compose-body {
   background: none;
@@ -381,7 +454,13 @@ tabbar tabbox.single-tab tab:selected:hover {
   border-bottom: 1px solid var(--border-color);
 }
 .format-bar separator {
-  margin: 6px 4px;
+  margin: 8px 4px;
+}
+/* The H is a letter, but as wide as the icons beside it. */
+.format-bar > button.text-button {
+  min-width: 24px;
+  padding-left: 5px;
+  padding-right: 5px;
 }
 
 /* The kanban board: light, outlined columns on the bright view surface,
@@ -1240,6 +1319,9 @@ button.event-chip.event-block.filled:hover {
 /* Files going out with a message, each a chip to take out again. */
 .attaching {
   margin: 0 4px;
+}
+.compose-form .attaching {
+  margin: 4px 16px 10px;
 }
 .quick-reply .attaching {
   margin: 4px 6px 0;

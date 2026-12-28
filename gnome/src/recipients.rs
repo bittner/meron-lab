@@ -92,7 +92,7 @@ impl Window {
     /// the message goes out from.
     pub fn suggest_recipients(
         self: &Rc<Self>,
-        entry: &adw::EntryRow,
+        entry: &(impl IsA<gtk::Editable> + IsA<gtk::Widget>),
         account: impl Fn() -> String + 'static,
     ) {
         let list = gtk::ListBox::builder()

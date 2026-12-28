@@ -785,11 +785,6 @@ impl Rich {
     }
 
     fn fill_bar(self: &Rc<Self>) {
-        let spacer = || {
-            let line = gtk::Separator::new(gtk::Orientation::Vertical);
-            line.add_css_class("spacer");
-            line
-        };
         for (name, icon, tooltip) in [
             (
                 BOLD,
@@ -835,7 +830,8 @@ impl Rich {
             ),
         ] {
             if name.is_empty() {
-                self.bar.append(&spacer());
+                self.bar
+                    .append(&gtk::Separator::new(gtk::Orientation::Vertical));
                 continue;
             }
             let button = gtk::ToggleButton::builder()

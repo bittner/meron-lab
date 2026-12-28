@@ -627,61 +627,94 @@ impl Window {
             .or_else(|| senders.iter().position(|s| s.account == draft.account))
             .or_else(|| senders.iter().position(|s| s.account == shown))
             .unwrap_or(0);
-        let from = adw::ComboRow::builder()
-            .title(t("composer.fields.from"))
-            .model(&gtk::StringList::new(&names))
-            .selected(chosen as u32)
-            .build();
+        let from = gtk::DropDown::from_strings(&names);
+        from.set_selected(chosen as u32);
+        from.set_halign(gtk::Align::Start);
+        from.add_css_class("compose-from");
+        // A long address is cut short in the row, not in the list it opens:
+        // whole, it would widen the message past a narrow window.
+        from.set_list_factory(from.factory().as_ref());
+        let shortened = gtk::SignalListItemFactory::new();
+        shortened.connect_bind(|_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            if let Some(name) = item.item().and_downcast::<gtk::StringObject>() {
+                item.set_child(Some(&super::label(&name.string(), &[])));
+            }
+        });
+        from.set_factory(Some(&shortened));
 
-        let to = adw::EntryRow::builder()
-            .title(t("composer.fields.to"))
-            .text(&draft.to)
-            .build();
+        let field = |text: &str| {
+            gtk::Entry::builder()
+                .text(text)
+                .has_frame(false)
+                .hexpand(true)
+                .build()
+        };
+        let (to, cc, bcc) = (field(&draft.to), field(&draft.cc), field(&draft.bcc));
+        let subject = field("");
         let copies = gtk::ToggleButton::builder()
-            .label(t("composer.actions.ccBcc"))
-            .tooltip_text(t("composer.actions.ccBcc"))
             .valign(gtk::Align::Center)
             .active(!draft.cc.is_empty() || !draft.bcc.is_empty())
-            .build();
-        copies.add_css_class("flat");
-        to.add_suffix(&copies);
-        let cc = adw::EntryRow::builder()
-            .title(t("composer.fields.cc"))
-            .text(&draft.cc)
-            .build();
-        let bcc = adw::EntryRow::builder()
-            .title(t("composer.fields.bcc"))
-            .text(&draft.bcc)
+            .css_classes(["flat", "compose-copies"])
             .build();
         copies
-            .bind_property("active", &cc, "visible")
+            .bind_property("active", &copies, "label")
+            .transform_to(|_, shown: bool| {
+                Some(if shown {
+                    t("composer.actions.hideCcBcc")
+                } else {
+                    t("composer.actions.ccBcc")
+                })
+            })
             .sync_create()
             .build();
-        copies
-            .bind_property("active", &bcc, "visible")
-            .sync_create()
-            .build();
-        let subject = adw::EntryRow::builder()
-            .title(t("composer.fields.subject"))
-            .build();
-        let fields = gtk::ListBox::new();
-        fields.add_css_class("boxed-list");
-        fields.set_selection_mode(gtk::SelectionMode::None);
-        for row in [
-            from.upcast_ref::<gtk::Widget>(),
-            to.upcast_ref(),
-            cc.upcast_ref(),
-            bcc.upcast_ref(),
-            subject.upcast_ref(),
+        // Who and what about, as Meron lays it out: the names in a column, and
+        // what they name beside them.
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        fields.add_css_class("compose-fields");
+        let names_column = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        let row = |name: &str, field: &gtk::Widget| {
+            let name_label = super::label(name, &["dim-label"]);
+            name_label.set_ellipsize(gtk::pango::EllipsizeMode::None);
+            names_column.add_widget(&name_label);
+            field.update_property(&[gtk::accessible::Property::Label(name)]);
+            // A press on the name goes to what it names.
+            let press = gtk::GestureClick::new();
+            let named = field.downgrade();
+            press.connect_released(move |_, _, _, _| {
+                if let Some(field) = named.upgrade() {
+                    field.grab_focus();
+                }
+            });
+            name_label.add_controller(press);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            row.add_css_class("compose-field");
+            row.append(&name_label);
+            row.append(field);
+            fields.append(&row);
+            row
+        };
+        // Nothing to choose with one address to send from.
+        row(t("composer.fields.from"), from.upcast_ref()).set_visible(senders.len() > 1);
+        row(t("composer.fields.to"), to.upcast_ref()).append(&copies);
+        for copy_row in [
+            row(t("composer.fields.cc"), cc.upcast_ref()),
+            row(t("composer.fields.bcc"), bcc.upcast_ref()),
         ] {
-            fields.append(row);
+            copies
+                .bind_property("active", &copy_row, "visible")
+                .sync_create()
+                .build();
         }
+        row(t("composer.fields.subject"), subject.upcast_ref());
         let body = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .top_margin(14)
             .bottom_margin(14)
-            .left_margin(14)
-            .right_margin(14)
+            .left_margin(16)
+            .right_margin(16)
             .build();
         body.add_css_class("compose-body");
         let body_scroll = gtk::ScrolledWindow::builder()
@@ -690,16 +723,13 @@ impl Window {
             .child(&body)
             .build();
         let rich = crate::rich::Rich::new(&body);
-        let written_in = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        written_in.add_css_class("card");
-        written_in.append(&rich.bar);
-        written_in.append(&body_scroll);
         // feature: compose.attachments
         let attachments = Attachments::new(draft.attachments.clone());
-        let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let form = gtk::Box::new(gtk::Orientation::Vertical, 0);
         form.add_css_class("compose-form");
         form.append(&fields);
-        form.append(&written_in);
+        form.append(&rich.bar);
+        form.append(&body_scroll);
         form.append(attachments.widget());
 
         let attach = gtk::Button::from_icon_name("mail-attachment-symbolic");
@@ -708,8 +738,11 @@ impl Window {
         let (picking, w) = (attachments.clone(), self.clone());
         attach.connect_clicked(move |_| picking.pick(&w.window, &w.toasts));
         attachments.accept_images(&body, self.core.profile.draft_files(""), &self.toasts);
-        let discard = gtk::Button::with_label(t("buttons.discard"));
-        discard.add_css_class("flat");
+        let discard = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text(t("buttons.discard"))
+            .css_classes(["flat"])
+            .build();
         let send_label = adw::ButtonContent::builder()
             .icon_name("mail-send-symbolic")
             .label(t("buttons.send"))
@@ -719,13 +752,16 @@ impl Window {
             .tooltip_text(send_with("Ctrl+Enter"))
             .build();
         send.add_css_class("suggested-action");
-        send.add_css_class("pill");
+        // Send, and the arrow beside it to send later, which joins once there
+        // is a send to put off.
+        let sending = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        sending.add_css_class("linked");
+        sending.add_css_class("compose-send");
+        sending.append(&send);
         let actions = gtk::ActionBar::new();
+        actions.add_css_class("compose-actions");
         actions.pack_start(&attach);
-        actions.pack_end(&send);
-        // Filled once there is a send to put off.
-        let later_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        actions.pack_end(&later_slot);
+        actions.pack_end(&sending);
         // Whether it goes out encrypted, by the keys of whom it goes to.
         let lock = {
             let (from, senders) = (from.clone(), senders.clone());
@@ -743,9 +779,6 @@ impl Window {
             })
         };
         let [sign, padlock] = lock.buttons();
-        actions.pack_end(padlock);
-        actions.pack_end(sign);
-        actions.pack_end(&discard);
         let note = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "dim-label"])
@@ -770,6 +803,10 @@ impl Window {
         }
         let switch = self.rich_switch(&rich);
         actions.pack_start(&switch);
+        actions.pack_start(sign);
+        actions.pack_start(padlock);
+        // Away from Send, not to be pressed for it.
+        actions.pack_start(&discard);
         actions.pack_start(&note);
         // The cursor goes above a forwarded message, not below it.
         body.buffer().place_cursor(&body.buffer().start_iter());
@@ -838,7 +875,7 @@ impl Window {
                 draft.extra.clone(),
             );
             move || {
-                let copy = |row: &adw::EntryRow| {
+                let copy = |row: &gtk::Entry| {
                     if copies.is_active() {
                         row.text().to_string()
                     } else {
@@ -1054,9 +1091,13 @@ impl Window {
         let send_now = Rc::new(send_now);
         let on_click = send_now.clone();
         send.connect_clicked(move |_| on_click(None));
-        later_slot.append(&crate::outbox::send_later_button(self, move |at| {
-            send_now(Some(at))
-        }));
+        let later = crate::outbox::send_later_button(self, move |at| send_now(Some(at)));
+        later.set_icon_name("pan-down-symbolic");
+        later.remove_css_class("flat");
+        send.bind_property("sensitive", &later, "sensitive")
+            .sync_create()
+            .build();
+        sending.append(&later);
         crate::forms::submit_on_shortcut(&view, &send);
 
         // Set after the tab exists, so it takes the subject's name.
