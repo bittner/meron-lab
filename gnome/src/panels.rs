@@ -57,6 +57,12 @@ pub struct Panels {
     /// The list picked there, and the open tasks shown, in order.
     pub picked_list: RefCell<String>,
     pub open_tasks: RefCell<Vec<String>>,
+    /// Changed tasks on their way to the core, and a count of those that
+    /// didn't get there.
+    pub saving_tasks: Cell<u32>,
+    pub unsaved_tasks: Cell<u32>,
+    /// The private note of the contact shown: its key, and what is typed.
+    pub note: RefCell<Option<(String, super::contacts::Typed)>>,
     tasks_entry: gtk::Entry,
     tasks_list: gtk::ListBox,
     done_list: gtk::ListBox,
@@ -444,6 +450,9 @@ impl Panels {
             ),
             picked_list: RefCell::default(),
             open_tasks: RefCell::default(),
+            saving_tasks: Cell::default(),
+            unsaved_tasks: Cell::default(),
+            note: RefCell::default(),
             tasks_entry,
             tasks_list,
             done_list,
@@ -684,7 +693,10 @@ impl Window {
         self.side.set_show_sidebar(true);
         match name {
             "contacts" => {
-                self.leave_contact();
+                // A note half written is gone back to.
+                if !self.has_unsaved_note() {
+                    self.leave_contact();
+                }
                 self.clone().load_contacts();
             }
             "calendar" => {
@@ -740,7 +752,8 @@ impl Window {
     pub fn show_contact(self: &Rc<Self>, address: &str) {
         self.come_forward();
         self.set_panel("contacts");
-        self.contact_card(address, "");
+        let address = address.to_string();
+        self.after_contact(move |w| w.contact_card(&address, ""));
     }
 
     /// Searches the mail for messages with `address`, where the list or
@@ -1173,10 +1186,13 @@ impl Window {
                     "due_has_time": fields.due_has_time,
                 });
                 // Saved, the core's "tasks.changed" redraws the list.
+                w.panels.saving_tasks.set(w.panels.saving_tasks.get() + 1);
                 glib::spawn_future_local(async move {
                     if let Err(err) = w.core.call("tasks.update", params).await {
+                        w.panels.unsaved_tasks.set(w.panels.unsaved_tasks.get() + 1);
                         w.task_error(&err);
                     }
+                    w.panels.saving_tasks.set(w.panels.saving_tasks.get() - 1);
                 });
             }
         };

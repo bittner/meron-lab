@@ -448,7 +448,7 @@ impl Composer {
             }
         });
         files.accept_drops(&card, &w.toasts);
-        files.accept_images(&text, w.core.profile.draft_files(""), &w.toasts);
+        files.accept_images(&text, w.core.profile.chat_files(), &w.toasts);
         let weak_this = Rc::downgrade(&this);
         attach.connect_clicked(move |_| {
             if let Some(this) = weak_this.upgrade()
@@ -689,6 +689,9 @@ impl Composer {
     fn files_changed(self: &Rc<Self>) {
         let files = self.files.files();
         self.keep(|unsent| unsent.files = files);
+        if let Some(w) = self.w.upgrade() {
+            w.save_chat_files();
+        }
         self.show_ready();
     }
 
@@ -1231,7 +1234,7 @@ impl Composer {
             }
         }
         let weak = Rc::downgrade(self);
-        let folder = w.core.profile.draft_files("");
+        let folder = w.core.profile.chat_files();
         let begun = Recording::start(&folder, move || {
             if let Some(this) = weak.upgrade() {
                 this.end_recording(false);
@@ -1450,6 +1453,7 @@ impl Window {
     /// Have the core keep what is written in a chat, for the next start. One
     /// after the other, so that an older text never replaces a newer one.
     pub fn save_chat_draft(self: &Rc<Self>, key: String) {
+        self.save_chat_files();
         let unsaved = &self.chats.unsaved;
         if !unsaved.borrow().contains(&key) {
             unsaved.borrow_mut().push(key);
@@ -1478,12 +1482,14 @@ impl Window {
             let files = files.iter().map(|file| gio::File::for_path(&file.path));
             return composer.files.add(files.collect(), self.toasts.clone());
         }
-        let mut unsent = self.chats.unsent.borrow_mut();
-        unsent
+        self.chats
+            .unsent
+            .borrow_mut()
             .entry(key.to_string())
             .or_default()
             .files
             .extend(files);
+        self.save_chat_files();
     }
 
     async fn send_chat_draft(&self, key: &str) {

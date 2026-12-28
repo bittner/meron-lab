@@ -91,10 +91,11 @@ pub fn form<F: Future<Output = Result<(), String>> + 'static>(
         .content_width(460)
         .child(&view)
         .build();
+    crate::forms::ask_before_losing(&dialog, &page);
     let closing = dialog.downgrade();
     cancel.connect_clicked(move |_| {
         if let Some(dialog) = closing.upgrade() {
-            dialog.close();
+            dialog.force_close();
         }
     });
     let shown = dialog.downgrade();
@@ -112,7 +113,7 @@ pub fn form<F: Future<Output = Result<(), String>> + 'static>(
             match result {
                 Ok(()) => {
                     if let Some(dialog) = shown.upgrade() {
-                        dialog.close();
+                        dialog.force_close();
                     }
                 }
                 // Nothing to say: a question on the way was backed out of.

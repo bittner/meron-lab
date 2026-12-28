@@ -424,25 +424,28 @@ impl Window {
         list.add_controller(click);
     }
 
+    /// The row the keyboard is on in a list of conversations, and its
+    /// conversation.
+    fn focused_row(&self) -> Option<(gtk::ListBox, gtk::ListBoxRow, Value)> {
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window)?;
+        let row = match focus.downcast::<gtk::ListBoxRow>() {
+            Ok(row) => row,
+            Err(other) => other
+                .ancestor(gtk::ListBoxRow::static_type())
+                .and_downcast()?,
+        };
+        let list = row.parent().and_downcast::<gtk::ListBox>()?;
+        let at = usize::try_from(row.index()).ok()?;
+        let thread = self.threads_in(&list).into_iter().nth(at)?;
+        Some((list, row, thread))
+    }
+
     /// The menu of the conversation the keyboard is on. Whether it is on one.
     pub fn offer_focused(self: &Rc<Self>) -> bool {
-        let row =
-            gtk::prelude::GtkWindowExt::focus(&self.window).and_then(|focus| match focus
-                .downcast::<gtk::ListBoxRow>(
-            ) {
-                Ok(row) => Some(row),
-                Err(other) => other
-                    .ancestor(gtk::ListBoxRow::static_type())
-                    .and_downcast(),
-            });
-        let Some(row) = row else { return false };
-        let Some(list) = row.parent().and_downcast::<gtk::ListBox>() else {
+        let Some((list, row, _)) = self.focused_row() else {
             return false;
         };
         let at = row.index() as usize;
-        if self.threads_in(&list).len() <= at {
-            return false;
-        }
         let middle = gtk::graphene::Point::new(row.width() as f32 / 2.0, row.height() as f32 / 2.0);
         let Some(point) = row.compute_point(&list, &middle) else {
             return false;
@@ -651,6 +654,38 @@ impl Window {
             self.do_to_picks(deed);
         }
         picking
+    }
+
+    /// Do what the key for one conversation does to the one the keyboard is
+    /// on in a list. Whether it is on one, other than the conversation in
+    /// front, whose own button does it.
+    pub fn press_for_row(self: &Rc<Self>, name: &str) -> bool {
+        use super::hotkeys::{ARCHIVE, DELETE, STAR, UNREAD};
+        let Some((_, _, thread)) = self.focused_row() else {
+            return false;
+        };
+        let deed = match name {
+            ARCHIVE => Deed::Archive,
+            DELETE => Deed::Delete,
+            STAR => Deed::Star(!is_starred(&thread)),
+            UNREAD => Deed::Read(false),
+            _ => return false,
+        };
+        let in_front = self
+            .tabs
+            .selected_page()
+            .filter(|_| self.reader_shown())
+            .and_then(|page| page.keyword())
+            .is_some_and(|open| open == str_of(&thread, "thread_id"));
+        if in_front {
+            return false;
+        }
+        if is_chat(&thread) || !deed.suits(&thread) {
+            self.say(t("kanban.move.noMatchingMessages"));
+        } else {
+            self.do_to(&thread, None, deed);
+        }
+        true
     }
 
     fn do_to_picks(self: &Rc<Self>, deed: Deed) {
@@ -1043,11 +1078,16 @@ impl Window {
             let place = Place::in_list(&thread);
             let for_good = place.is_some_and(|place| place.delete_is_final);
             if matches!(deed, Deed::Delete) && for_good {
-                let body = t("chat.deleteConversationForeverText");
+                // Which one, as it may not be the one open.
+                let body = format!(
+                    "{}\n\n{}",
+                    task_title(&thread),
+                    t("chat.deleteConversationForeverText")
+                );
                 if !ask::confirm(
                     &w.front(),
                     t("threads.actions.deleteForever"),
-                    body,
+                    &body,
                     t("buttons.delete"),
                     true,
                 )
@@ -1269,6 +1309,16 @@ impl Window {
     }
 }
 
+/// Where the keyboard goes as the conversation `id` leaves `shown`: the one
+/// next to it, if that stays in `threads`.
+pub fn focus_after(shown: &[Value], threads: &[Value], id: &str) -> Option<String> {
+    let next = str_of(&shown[next_to(shown, id)?], "thread_id");
+    threads
+        .iter()
+        .any(|thread| str_of(thread, "thread_id") == next)
+        .then_some(next)
+}
+
 /// What a task made from a conversation is called.
 fn task_title(thread: &Value) -> String {
     match str_of(thread, "subject") {
@@ -1347,6 +1397,15 @@ mod tests {
         assert_eq!(next_to(&all, "c"), Some(2));
         assert_eq!(next_to(&all, "z"), None);
         assert_eq!(next_to(&threads(&["a"]), "a"), None);
+    }
+
+    #[test]
+    fn the_keyboard_goes_to_the_next_one_that_stays() {
+        let (shown, left) = (threads(&["a", "b", "c"]), threads(&["a", "c"]));
+        assert_eq!(focus_after(&shown, &left, "b").as_deref(), Some("c"));
+        // Another folder's mail is no place to go on in.
+        assert_eq!(focus_after(&shown, &threads(&["x", "y"]), "b"), None);
+        assert_eq!(focus_after(&threads(&["a"]), &[], "a"), None);
     }
 
     #[test]

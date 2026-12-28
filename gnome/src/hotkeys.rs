@@ -549,8 +549,9 @@ impl Window {
 
     /// Press the button called `name` in the conversation in front.
     fn press(self: &Rc<Self>, name: &str) -> bool {
-        // Those picked together come first.
-        if self.press_for_picks(name) {
+        // Those picked together come first, then the one the keyboard is on
+        // in a list: that is the one highlighted, whichever is open.
+        if self.press_for_picks(name) || self.press_for_row(name) {
             return true;
         }
         let button = self

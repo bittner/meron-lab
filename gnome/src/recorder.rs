@@ -93,7 +93,7 @@ fn pipeline(source: &str, kind: Kind, to: &Path) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
     pub path: PathBuf,
-    pub mime: &'static str,
+    pub mime: String,
     pub duration_ms: i64,
 }
 
@@ -226,7 +226,7 @@ impl Recording {
         }
         Ok(Voice {
             path: self.path.clone(),
-            mime: self.mime,
+            mime: self.mime.to_string(),
             duration_ms: self.so_far().as_millis() as i64,
         })
     }

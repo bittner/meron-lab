@@ -674,7 +674,7 @@ impl Page {
                     return;
                 }
                 if let Some(dialog) = closing.upgrade() {
-                    dialog.close();
+                    dialog.force_close();
                 }
                 if let Some(this) = this.upgrade() {
                     this.change("caldav.deleteCalendar", json!({ "calendar_id": id }));

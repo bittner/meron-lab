@@ -9,8 +9,119 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::{gdk, glib};
+
+/// Whether what is typed in an open form differs from what it opened with.
+type Changed = Rc<dyn Fn() -> bool>;
+
+thread_local! {
+    /// The forms that ask before they are closed.
+    static ASKING: RefCell<Vec<(glib::WeakRef<adw::Dialog>, Changed)>> = RefCell::default();
+}
+
+/// What is typed in the fields of `root`, in their order. An empty field says
+/// nothing: one may come with a choice made.
+fn typed_in(root: &gtk::Widget) -> Vec<String> {
+    let mut typed = Vec::new();
+    let mut look = vec![root.clone()];
+    while let Some(widget) = look.pop() {
+        let text = if let Some(field) = widget.downcast_ref::<gtk::Text>() {
+            field.text().to_string()
+        } else if let Some(field) = widget.downcast_ref::<gtk::TextView>() {
+            let buffer = field.buffer();
+            let (start, end) = buffer.bounds();
+            buffer.text(&start, &end, false).to_string()
+        } else {
+            let mut child = widget.last_child();
+            while let Some(next) = child {
+                child = next.prev_sibling();
+                look.push(next);
+            }
+            continue;
+        };
+        if !text.is_empty() {
+            typed.push(text);
+        }
+    }
+    typed
+}
+
+/// Have `dialog` ask before Escape or the like closes it with something typed
+/// in `fields` since it was opened. [`adw::Dialog::force_close`] doesn't ask.
+pub fn ask_before_losing(dialog: &adw::Dialog, fields: &impl IsA<gtk::Widget>) {
+    let opened: Rc<RefCell<Option<Vec<String>>>> = Rc::default();
+    let fields = fields.upcast_ref::<gtk::Widget>().downgrade();
+    let changed: Changed = {
+        let (opened, fields) = (opened.clone(), fields.clone());
+        Rc::new(move || match (&*opened.borrow(), fields.upgrade()) {
+            (Some(opened), Some(fields)) => *opened != typed_in(&fields),
+            _ => false,
+        })
+    };
+    // Once it is filled in: some of that is done after it is made.
+    dialog.connect_map(move |_| {
+        let (opened, fields) = (opened.clone(), fields.clone());
+        glib::idle_add_local_once(move || {
+            if let Some(fields) = fields.upgrade() {
+                opened.borrow_mut().get_or_insert_with(|| typed_in(&fields));
+            }
+        });
+    });
+    ASKING.with_borrow_mut(|asking| {
+        asking.retain(|(dialog, _)| dialog.upgrade().is_some());
+        asking.push((dialog.downgrade(), changed.clone()));
+    });
+    dialog.connect_closed(|closed| {
+        ASKING.with_borrow_mut(|asking| {
+            asking.retain(|(dialog, _)| dialog.upgrade().is_some_and(|dialog| dialog != *closed));
+        });
+    });
+    dialog.set_can_close(false);
+    let asked = Rc::new(Cell::new(false));
+    dialog.connect_close_attempt(move |dialog| {
+        if !changed() {
+            dialog.force_close();
+            return;
+        }
+        if asked.replace(true) {
+            return;
+        }
+        let (dialog, asked) = (dialog.clone(), asked.clone());
+        glib::spawn_future_local(async move {
+            if sure_to_lose(&dialog).await {
+                dialog.force_close();
+            }
+            asked.set(false);
+        });
+    });
+}
+
+/// Whether to go on, losing what was typed.
+pub async fn sure_to_lose(parent: &impl IsA<gtk::Widget>) -> bool {
+    crate::ask::confirm(
+        parent,
+        crate::i18n::t("contacts.notesUnsaved"),
+        "",
+        crate::i18n::t("contacts.notesDiscard"),
+        true,
+    )
+    .await
+}
+
+/// Whether something is typed in an open form.
+pub fn any_changed() -> bool {
+    ASKING.with_borrow(|asking| {
+        asking
+            .iter()
+            .any(|(dialog, changed)| dialog.upgrade().is_some() && changed())
+    })
+}
+
+/// Let what is typed in the open forms go.
+pub fn give_up() {
+    ASKING.take();
+}
 
 /// What a key pressed in a form does.
 #[derive(Debug, PartialEq)]

@@ -216,20 +216,7 @@ impl Window {
         starred: bool,
         place: Place,
     ) -> gtk::Box {
-        let mut reply = Draft::reply(&ids.account, messages, subject);
-        if self.prefs.quotes() {
-            reply.quote = crate::compose::reply_quote(messages);
-        }
-        let mut forward = Draft::forward(&ids.account, messages, subject);
-        let from = self
-            .accounts
-            .borrow()
-            .iter()
-            .find(|account| str_of(account, "id") == ids.account)
-            .map(|account| crate::compose::answering_alias(account, messages))
-            .unwrap_or_default();
-        reply.from = from.clone();
-        forward.from = from;
+        let (reply, _) = self.answer_conversation(&ids.account, messages, subject);
         let received = messages
             .iter()
             .find(|message| !message["outgoing"].as_bool().unwrap_or(false));
@@ -488,8 +475,6 @@ impl Window {
             &messages,
             starred,
             (&other, &address),
-            &reply,
-            &forward,
             place,
             formatting,
             stack,
@@ -519,7 +504,7 @@ impl Window {
         // As in Meron, Local Folders have no box: they send nothing
         // themselves, so an answer is written in the full editor.
         let reply = (ids.account != "local")
-            .then(|| self.reply_box(&ids.account, subject, &reply, &messages, sent))
+            .then(|| self.reply_box(&ids.account, subject, &messages, &changed, sent))
             .map(|(place, action)| {
                 conversation.insert_action_group("reply", Some(&action));
                 place
@@ -678,31 +663,75 @@ impl Window {
         page
     }
 
+    /// A reply to a conversation as it is now, and whom Reply All would add.
+    fn answer_conversation(
+        &self,
+        account: &str,
+        messages: &[Value],
+        subject: &str,
+    ) -> (Draft, Vec<String>) {
+        // A reply shown before its copy came says nothing of whom to answer.
+        let known: Vec<Value> = messages
+            .iter()
+            .filter(|message| !fold::is_stand_in(&str_of(message, "id")))
+            .cloned()
+            .collect();
+        let mut draft = Draft::reply(account, &known, subject);
+        if self.prefs.quotes() {
+            draft.quote = crate::compose::reply_quote(&known);
+        }
+        draft.from = self.alias_answering(account, messages);
+        (draft, crate::compose::reply_all_extras(&known))
+    }
+
+    /// The address of `account` an answer to `messages` goes out from.
+    pub fn alias_answering(&self, account: &str, messages: &[Value]) -> String {
+        self.account(account)
+            .map(|account| crate::compose::answering_alias(&account, messages))
+            .unwrap_or_default()
+    }
+
     /// The quick reply's place, and the action by which a message's menu has it
     /// answer that message rather than the conversation.
     fn reply_box(
         self: &Rc<Self>,
         account: &str,
         subject: &str,
-        reply: &Draft,
         messages: &Rc<RefCell<Vec<Value>>>,
+        changed: &RefCell<Vec<Redraw>>,
         sent: Rc<dyn Fn(Value)>,
     ) -> (gtk::Box, gio::SimpleActionGroup) {
         let place = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let extras = crate::compose::reply_all_extras(messages.borrow().as_slice());
         let replying = {
             let (w, place) = (Rc::downgrade(self), place.downgrade());
             let (account, subject) = (account.to_string(), subject.to_string());
-            let reply = reply.clone();
+            let now = {
+                let (w, messages) = (w.clone(), Rc::downgrade(messages));
+                let (account, subject) = (account.clone(), subject.clone());
+                move || {
+                    let (w, messages) = (w.upgrade()?, messages.upgrade()?);
+                    let messages = messages.borrow();
+                    Some(w.answer_conversation(&account, &messages, &subject))
+                }
+            };
             Rc::new(ReplyBox {
+                place: place.clone(),
                 take: RefCell::default(),
+                answers: RefCell::default(),
+                now: Box::new(now),
                 make: Box::new(move |this, chosen, begun| {
                     let (Some(w), Some(place)) = (w.upgrade(), place.upgrade()) else {
                         return;
                     };
-                    let (mut draft, extras) = match chosen {
-                        Some(message) => w.answer_to(&account, message, &subject),
-                        None => (reply.clone(), extras.clone()),
+                    let answers = match chosen {
+                        Some(_) => None,
+                        None => (this.now)(),
+                    };
+                    this.answers.replace(answers.clone());
+                    let (mut draft, extras) = match (chosen, answers) {
+                        (Some(message), _) => w.answer_to(&account, message, &subject),
+                        (None, Some(answers)) => answers,
+                        (None, None) => return,
                     };
                     // Locked for what it answered before, or by hand: it says
                     // so until the keys have been looked at again.
@@ -721,6 +750,12 @@ impl Window {
             })
         };
         (replying.make)(&replying, None, Begun::default());
+        let following = Rc::downgrade(&replying);
+        changed.borrow_mut().push(Rc::new(move || {
+            if let Some(replying) = following.upgrade() {
+                replying.catch_up();
+            }
+        }));
 
         let action = gio::SimpleAction::new("choose", Some(glib::VariantTy::STRING));
         let (messages, at) = (Rc::downgrade(messages), place.downgrade());
@@ -772,8 +807,6 @@ impl Window {
         conversation: &Rc<RefCell<Vec<Value>>>,
         starred: bool,
         (other, address): (&str, &str),
-        reply: &Draft,
-        forward: &Draft,
         place: Place,
         formatting: Option<ShowFormatted>,
         stack: Rc<RefCell<Option<Rc<Stack>>>>,
@@ -990,7 +1023,7 @@ impl Window {
         print.connect_clicked(move |_| w.print_messages(&all()));
         tools.push(("print", print));
         let save = round_button("document-save-symbolic", t("chat.actions.saveAsEml"));
-        let (w, all) = (self.clone(), as_shown);
+        let (w, all) = (self.clone(), as_shown.clone());
         save.connect_clicked(move |_| w.save_messages(&all()));
         if self.core.offers("messages.saveRaw") {
             tools.push(("saveEml", save));
@@ -1064,33 +1097,44 @@ impl Window {
         };
         let reply_button = item("mail-reply-sender-symbolic", t("chat.actions.reply"));
         reply_button.set_widget_name(hotkeys::REPLY);
-        let (w, draft) = (self.clone(), reply.clone());
-        let menu = more.downgrade();
+        // Each answers the messages there are by the time it is pressed.
+        let answer = {
+            let (w, all) = (self.clone(), as_shown.clone());
+            let (account, subject) = (ids.account.clone(), subject.to_string());
+            move || w.answer_conversation(&account, &all(), &subject)
+        };
+        let (w, menu, reply) = (self.clone(), more.downgrade(), answer.clone());
         reply_button.connect_clicked(move |_| {
             close(&menu);
-            w.compose(draft.clone());
+            w.compose(reply().0);
         });
-        let extras = crate::compose::reply_all_extras(messages);
-        if !extras.is_empty() {
-            let all_button = item("mail-reply-all-symbolic", t("chat.actions.replyAll"));
-            all_button.set_widget_name(hotkeys::REPLY_ALL);
-            let draft = Draft {
+        let all_button = item("mail-reply-all-symbolic", t("chat.actions.replyAll"));
+        all_button.set_widget_name(hotkeys::REPLY_ALL);
+        let (w, menu) = (self.clone(), more.downgrade());
+        all_button.connect_clicked(move |_| {
+            close(&menu);
+            let (reply, extras) = answer();
+            w.compose(Draft {
                 cc: crate::compose::cc_with(&reply.cc, &extras),
-                ..reply.clone()
-            };
-            let (w, menu) = (self.clone(), more.downgrade());
-            all_button.connect_clicked(move |_| {
-                close(&menu);
-                w.compose(draft.clone());
+                ..reply
             });
-        }
+        });
+        // Only where it adds someone to the plain reply.
+        let adds = |messages: &[Value]| !crate::compose::reply_all_extras(messages).is_empty();
+        all_button.set_visible(adds(messages));
+        let (shown, as_changed) = (all_button.downgrade(), as_shown.clone());
+        changed.borrow_mut().push(Rc::new(move || {
+            if let Some(shown) = shown.upgrade() {
+                shown.set_visible(adds(&as_changed()));
+            }
+        }));
         let forward_button = item("mail-forward-symbolic", t("chat.actions.forward"));
         forward_button.set_widget_name(hotkeys::FORWARD);
-        let (w, draft) = (self.clone(), forward.clone());
-        let menu = more.downgrade();
+        let (w, menu) = (self.clone(), more.downgrade());
+        let (account, name) = (ids.account.clone(), subject.to_string());
         forward_button.connect_clicked(move |_| {
             close(&menu);
-            w.compose(draft.clone());
+            w.forward(&account, &as_shown(), &name);
         });
         more_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         if let Some(show) = formatting {
@@ -1547,6 +1591,8 @@ impl Window {
         // The next reply answers the conversation again.
         let done_with = chosen.is_some().then(|| place.clone());
         let moved_on = done_with.clone();
+        let replying = Rc::downgrade(place);
+        let moved_from = replying.clone();
 
         // The draft moves to a tab of its own, as Meron's full editor does.
         let (w, draft) = (self.clone(), reply.clone());
@@ -1601,6 +1647,8 @@ impl Window {
                 moving_slot.replace(fresh);
                 if let Some(place) = &moved_on {
                     place.answer(None);
+                } else if let Some(place) = moved_from.upgrade() {
+                    place.catch_up();
                 }
             }
         });
@@ -1701,12 +1749,15 @@ impl Window {
                 sent.clone(),
             );
             let plain_again = plain_again.clone();
-            let done_with = done_with.clone();
+            let (done_with, replying) = (done_with.clone(), replying.clone());
             let (slot, starting) = (sending_slot.clone(), starting.clone());
             glib::spawn_future_local(async move {
                 // A save under way comes first, and none crosses the send.
                 let keeper = slot.borrow().clone();
-                let ready = lock.ready().await;
+                let ready = match w.sure_to_send_again(&keeper).await {
+                    true => lock.ready().await,
+                    false => Err(String::new()),
+                };
                 let turn = keeper.turn().await;
                 // The files as they are now, read again: one may have
                 // changed since it was attached.
@@ -1733,7 +1784,10 @@ impl Window {
                                 .core
                                 .call("send", draft.send_params())
                                 .await
-                                .map_err(|err| because(t("compose.toast.sendFailed"), &err)),
+                                .map_err(|err| {
+                                    keeper.failed_to_go(&err);
+                                    crate::compose::send_failed(&err)
+                                }),
                         };
                         (draft, result)
                     }
@@ -1782,6 +1836,8 @@ impl Window {
                         slot.replace(starting());
                         if let Some(place) = &done_with {
                             place.answer(None);
+                        } else if let Some(place) = replying.upgrade() {
+                            place.catch_up();
                         }
                         // Listed under Scheduled until it goes, not here.
                         if at.is_some() {
@@ -1952,9 +2008,17 @@ type MakeReply = Box<dyn Fn(&Rc<ReplyBox>, Option<&Value>, Begun)>;
 /// Where a conversation's quick reply is written, made anew for each message
 /// it is to answer.
 struct ReplyBox {
+    place: glib::WeakRef<gtk::Box>,
     take: RefCell<Option<Take>>,
+    /// What it answers the conversation with, whom Reply All would add to it
+    /// included. None while it answers a message chosen.
+    answers: RefCell<Option<Answers>>,
+    /// The same for the conversation as it is now.
+    now: Box<dyn Fn() -> Option<Answers>>,
     make: MakeReply,
 }
+
+type Answers = (Draft, Vec<String>);
 
 impl ReplyBox {
     /// Answer `chosen`, or the conversation, with what is written already.
@@ -1964,6 +2028,30 @@ impl ReplyBox {
         let Some(begun) = begun else { return false };
         (self.make)(self, chosen, begun);
         true
+    }
+
+    /// The conversation changed: answer its newest message, unless something
+    /// is written to another already.
+    fn catch_up(self: &Rc<Self>) {
+        let Some(place) = self.place.upgrade() else {
+            return;
+        };
+        if self.answers.borrow().is_none() || has_unsent_reply(place.upcast_ref()) {
+            return;
+        }
+        let now = (self.now)();
+        if now.is_none() || now == *self.answers.borrow() {
+            return;
+        }
+        let text = || hotkeys::named(place.upcast_ref(), hotkeys::QUICK_REPLY);
+        let writing = text().is_some_and(|text| text.has_focus());
+        // What is typed next goes on into the box made in its place.
+        if self.answer(None)
+            && writing
+            && let Some(text) = text()
+        {
+            text.grab_focus();
+        }
     }
 }
 
@@ -2240,6 +2328,40 @@ impl Window {
         });
     }
 
+    /// Pass on the latest of `messages`, its files with it.
+    pub fn forward(self: &Rc<Self>, account: &str, messages: &[Value], subject: &str) {
+        let draft = Draft {
+            from: self.alias_answering(account, messages),
+            ..Draft::forward(account, messages, subject)
+        };
+        let Some(message) = crate::compose::forwarded(messages).cloned() else {
+            self.compose(draft);
+            return;
+        };
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            let keeper = Keeper::new(&w.core);
+            let (attachments, missing) = w.copy_files(&message, &keeper).await;
+            let (draft, formatted) = crate::compose::with_forwarded_formatting(&message, draft);
+            w.come_forward();
+            let opened = w.compose_from(
+                Draft {
+                    attachments,
+                    ..draft
+                },
+                Opening {
+                    keeper: Some(keeper),
+                    signed: false,
+                    formatted,
+                },
+            );
+            // The rest is there to send.
+            if let Some(why) = missing.filter(|_| opened) {
+                w.say(&because(t("chat.filesNotAttached"), &why));
+            }
+        });
+    }
+
     /// Edit a draft shown in its conversation, read again first: it may have
     /// changed, or gone, since it was drawn.
     fn edit_shown_draft(self: Rc<Self>, ids: &MailThread, thread_id: &str, id: &str) {
@@ -2349,10 +2471,10 @@ impl Window {
             } else {
                 html.clone()
             };
-            let web = self.mail_html_view(&shown, &fold);
+            let web = self.mail_html_view(&shown, &str_of(message, "account_id"), &fold);
             search.add_page(&web, &id, &fold);
             page = Some(web.clone());
-            if crate::remote::is_blocked(&shown) {
+            if crate::remote::may_load(message) && crate::remote::is_blocked(&shown) {
                 let page = web.downgrade();
                 let html = crate::remote::allowed(&html);
                 remote = Some(self.remote_button(message, move || {
@@ -2560,9 +2682,16 @@ impl Window {
 
     /// A message's original formatting, as the core cleaned it: no scripts,
     /// and remote images only where the account allows them.
-    fn mail_html_view(self: &Rc<Self>, html: &str, fold: &FoldBox) -> webkit::WebView {
+    fn mail_html_view(
+        self: &Rc<Self>,
+        html: &str,
+        account: &str,
+        fold: &FoldBox,
+    ) -> webkit::WebView {
         serve_media(&self.core);
-        let web = webkit::WebView::new();
+        let web = webkit::WebView::builder()
+            .network_session(&self.mail_session(account))
+            .build();
         if let Some(settings) = WebViewExt::settings(&web) {
             // The mail's own scripts never run; only the measuring and the
             // quote toggle below do.
@@ -2938,12 +3067,20 @@ fn action_bar(actions: &gtk::Box, more: &gtk::Box) -> gtk::Box {
         if name == hotkeys::DELETE {
             button.add_css_class("error");
         }
+        let shown = own.clone();
         let own = own.downgrade();
         button.connect_clicked(move |_| {
             if let Some(own) = own.upgrade() {
                 own.emit_clicked();
             }
         });
+        if name == hotkeys::REPLY_ALL {
+            // It comes and goes with whom it would add.
+            shown
+                .bind_property("visible", &button, "visible")
+                .sync_create()
+                .build();
+        }
         bar.append(&button);
     }
     bar

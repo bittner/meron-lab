@@ -291,6 +291,15 @@ pub fn follow_proxy(session: &webkit::NetworkSession, proxy: &Value) {
     }
 }
 
+/// The proxy the mail of `account` goes through: its own where it has one,
+/// else the app's.
+fn proxy_of<'a>(account: &'a Value, app: &'a Value) -> &'a Value {
+    match account["proxy"]["mode"].as_str() {
+        None | Some("" | "global") => app,
+        Some(_) => &account["proxy"],
+    }
+}
+
 /// Clear all that a profile keeps.
 pub async fn clear(kept: &webkit::WebsiteDataManager) -> Result<(), String> {
     let (done, cleared) = async_channel::bounded(1);
@@ -478,6 +487,30 @@ impl Window {
         Ok(prefs["prefs"]["proxy"].clone())
     }
 
+    /// What the pages of `account`'s mail and feeds load through. It goes the
+    /// way their mail does, and keeps nothing: neither cookies nor pictures
+    /// outlast the app.
+    pub(super) fn mail_session(&self, account: &str) -> webkit::NetworkSession {
+        // A server's accounts connect from there; what is loaded here goes
+        // the app's own way.
+        let account = self
+            .account(account)
+            .filter(|_| self.server().is_none())
+            .unwrap_or_default();
+        let app = self.mail_proxy.borrow();
+        // Not known: nowhere, rather than around one that is set.
+        let nowhere = json!({ "mode": "http", "host": "127.0.0.1", "port": 9 });
+        let proxy = proxy_of(&account, app.as_ref().unwrap_or(&nowhere));
+        let way = proxy_address(proxy).unwrap_or_default();
+        let mut sessions = self.mail_sessions.borrow_mut();
+        let session = sessions.entry(way).or_insert_with(|| {
+            let session = webkit::NetworkSession::new_ephemeral();
+            follow_proxy(&session, proxy);
+            session
+        });
+        session.clone()
+    }
+
     /// What keeps cookies and storage in `folder`, which only the user may
     /// read.
     pub(super) fn web_session(
@@ -554,6 +587,18 @@ mod tests {
         assert_eq!(site("https://api.x.com/1").unwrap(), "x.com");
         assert_eq!(site("http://localhost:3000/").unwrap(), "localhost");
         assert_eq!(site("mailto:a@b.c"), None);
+    }
+
+    #[test]
+    fn mail_goes_through_its_accounts_proxy_else_the_apps() {
+        let app = json!({ "mode": "socks5", "host": "app", "port": 1080 });
+        let way = |account: Value| proxy_address(proxy_of(&account, &app));
+        assert_eq!(way(json!({})).unwrap(), "socks5://app:1080");
+        let inherits = json!({ "proxy": { "mode": "global" } });
+        assert_eq!(way(inherits).unwrap(), "socks5://app:1080");
+        assert_eq!(way(json!({ "proxy": { "mode": "direct" } })), None);
+        let own = json!({ "proxy": { "mode": "http", "host": "own", "port": 8080 } });
+        assert_eq!(way(own).unwrap(), "http://own:8080");
     }
 
     #[test]

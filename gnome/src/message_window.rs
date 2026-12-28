@@ -473,20 +473,23 @@ impl Window {
     // feature: mail.print
     /// Print a message, with its own formatting where it has any.
     pub fn print_message(self: &Rc<Self>, message: &Value) {
-        self.print(print_page(message));
+        self.print(print_page(message), &str_of(message, "account_id"));
     }
 
     /// Print a conversation, its messages one after the other.
     pub fn print_messages(self: &Rc<Self>, messages: &[Value]) {
         match messages {
             [only] => self.print_message(only),
-            _ => self.print(print_pages(messages)),
+            [first, ..] => self.print(print_pages(messages), &str_of(first, "account_id")),
+            [] => {}
         }
     }
 
-    fn print(self: &Rc<Self>, page: String) {
+    fn print(self: &Rc<Self>, page: String, account: &str) {
         super::reader::serve_media(&self.core);
-        let web = webkit::WebView::new();
+        let web = webkit::WebView::builder()
+            .network_session(&self.mail_session(account))
+            .build();
         if let Some(settings) = WebViewExt::settings(&web) {
             settings.set_enable_javascript(false);
         }

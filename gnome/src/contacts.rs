@@ -100,7 +100,7 @@ pub fn short_names() -> gtk::SignalListItemFactory {
 }
 
 /// A note typed and not saved yet.
-type Typed = Rc<RefCell<Option<String>>>;
+pub type Typed = Rc<RefCell<Option<String>>>;
 
 /// A field for a note of several lines.
 fn note_field(text: &str) -> (gtk::TextView, gtk::ScrolledWindow) {
@@ -305,8 +305,43 @@ impl Window {
         self.edit_contact(Some(card), Start::default(), Rc::new(|| {}));
     }
 
+    /// Whether a private note is typed and not saved.
+    pub fn has_unsaved_note(&self) -> bool {
+        let note = self.panels.note.borrow();
+        note.as_ref()
+            .is_some_and(|(_, typed)| typed.borrow().is_some())
+    }
+
+    /// Save the private note being typed, for a session that is ending.
+    pub async fn save_note(&self) {
+        let note = self.panels.note.borrow().clone();
+        if let Some((key, typed)) = note {
+            let text = typed.borrow().clone();
+            if let Some(text) = text {
+                let _ = self.set_note(&key, &text).await;
+            }
+        }
+    }
+
+    /// Do `then` with the contact shown gone, asked about first when that
+    /// loses a note being typed.
+    pub fn after_contact(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
+        if !self.has_unsaved_note() {
+            self.panels.note.take();
+            return then(self);
+        }
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            if forms::sure_to_lose(&w.window).await {
+                w.panels.note.take();
+                then(&w);
+            }
+        });
+    }
+
     /// Back from a contact to the list.
     pub fn leave_contact(&self) {
+        self.panels.note.take();
         self.panels.contacts_views.set_visible_child_name("list");
         self.panels.contact_place.set_child(None::<&gtk::Widget>);
     }
@@ -329,10 +364,12 @@ impl Window {
         let w = Rc::downgrade(self);
         back.connect_clicked(move |_| {
             if let Some(w) = w.upgrade() {
-                w.leave_contact();
-                w.panels
-                    .contacts_list
-                    .child_focus(gtk::DirectionType::TabForward);
+                w.after_contact(|w| {
+                    w.leave_contact();
+                    w.panels
+                        .contacts_list
+                        .child_focus(gtk::DirectionType::TabForward);
+                });
             }
         });
         let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -658,6 +695,8 @@ impl Window {
         all.append(&buttons);
         group.add(&all);
         forms::submit_on_shortcut(&all, &save);
+        let kept = (key.to_string(), typed.clone());
+        self.panels.note.replace(Some(kept));
         let (w, key, buffer) = (self.clone(), key.to_string(), field.buffer());
         let left = typed.borrow().clone();
         if let Some(left) = left {
@@ -956,7 +995,7 @@ impl Window {
                 match w.core.call("carddav.deleteContact", params).await {
                     Ok(gone) => {
                         if let Some(dialog) = closing.upgrade() {
-                            dialog.close();
+                            dialog.force_close();
                         }
                         w.contact_written(&gone);
                         then();

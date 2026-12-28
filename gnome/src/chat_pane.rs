@@ -512,7 +512,18 @@ impl Pane {
     fn restore(&self, draft: &Value) {
         let Some(w) = self.window() else { return };
         let mut unsent = w.chats.unsent.borrow_mut();
-        if !draft.is_object() || unsent.contains_key(&self.draft_key()) {
+        let mut files = Vec::new();
+        for (file, voice) in w.chats.files.take(&self.draft_key()) {
+            if let Some(voice) = voice {
+                w.chats.voices.borrow_mut().insert(file.path.clone(), voice);
+            }
+            files.push(file);
+        }
+        if let Some(unsent) = unsent.get_mut(&self.draft_key()) {
+            unsent.files.extend(files);
+            return;
+        }
+        if !draft.is_object() && files.is_empty() {
             return;
         }
         let mentions = draft["mentions"].as_array().into_iter().flatten();
@@ -522,7 +533,7 @@ impl Pane {
                 .map(|one| (str_of(one, "text"), str_of(one, "id")))
                 .collect(),
             reply_to: draft["reply_to"].clone(),
-            files: Vec::new(),
+            files,
             change: None,
         };
         unsent.insert(self.draft_key(), kept);

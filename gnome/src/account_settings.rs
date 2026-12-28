@@ -501,7 +501,7 @@ impl Window {
         }
         // One with more to it than the editor has is changed as text.
         rich.set_on(read.is_some() || !formatted);
-        rich.show(read.as_deref().unwrap_or_default());
+        rich.show(read.as_deref().unwrap_or_default(), 0);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .min_content_height(110)

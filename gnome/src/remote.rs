@@ -77,11 +77,19 @@ pub fn allowed(html: &str) -> String {
     )
 }
 
+/// Whether a message may load remote content at all. Decrypted mail never
+/// does, whoever sent it, as in the core: what it loads could give its text
+/// away.
+pub fn may_load(message: &Value) -> bool {
+    message["crypto"]["encrypted"] != true
+}
+
 impl Window {
     /// Whether this message's remote content is shown, whatever its page says.
     pub fn shows_remote(&self, message: &Value) -> bool {
-        self.revealed.borrow().contains(&str_of(message, "id"))
-            || self.prefs.trusts(&str_of(message, "from_addr"))
+        may_load(message)
+            && (self.revealed.borrow().contains(&str_of(message, "id"))
+                || self.prefs.trusts(&str_of(message, "from_addr")))
     }
 
     /// The button of a message whose remote content is held back. `show`
@@ -173,6 +181,16 @@ mod tests {
         )));
         assert!(!is_blocked(PIXEL));
         assert!(is_blocked(&page("'self' data:", &PIXEL.to_uppercase())));
+    }
+
+    #[test]
+    fn encrypted_mail_never_loads_anything() {
+        let mail = |crypto| serde_json::json!({ "from_addr": "ann@x.com", "crypto": crypto });
+        assert!(!may_load(&mail(serde_json::json!({ "encrypted": true }))));
+        assert!(may_load(&mail(
+            serde_json::json!({ "encrypted": false, "signed": true })
+        )));
+        assert!(may_load(&mail(Value::Null)));
     }
 
     #[test]

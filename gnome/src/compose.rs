@@ -95,12 +95,21 @@ impl Draft {
 
     /// The conversation's latest message, passed on with its headers.
     pub fn forward(account: &str, messages: &[Value], subject: &str) -> Draft {
-        let message = latest_sent(messages).filter(|message| may_quote(message));
+        let message = forwarded(messages);
         Draft {
             account: account.to_string(),
             subject: forward_subject(subject),
             body: message.map(forwarded_body).unwrap_or_default(),
             secrecy: Secrecy::about(message, Guard::Forward),
+            // Which one the core marks as forwarded once this is sent.
+            extra: message
+                .map(|message| (text(message, "message_id"), text(message, "account_id")))
+                .filter(|(id, _)| !id.trim().is_empty())
+                .map(|(id, from)| {
+                    let from = if from.is_empty() { account } else { &from };
+                    json!({ "forwards": id, "forwards_account": from })
+                })
+                .unwrap_or_default(),
             ..Draft::default()
         }
     }
@@ -128,6 +137,71 @@ impl Draft {
         }
         self.secrecy.add_to(&mut params);
         params
+    }
+}
+
+/// Whether a send that failed with `err` may have gone through all the same:
+/// the connection was lost after the server had the message. The core says so
+/// at the start (`UnconfirmedDelivery`).
+pub fn is_unconfirmed(err: &str) -> bool {
+    err.contains("SMTP delivery could not be confirmed")
+}
+
+/// What to tell of a send that failed.
+pub fn send_failed(err: &str) -> String {
+    if is_unconfirmed(err) {
+        format!(
+            "{}. {}",
+            t("scheduled.uncertain"),
+            t("scheduled.confirmDuplicate")
+        )
+    } else {
+        because(t("compose.toast.sendFailed"), &err)
+    }
+}
+
+/// The message forwarding the conversation passes on, if it may be.
+pub fn forwarded(messages: &[Value]) -> Option<&Value> {
+    latest_sent(messages).filter(|message| may_quote(message))
+}
+
+/// A forward of `message` with its formatting, where it has any. Whether some
+/// is left out: what the editor has nothing for.
+pub fn with_forwarded_formatting(message: &Value, mut draft: Draft) -> (Draft, bool) {
+    let html = text(message, "body_html");
+    if !super::drafts::has_formatting(&html) {
+        return (draft, false);
+    }
+    let Some(lines) = super::rich::from_html(&html) else {
+        return (draft, true);
+    };
+    let head = forwarded_head(message);
+    let head = head.strip_suffix('\n').unwrap_or(&head);
+    let mut whole: Vec<super::rich::Line> = head
+        .split('\n')
+        .map(|line| match line {
+            "" => Vec::new(),
+            line => vec![super::rich::Run {
+                text: line.to_string(),
+                marks: Default::default(),
+            }],
+        })
+        .collect();
+    whole.extend(lines);
+    draft.body = super::rich::plain(&whole);
+    draft.rich = Some(whole);
+    (draft, false)
+}
+
+/// How far the signature put above a forwarded message moved it down.
+fn moved_down(body: &str, whole: &str) -> i32 {
+    let at = |text: &str| {
+        let at = text.find(FORWARDED_MESSAGE_MARKER)?;
+        Some(text[..at].chars().count() as i32)
+    };
+    match (at(body), at(whole)) {
+        (Some(before), Some(now)) => now - before,
+        _ => 0,
     }
 }
 
@@ -516,6 +590,11 @@ pub fn with_quote(written: &str, quote: &str) -> String {
 }
 
 fn forwarded_body(message: &Value) -> String {
+    format!("{}{}", forwarded_head(message), text(message, "body"))
+}
+
+/// What says of a forwarded message whose it was, over its text.
+fn forwarded_head(message: &Value) -> String {
     let date = sent_at(message);
     let subject = match text(message, "subject") {
         subject if subject.trim().is_empty() => t("threads.noSubject").to_string(),
@@ -532,11 +611,7 @@ fn forwarded_body(message: &Value) -> String {
     .filter(|(_, value)| !value.trim().is_empty())
     .map(|(name, value)| format!("{name}: {value}"))
     .collect();
-    format!(
-        "\n\n{FORWARDED_MESSAGE_MARKER}\n{}\n\n{}",
-        header.join("\n"),
-        text(message, "body")
-    )
+    format!("\n\n{FORWARDED_MESSAGE_MARKER}\n{}\n\n", header.join("\n"))
 }
 
 fn sender(message: &Value) -> String {
@@ -568,6 +643,20 @@ pub fn sendable(account: &Value) -> bool {
 }
 
 impl Window {
+    /// Whether to send a message `keeper` keeps, asked when it may have been
+    /// delivered already.
+    pub async fn sure_to_send_again(&self, keeper: &Keeper) -> bool {
+        !keeper.may_have_gone()
+            || crate::ask::confirm(
+                &self.front(),
+                t("scheduled.uncertain"),
+                t("scheduled.confirmDuplicate"),
+                t("buttons.send"),
+                true,
+            )
+            .await
+    }
+
     // feature: compose.send
     /// A new message, in a tab of its own as in Meron, so reading and switching
     /// threads go on while it is open. Whether it opened: with no account to
@@ -862,7 +951,10 @@ impl Window {
         // Formatted as the account's mail is read, as in Meron. It goes out
         // so only once there is formatting in it.
         rich.set_on(draft.rich.is_some() || senders[chosen].formats);
-        rich.show(draft.rich.as_deref().unwrap_or_default());
+        rich.show(
+            draft.rich.as_deref().unwrap_or_default(),
+            moved_down(&draft.body, whole),
+        );
         if signed.borrow().is_some() {
             rich.show_signature(&self.signature_html_of(&senders[chosen].account));
         }
@@ -1102,6 +1194,9 @@ impl Window {
                     {
                         return unlock();
                     }
+                    if !w.sure_to_send_again(&keeper).await {
+                        return unlock();
+                    }
                     let secrecy = match lock.ready().await {
                         Ok(secrecy) => secrecy,
                         Err(err) => {
@@ -1154,7 +1249,8 @@ impl Window {
                             // The message stays open, to send again.
                             drop(turn);
                             unlock();
-                            w.say(&because(t("compose.toast.sendFailed"), &err));
+                            keeper.failed_to_go(&err);
+                            w.say(&send_failed(&err));
                         }
                     }
                 });
@@ -1617,6 +1713,44 @@ mod tests {
     }
 
     #[test]
+    fn forward_says_which_message_to_mark() {
+        let message = json!({ "message_id": "<a@x>", "account_id": "ann", "body": "Hi" });
+        let draft = Draft::forward("bob", &[message], "x");
+        assert_eq!(draft.send_params()["forwards"], "<a@x>");
+        assert_eq!(draft.send_params()["forwards_account"], "ann");
+        let unknown = Draft::forward("bob", &[json!({ "body": "Hi" })], "x");
+        assert!(unknown.send_params().get("forwards").is_none());
+    }
+
+    #[test]
+    fn forward_keeps_the_formatting_below_the_headers() {
+        let message = json!({
+            "from_addr": "ann@x.com",
+            "body": "See you.",
+            "body_html": "<html><body><p>See <b>you</b>.</p></body></html>",
+        });
+        let draft = Draft::forward("acc", std::slice::from_ref(&message), "Plans");
+        let (formatted, dropped) = with_forwarded_formatting(&message, draft.clone());
+        assert!(!dropped);
+        assert_eq!(formatted.body, draft.body);
+        let lines = formatted.rich.unwrap();
+        assert_eq!(crate::rich::plain(&lines), draft.body);
+        assert!(lines.last().unwrap().iter().any(|run| run.marks.bold));
+        // Below a signature, it is that much further down.
+        let whole = signature::sign(&draft.body, "Ännchen");
+        assert_eq!(
+            moved_down(&draft.body, &whole),
+            "\n\nÄnnchen".chars().count() as i32
+        );
+
+        let table = json!({ "body": "x", "body_html": "<table><tr><td>x</td></tr></table>" });
+        let plain = Draft::forward("acc", std::slice::from_ref(&table), "x");
+        let (same, dropped) = with_forwarded_formatting(&table, plain.clone());
+        assert!(dropped);
+        assert_eq!(same, plain);
+    }
+
+    #[test]
     fn forward_takes_latest_message_even_own_or_no_reply() {
         let thread = [
             json!({ "from_addr": "ann@x.com", "body": "first" }),
@@ -1633,6 +1767,15 @@ mod tests {
             }),
         ];
         assert!(Draft::forward("acc", &notice, "x").body.ends_with("notice"));
+    }
+
+    #[test]
+    fn a_send_the_server_never_confirmed_is_told_apart() {
+        let lost = "smtp send: SMTP delivery could not be confirmed: io: incomplete";
+        assert!(is_unconfirmed(lost));
+        assert!(!send_failed(lost).contains("incomplete"));
+        assert!(!is_unconfirmed("smtp send: permanent: bad address"));
+        assert!(send_failed("bad address").contains("bad address"));
     }
 
     #[test]

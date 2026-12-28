@@ -67,6 +67,8 @@ pub struct Keeper {
     timer: RefCell<Option<glib::SourceId>>,
     /// Sent or thrown away: never saved again.
     ended: Cell<bool>,
+    /// It went out, as far as is known: only the server's word is missing.
+    unconfirmed: Cell<bool>,
     /// Copies of a reopened draft's files, removed as this closes.
     files: RefCell<Vec<PathBuf>>,
     /// Holds one token while a save, a send or a discard goes on.
@@ -94,6 +96,7 @@ impl Keeper {
             told: RefCell::default(),
             timer: RefCell::default(),
             ended: Cell::new(false),
+            unconfirmed: Cell::new(false),
             files: RefCell::default(),
             turn: async_channel::bounded(1),
         })
@@ -112,6 +115,19 @@ impl Keeper {
     /// Remove these copies of the draft's files once it is let go.
     pub fn owns_files(&self, files: Vec<PathBuf>) {
         self.files.replace(files);
+    }
+
+    /// Whether a send of it may have gone through. Kept here, as the message
+    /// goes on from a quick reply to the editor.
+    pub fn may_have_gone(&self) -> bool {
+        self.unconfirmed.get()
+    }
+
+    /// Note why a send of it failed. Once it may have gone, it stays so.
+    pub fn failed_to_go(&self, err: &str) {
+        if crate::compose::is_unconfirmed(err) {
+            self.unconfirmed.set(true);
+        }
     }
 
     /// Follow the message `read` gives. A message never saved counts as
@@ -628,9 +644,69 @@ impl Window {
         });
     }
 
+    /// Something is typed in a form or a note, which only the user can save:
+    /// ask whether it may go, and quit if so.
+    fn ask_then_leave(self: &Rc<Self>) {
+        if self.saving.replace(true) {
+            return;
+        }
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            // Quitting from the background, there is no window to ask in.
+            w.window.present();
+            let sure = crate::forms::sure_to_lose(&w.window).await;
+            w.saving.set(false);
+            if sure {
+                crate::forms::give_up();
+                w.panels.note.take();
+                w.quit();
+            } else {
+                w.stay();
+            }
+        });
+    }
+
+    /// Quit once the changed tasks are saved.
+    fn leave_after_tasks(self: &Rc<Self>) {
+        if self.saving.replace(true) {
+            return;
+        }
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            let failed = w.panels.unsaved_tasks.get();
+            let limit = std::time::Duration::from_secs(10);
+            let saved = glib::future_with_timeout(limit, w.tasks_saved()).await;
+            w.saving.set(false);
+            if saved.is_ok() && w.panels.unsaved_tasks.get() == failed {
+                w.quit();
+            } else {
+                // What went wrong was said, and is to be read first.
+                w.window.present();
+                w.stay();
+            }
+        });
+    }
+
+    async fn tasks_saved(&self) {
+        while self.panels.saving_tasks.get() > 0 {
+            glib::timeout_future(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     /// The window is closing. Returns whether it can go at once; otherwise it
     /// closes again once everything written is saved.
     pub fn may_quit(self: &Rc<Self>) -> bool {
+        if !self.leaving.get() {
+            if crate::forms::any_changed() || self.has_unsaved_note() {
+                self.ask_then_leave();
+                return false;
+            }
+            self.finish_task("");
+            if self.panels.saving_tasks.get() > 0 {
+                self.leave_after_tasks();
+                return false;
+            }
+        }
         if !self.leaving.get() && self.flush_chat_drafts() {
             self.leave_after_chats();
             return false;
@@ -690,9 +766,12 @@ impl Window {
     pub async fn save_everything(self: &Rc<Self>) {
         // On their way while the rest is saved.
         self.flush_chat_drafts();
+        self.finish_task("");
+        self.save_note().await;
         self.settle_reactions().await;
         let writings = self.writings.borrow().clone();
         let _ = settle_all(&writings).await;
+        self.tasks_saved().await;
         while self.chats.is_busy() {
             glib::timeout_future(std::time::Duration::from_millis(50)).await;
         }

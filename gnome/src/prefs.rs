@@ -366,6 +366,13 @@ fn clock(typed: &str) -> Option<String> {
 impl Window {
     /// Read the settings, as the core has them.
     pub async fn read_prefs(self: &Rc<Self>) {
+        // Before any mail is drawn, which may load something.
+        match self.app_proxy().await {
+            Ok(proxy) => {
+                self.mail_proxy.replace(Some(proxy));
+            }
+            Err(err) => eprintln!("meron-gnome: the proxy: {err}"),
+        }
         let wanted = json!({ "keys": KEYS });
         match self.core.call("app.prefsGet", wanted).await {
             Ok(result) => {

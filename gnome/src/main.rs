@@ -28,6 +28,7 @@ mod calendars;
 mod chat_bubble;
 mod chat_compose;
 mod chat_dialogs;
+mod chat_files;
 mod chat_list;
 mod chat_media;
 mod chat_pane;
@@ -341,6 +342,10 @@ struct Window {
     under_views: gtk::Box,
     /// The messages whose remote content is shown, until the app is closed.
     revealed: RefCell<std::collections::HashSet<String>>,
+    /// The app's proxy, once read, and what mail loads through, by the
+    /// address of the proxy it goes through.
+    mail_proxy: RefCell<Option<Value>>,
+    mail_sessions: RefCell<std::collections::BTreeMap<String, webkit::NetworkSession>>,
     assistants: mcp::Assistants,
     meronpan: meronpan::Meronpan,
     translations: translation::Translations,
@@ -748,6 +753,13 @@ impl Window {
         // composing. Every tab holds something and can be closed; with none
         // open, the mail view shows a placeholder instead.
         let tabs = adw::TabView::new();
+        // These go to the start or the end of what is being written.
+        tabs.remove_shortcuts(
+            adw::TabViewShortcuts::CONTROL_HOME
+                | adw::TabViewShortcuts::CONTROL_END
+                | adw::TabViewShortcuts::CONTROL_SHIFT_HOME
+                | adw::TabViewShortcuts::CONTROL_SHIFT_END,
+        );
         let reader_stack = gtk::Stack::new();
         reader_stack.add_named(&tabs, Some("tabs"));
         reader_stack.add_named(&placeholder(), Some("empty"));
@@ -930,6 +942,8 @@ impl Window {
             outbox,
             prefs,
             revealed: RefCell::default(),
+            mail_proxy: RefCell::default(),
+            mail_sessions: RefCell::default(),
             picks,
             reactions: reactions::Reactions::default(),
             under_views,
@@ -1016,6 +1030,7 @@ impl Window {
             badges_shown: Cell::new(0),
         });
         this.core.profile.clear_draft_files();
+        this.chats.files.read(&this.core.profile.chat_files());
         let w = Rc::downgrade(&this);
         window.connect_close_request(move |_| match w.upgrade() {
             Some(w) if w.goes_on() => {
@@ -2498,6 +2513,12 @@ impl Window {
             .and_downcast::<gtk::ListBoxRow>()
             .and_then(|row| shown.get(row.index() as usize))
             .map(|thread| str_of(thread, "thread_id"));
+        let stays = |id: &String| threads.iter().any(|one| str_of(one, "thread_id") == *id);
+        // Taken away, the one next to it is worked on.
+        let focused = match focused {
+            Some(id) if !stays(&id) => triage::focus_after(shown, threads, &id),
+            focused => focused,
+        };
         // Read on, it keeps the rows it has.
         let kept = if !shown.is_empty() && threads.len() > shown.len() && threads.starts_with(shown)
         {
@@ -3627,7 +3648,8 @@ impl Window {
         read.connect_clicked(move |_| {
             let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
             view.append(&this.tab_head(&tab_title));
-            view.append(&post_view(&full));
+            let session = this.mail_session(&str_of(&full, "account_id"));
+            view.append(&post_view(&full, &session));
             this.open_tab(&view, &tab_title, "text-x-generic-symbolic");
         });
         head.append(&read);
@@ -3684,8 +3706,8 @@ fn placeholder() -> adw::StatusPage {
 }
 
 /// One post in full, rendered by WebKitGTK. Links open in the default browser.
-fn post_view(post: &Value) -> webkit::WebView {
-    let web = webkit::WebView::new();
+fn post_view(post: &Value, session: &webkit::NetworkSession) -> webkit::WebView {
+    let web = webkit::WebView::builder().network_session(session).build();
     web.set_vexpand(true);
     if let Some(settings) = WebViewExt::settings(&web) {
         settings.set_enable_javascript(false);

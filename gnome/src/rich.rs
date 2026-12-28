@@ -702,9 +702,9 @@ impl Rich {
         lines
     }
 
-    /// Show the formatting of `lines`, whose text begins the view's.
-    pub fn show(&self, lines: &[Line]) {
-        let mut offset = 0;
+    /// Show the formatting of `lines`, whose text is in the view's from
+    /// `offset` on.
+    pub fn show(&self, lines: &[Line], mut offset: i32) {
         for line in lines {
             offset = self.show_line(offset, line) + 1;
         }
@@ -1299,7 +1299,7 @@ impl Rich {
                     this.put_link(from, to, None, None);
                 }
                 if let Some(dialog) = closing.upgrade() {
-                    dialog.close();
+                    dialog.force_close();
                 }
             });
             group.add(&remove);

@@ -1018,7 +1018,7 @@ impl Window {
                 else {
                     return;
                 };
-                dialog.close();
+                dialog.force_close();
                 w.delete_event(&item, one).await;
             });
         });

@@ -395,6 +395,12 @@ impl Profile {
         self.beside_media(key, "gnome-drafts")
     }
 
+    /// Where what is recorded or pasted in a chat is until it is sent, out of
+    /// the cache: it may be the only copy.
+    pub fn chat_files(&self) -> PathBuf {
+        self.folder().join("gnome-chat-files")
+    }
+
     /// Forget the files of drafts edited when the app last ran.
     pub fn clear_draft_files(&self) {
         for key in ["", "e2ee/"] {

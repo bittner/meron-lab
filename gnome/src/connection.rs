@@ -86,6 +86,7 @@ impl Window {
                 glib::spawn_future_local(async move {
                     if w.set_pref("proxy", proxy.clone()).await {
                         w.board.web.follow_proxy(&proxy);
+                        w.mail_proxy.replace(Some(proxy));
                     }
                 });
             }),

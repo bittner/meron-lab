@@ -625,7 +625,11 @@ impl Window {
     }
 
     fn forward_one(self: &Rc<Self>, message: &Value) {
-        self.answer_one(message, Draft::forward, "");
+        self.forward(
+            &str_of(message, "account_id"),
+            std::slice::from_ref(message),
+            &str_of(message, "subject"),
+        );
     }
 
     /// Offer "Quote in Reply" for text picked in a message shown in `body`.

@@ -2,6 +2,7 @@
 //! accounts and their chats as the core has them, and what is done with them.
 //! The list is in chat_list.rs, an open chat in chat_pane.rs.
 
+use super::chat_files::ChatFiles;
 use super::chat_list::ListView;
 use super::chat_pane::Pane;
 use super::i18n::{t, tf};
@@ -245,7 +246,7 @@ fn notification_id((account, chat): &ChatKey) -> String {
 }
 
 /// What is being written in a chat, for when it is opened again. The core
-/// keeps it too, but for the files.
+/// keeps it too, but for the files (see chat_files.rs).
 #[derive(Clone, Default)]
 pub struct Unsent {
     pub text: String,
@@ -310,6 +311,7 @@ pub struct Chats {
     /// The recordings among the files to send, by path: a file alone doesn't
     /// tell a voice message from music.
     pub voices: RefCell<HashMap<String, Voice>>,
+    pub files: ChatFiles,
     /// Told as the accounts are read again, while Preferences shows them.
     pub settings: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -341,6 +343,7 @@ impl Chats {
             avatars: Rc::default(),
             changes: Cell::new(0),
             voices: RefCell::default(),
+            files: ChatFiles::default(),
             settings: RefCell::default(),
         }
     }
