@@ -2721,7 +2721,9 @@ impl Window {
         let bold: &[&str] = if unread > 0 { &["unread"] } else { &["read"] };
 
         let avatar = crate::avatar::new(40, Some(&sender), true);
-        if !is_feed_thread(thread) {
+        if is_feed_thread(thread) {
+            self.feed_picture(&avatar, thread);
+        } else {
             self.picture(&avatar, &str_of(thread, "from_addr"));
         }
 
@@ -2953,6 +2955,7 @@ impl Window {
 
             // The conversation's own header, then its messages as cards.
             let avatar = crate::avatar::new(40, Some(&title), true);
+            self.feed_picture(&avatar, &thread);
             let heading = label(&title, &["title-3"]);
             let count = tf("chat.messagesCount", &[("count", &posts.len())]);
             let count = label(&count, &["caption", "dim-label"]);

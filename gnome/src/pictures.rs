@@ -1,6 +1,7 @@
 //! Senders' pictures, from Gravatar or their domain's icon, where the user
 //! asked for them: looking one up tells those services about the sender, so
 //! it is off until switched on, as in Meron. Initials stand in otherwise.
+//! Feeds show the icon the core keeps for them.
 
 use super::{Window, str_of};
 use adw::prelude::*;
@@ -21,6 +22,7 @@ pub const PREF: &str = "show_real_avatars";
 #[derive(Default)]
 pub struct Pictures {
     on: Cell<bool>,
+    /// By address, or a feed's icon by its media key.
     found: RefCell<HashMap<String, Option<gdk::Paintable>>>,
     /// Who waits for each address's picture.
     waiting: RefCell<HashMap<String, Vec<glib::WeakRef<adw::Avatar>>>>,
@@ -31,6 +33,14 @@ pub struct Pictures {
 impl Pictures {
     pub fn are_on(&self) -> bool {
         self.on.get()
+    }
+
+    fn keep(&self, whose: String, picture: Option<gdk::Paintable>) {
+        let mut found = self.found.borrow_mut();
+        if found.len() >= KEPT {
+            found.clear();
+        }
+        found.insert(whose, picture);
     }
 }
 
@@ -125,6 +135,35 @@ impl Window {
         });
     }
 
+    /// Give `avatar` the icon of the feed `thread` is, if it has one. The core
+    /// keeps it with the feed and nobody is asked about it, so it shows
+    /// whether or not senders' pictures are wanted.
+    pub fn feed_picture(self: &Rc<Self>, avatar: &adw::Avatar, thread: &Value) {
+        let key = str_of(thread, "feed_icon");
+        if key.is_empty() {
+            return;
+        }
+        if let Some(known) = self.pictures.found.borrow().get(&key) {
+            avatar.set_custom_image(known.as_ref());
+            return;
+        }
+        let (w, avatar) = (self.clone(), avatar.downgrade());
+        glib::spawn_future_local(async move {
+            // One not here may be by the next time the list is drawn.
+            let Some(file) = w.core.fetch_picture(&key).await else {
+                return;
+            };
+            let Ok(texture) = gdk::Texture::from_filename(file) else {
+                return;
+            };
+            let picture = on_disc(&texture);
+            if let Some(avatar) = avatar.upgrade() {
+                avatar.set_custom_image(picture.as_ref());
+            }
+            w.pictures.keep(key, picture);
+        });
+    }
+
     fn look_up_pictures(self: &Rc<Self>) {
         while self.pictures.running.get() < AT_ONCE {
             // The latest asked for is what is on screen now.
@@ -153,11 +192,7 @@ impl Window {
                 }
                 // A lookup that failed may do better later.
                 if answer.is_ok() {
-                    let mut found = w.pictures.found.borrow_mut();
-                    if found.len() >= KEPT {
-                        found.clear();
-                    }
-                    found.insert(address, picture);
+                    w.pictures.keep(address, picture);
                 }
                 w.pictures.running.set(w.pictures.running.get() - 1);
                 w.look_up_pictures();
