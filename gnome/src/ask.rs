@@ -3,6 +3,7 @@
 
 use super::Window;
 use super::i18n::t;
+use super::menus::{self, Item};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::Cell;
@@ -353,44 +354,26 @@ pub fn file_name(name: &str, extension: &str) -> String {
     format!("{}.{extension}", name[..end].trim_end())
 }
 
-/// Something a menu offers: what it says, and what it does.
-pub type Choice<'a> = (&'a str, Rc<dyn Fn()>);
+/// Something a menu offers: its icon, if any, what it says, and what it does.
+pub type Choice<'a> = (&'static str, &'a str, Rc<dyn Fn()>);
 
 /// A "More" button whose popover lists what can be done.
 pub fn menu(icon: &str, tooltip: &str, items: Vec<Choice>) -> gtk::MenuButton {
-    let popover = popover(items);
     gtk::MenuButton::builder()
         .icon_name(icon)
         .tooltip_text(tooltip)
         .valign(gtk::Align::Center)
-        .popover(&popover)
+        .popover(&popover(items))
         .css_classes(["flat", "circular"])
         .build()
 }
 
 /// The list of what can be done, to pop up from a button.
 pub fn popover(items: Vec<Choice>) -> gtk::Popover {
-    let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let popover = gtk::Popover::builder()
-        .child(&choices)
-        .has_arrow(false)
-        .css_classes(["menu-list"])
-        .build();
-    for (text, run) in items {
-        let item = gtk::Button::builder()
-            .child(&super::label(text, &[]))
-            .css_classes(["flat"])
-            .build();
-        let closing = popover.downgrade();
-        item.connect_clicked(move |_| {
-            if let Some(popover) = closing.upgrade() {
-                popover.popdown();
-            }
-            run();
-        });
-        choices.append(&item);
-    }
-    popover
+    let items = items
+        .into_iter()
+        .map(|(icon, text, run)| Item::new(icon, text, move || run()));
+    menus::popover(&vec![items.collect()])
 }
 
 impl Window {

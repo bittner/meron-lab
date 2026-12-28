@@ -143,14 +143,17 @@ impl Window {
                 t("common.more"),
                 vec![
                     (
+                        "document-edit-symbolic",
                         t("folders.rename.confirmButton"),
                         choice(|w, dialog, of| w.rename_server(dialog, of)),
                     ),
                     (
+                        "dialog-password-symbolic",
                         t("chats.signInAgain"),
                         choice(|w, dialog, of| w.sign_in_to_server(dialog.as_dialog(), Some(of))),
                     ),
                     (
+                        "application-exit-symbolic",
                         t("profiles.signOut"),
                         choice(|w, dialog, of| w.remove_server(dialog, of)),
                     ),

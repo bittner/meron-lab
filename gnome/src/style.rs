@@ -290,6 +290,7 @@ const CSS: &str = r#"
 }
 /* On the pages, which are cut off at their edges. */
 .menu-list > contents > stack > box,
+.menu-list > contents > stack > scrolledwindow > viewport > box,
 .menu-list > contents > box {
   padding: 0 6px;
 }
@@ -503,7 +504,7 @@ tabbar tabbox.single-tab tab:selected:hover {
   box-shadow: 0 0 0 2px var(--view-bg-color);
 }
 .menu-stepper {
-  padding: 0 0 0 34px;
+  padding: 0 0 0 36px;
   min-width: 260px;
 }
 .filter-on {

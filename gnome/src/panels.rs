@@ -5,6 +5,7 @@
 use super::calendars::dot;
 use super::contacts::Book;
 use super::i18n::{date, t};
+use super::menus::{self, Item};
 use super::{Target, Window, label, scrolled, str_of};
 use crate::here::SIDE_PANEL;
 use crate::task_editor::{self, Fields};
@@ -250,17 +251,36 @@ impl Panels {
             .vadjustment()
             .connect_page_size_notify(move |_| on_resize());
         done_expander.connect_expanded_notify(move |_| later());
-        let list_menu = gio::Menu::new();
-        list_menu.append(Some(t("tasks.renameList")), Some("win.task-list-rename"));
-        list_menu.append(Some(t("rules.moveUp")), Some("win.task-list-up"));
-        list_menu.append(Some(t("tasks.moveDown")), Some("win.task-list-down"));
-        list_menu.append(Some(t("tasks.clearCompleted")), Some("win.task-list-clear"));
-        list_menu.append(Some(t("tasks.deleteList")), Some("win.task-list-delete"));
         let list_button = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .tooltip_text(t("common.more"))
-            .menu_model(&list_menu)
             .build();
+        menus::made_as_it_opens(&list_button, |window| {
+            let item = |icon, text, action| Item::act(window, icon, text, action, None);
+            vec![vec![
+                item(
+                    "document-edit-symbolic",
+                    t("tasks.renameList"),
+                    "win.task-list-rename",
+                ),
+                item("go-up-symbolic", t("rules.moveUp"), "win.task-list-up"),
+                item(
+                    "go-down-symbolic",
+                    t("tasks.moveDown"),
+                    "win.task-list-down",
+                ),
+                item(
+                    "edit-clear-all-symbolic",
+                    t("tasks.clearCompleted"),
+                    "win.task-list-clear",
+                ),
+                item(
+                    "user-trash-symbolic",
+                    t("tasks.deleteList"),
+                    "win.task-list-delete",
+                ),
+            ]]
+        });
         list_button.add_css_class("flat");
         let tasks_toasts = adw::ToastOverlay::new();
         tasks_toasts.set_child(Some(&tasks_box));

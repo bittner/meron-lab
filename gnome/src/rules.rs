@@ -629,18 +629,39 @@ impl Page {
         };
         let mut choices: Vec<ask::Choice> = Vec::new();
         if left.is_some() {
-            choices.push((t("rules.stop"), run(Page::stop)));
+            choices.push((
+                "media-playback-stop-symbolic",
+                t("rules.stop"),
+                run(Page::stop),
+            ));
         } else if rule["disabled"] != true {
-            choices.push((t("rules.run"), run(Page::run)));
+            choices.push((
+                "media-playback-start-symbolic",
+                t("rules.run"),
+                run(Page::run),
+            ));
         }
         choices.push((
+            "document-edit-symbolic",
             t("buttons.edit"),
             run(|this, rule| this.edit(rule.clone(), t("rules.edit"))),
         ));
-        choices.push((t("rules.moveUp"), run(|this, rule| this.shift(rule, -1))));
-        choices.push((t("rules.moveDown"), run(|this, rule| this.shift(rule, 1))));
-        choices.push((t("common.share"), run(Page::share)));
-        choices.push((t("buttons.delete"), run(Page::delete)));
+        choices.push((
+            "go-up-symbolic",
+            t("rules.moveUp"),
+            run(|this, rule| this.shift(rule, -1)),
+        ));
+        choices.push((
+            "go-down-symbolic",
+            t("rules.moveDown"),
+            run(|this, rule| this.shift(rule, 1)),
+        ));
+        choices.push(("send-to-symbolic", t("common.share"), run(Page::share)));
+        choices.push((
+            "user-trash-symbolic",
+            t("buttons.delete"),
+            run(Page::delete),
+        ));
         row.add_suffix(&ask::menu("view-more-symbolic", t("common.more"), choices));
         let editing = run(|this, rule| this.edit(rule.clone(), t("rules.edit")));
         row.connect_activated(move |_| editing());
@@ -959,6 +980,17 @@ const ACTIONS: &[(&str, Msg)] = &[
     ("forward", msg("rules.forwardTo")),
     ("move", msg("rules.moveTo")),
 ];
+
+fn action_icon(action: &str) -> &'static str {
+    match action {
+        "tags" => "meron-tag-symbolic",
+        "mark_read" => "mail-read-symbolic",
+        "star" => "starred-symbolic",
+        "copy" => "edit-copy-symbolic",
+        "forward" => "mail-forward-symbolic",
+        _ => "go-jump-symbolic",
+    }
+}
 
 fn has_action(rule: &Value, action: &str) -> bool {
     match action {
@@ -1483,7 +1515,7 @@ impl Editor {
                         this.add_action(action);
                     }
                 });
-                (*name, run)
+                (action_icon(action), *name, run)
             })
             .collect();
         if !addable.is_empty() {

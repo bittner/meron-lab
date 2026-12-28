@@ -299,24 +299,36 @@ impl Window {
             });
             button.set_popover(Some(&picker));
         });
-        let choice = |text, run: fn(&Rc<Window>)| -> ask::Choice<'static> {
+        let choice = |icon, text, run: fn(&Rc<Window>)| -> ask::Choice<'static> {
             let w = Rc::downgrade(self);
             let run = move || {
                 if let Some(w) = w.upgrade() {
                     run(&w);
                 }
             };
-            (text, Rc::new(run))
+            (icon, text, Rc::new(run))
         };
         let mut choices = vec![
-            choice(t("threads.actions.selectAll"), |w| w.pick_all()),
-            choice(t("threads.actions.markAsUnread"), |w| {
-                w.do_to_picks(Deed::Read(false))
+            choice(
+                "edit-select-all-symbolic",
+                t("threads.actions.selectAll"),
+                |w| w.pick_all(),
+            ),
+            choice(
+                "mail-unread-symbolic",
+                t("threads.actions.markAsUnread"),
+                |w| w.do_to_picks(Deed::Read(false)),
+            ),
+            choice("non-starred-symbolic", t("chat.unstar"), |w| {
+                w.do_to_picks(Deed::Star(false))
             }),
-            choice(t("chat.unstar"), |w| w.do_to_picks(Deed::Star(false))),
         ];
         if self.core.offers("messages.saveRaw") {
-            choices.push(choice(t("chat.actions.saveAsEml"), |w| w.save_picks()));
+            choices.push(choice(
+                "document-save-symbolic",
+                t("chat.actions.saveAsEml"),
+                |w| w.save_picks(),
+            ));
         }
         let more = ask::menu("view-more-symbolic", t("chat.moreActions"), choices);
         picks.more.append(&more);

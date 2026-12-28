@@ -126,10 +126,14 @@ impl Window {
             })
         };
         let always = tf("chat.allowRemoteFrom", &[("sender", &sender)]);
-        let mut items: Vec<ask::Choice> = vec![(t("chat.showRemoteContent"), reveal)];
+        let mut items: Vec<ask::Choice> = vec![(
+            "image-x-generic-symbolic",
+            t("chat.showRemoteContent"),
+            reveal,
+        )];
         // One's own mail, and a sender without an address, is no one to trust.
         if !sender.is_empty() && message["outgoing"] != true {
-            items.push((&always, trust));
+            items.push(("security-high-symbolic", &always, trust));
         }
         let button = ask::menu("image-x-generic-symbolic", t("chat.remoteBlocked"), items);
         button.add_css_class("message-menu");

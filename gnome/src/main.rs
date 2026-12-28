@@ -785,7 +785,6 @@ impl Window {
         let panels = panels::Panels::new(core.offers("carddav.createContact"));
         // At the top right, as in Meron: Contacts, the calendar and Tasks in
         // the side panel, and the main menu.
-        let menu = main_menu();
         let title_bar = frame::TitleBar::new(
             &[
                 ("mail", mail_search.root.upcast_ref(), Some(&back)),
@@ -796,7 +795,7 @@ impl Window {
                     Some(&chats.view.back),
                 ),
             ],
-            &tools(&menu),
+            &tools(),
         );
         // Sized by the view on screen only, so a hidden board doesn't keep a
         // narrow window from fitting.
@@ -839,8 +838,8 @@ impl Window {
         let panes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         panes.append(&rail);
         panes.append(&surface);
-        frame::offer_menu(&title_bar.root, &panes, &menu);
-        frame::offer_menu(&rail, &panes, &menu);
+        frame::offer_menu(&title_bar.root, &panes);
+        frame::offer_menu(&rail, &panes);
         let framed = adw::ToolbarView::new();
         framed.add_css_class("window-frame");
         framed.add_top_bar(&title_bar.root);
@@ -2319,20 +2318,15 @@ impl Window {
             // It has no folders to switch to: what can be done with it is
             // here instead.
             Mailbox::View { id, .. } => {
-                for (text, run) in self.view_choices(id) {
-                    let tool = gtk::Button::builder()
-                        .child(&label(text, &[]))
-                        .css_classes(["flat"])
-                        .build();
-                    let popover = self.folder_popover.downgrade();
-                    tool.connect_clicked(move |_| {
-                        if let Some(popover) = popover.upgrade() {
-                            popover.popdown();
-                        }
-                        run();
-                    });
-                    self.view_tools.append(&tool);
-                }
+                let items = self
+                    .view_choices(id)
+                    .into_iter()
+                    .map(|(icon, text, run)| menus::Item::new(icon, text, move || run()));
+                menus::fill(
+                    &self.view_tools,
+                    &self.folder_popover,
+                    &vec![items.collect()],
+                );
             }
             Mailbox::Unified => {
                 for folder in &FOLDERS {
@@ -3684,7 +3678,7 @@ pub fn offer_tool(panel: &str, offered: bool) {
 
 /// The buttons at the top right, as in Meron: Contacts, the calendar and
 /// Tasks each show or hide the side panel, then the main menu.
-fn tools(menu: &gio::Menu) -> gtk::Box {
+fn tools() -> gtk::Box {
     let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     tools.set_valign(gtk::Align::Center);
     for (icon, tooltip, panel) in [
@@ -3709,10 +3703,11 @@ fn tools(menu: &gio::Menu) -> gtk::Box {
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text(t("common.more"))
-        .menu_model(menu)
         .primary(true)
         .build();
     menu_button.add_css_class("flat");
+    // Made as it opens, with the shortcuts as they are set then.
+    menus::made_as_it_opens(&menu_button, main_menu);
     tools.append(&menu_button);
     tools
 }
@@ -3856,31 +3851,52 @@ fn about_dialog() -> adw::AboutDialog {
 }
 
 /// The app's own menu, named and ordered as Meron's.
-fn main_menu() -> gio::Menu {
-    let main = gio::Menu::new();
-    main.append(Some(t("palette.label")), Some("win.palette"));
-    main.append(Some(t("eml.open")), Some("win.open-eml"));
-    main.append(
-        Some(t("accounts.actions.addAccount")),
-        Some("win.add-account"),
-    );
-    main.append(Some(t("views.add")), Some("win.new-view"));
-    main.append(Some(t("kanban.actions.addBoard")), Some("win.new-board"));
-    main.append(Some(t("threads.actions.syncMailbox")), Some("win.sync"));
-    main.append(Some(t("settings.label")), Some("win.preferences"));
-    main.append(Some(t("about.title")), Some("win.about"));
+fn main_menu(window: &gtk::ApplicationWindow) -> menus::Groups {
+    let item = |icon: &'static str, text: &str, action: &str| {
+        menus::Item::act(window, icon, text, &format!("win.{action}"), None)
+    };
+    let main = vec![
+        item("system-search-symbolic", t("palette.label"), "palette"),
+        item("document-open-symbolic", t("eml.open"), "open-eml"),
+        item(
+            "list-add-symbolic",
+            t("accounts.actions.addAccount"),
+            "add-account",
+        ),
+        item("meron-smart-folder-symbolic", t("views.add"), "new-view"),
+        item(
+            "meron-board-symbolic",
+            t("kanban.actions.addBoard"),
+            "new-board",
+        ),
+        item(
+            "view-refresh-symbolic",
+            t("threads.actions.syncMailbox"),
+            "sync",
+        ),
+        item("emblem-system-symbolic", t("settings.label"), "preferences"),
+        item("help-about-symbolic", t("about.title"), "about"),
+    ];
     // Not in Meron's menu.
-    let app = gio::Menu::new();
-    app.append(Some(t("shortcuts.title")), Some("win.shortcuts"));
+    let mut own = vec![item(
+        "input-keyboard-symbolic",
+        t("shortcuts.title"),
+        "shortcuts",
+    )];
     // Left out where the app has no say in its updates (see wire_updates).
-    let updates = gio::MenuItem::new(Some(t("updates.checkForUpdates")), Some("win.updates"));
-    updates.set_attribute_value("hidden-when", Some(&"action-missing".to_variant()));
-    app.append_item(&updates);
-    app.append(Some(t("store.newer.quit")), Some("win.quit"));
-    let menu = gio::Menu::new();
-    menu.append_section(None, &main);
-    menu.append_section(None, &app);
-    menu
+    if window.lookup_action("updates").is_some() {
+        own.push(item(
+            "software-update-available-symbolic",
+            t("updates.checkForUpdates"),
+            "updates",
+        ));
+    }
+    own.push(item(
+        "application-exit-symbolic",
+        t("store.newer.quit"),
+        "quit",
+    ));
+    vec![main, own]
 }
 
 /// A mailbox in the icon strip: just its icon, the name as tooltip, and the
@@ -3988,32 +4004,33 @@ fn keeping(before: &[Value], mut now: Vec<Value>, open: &str, filter: board::Fil
 
 /// The menu beside the list's title: which conversations it shows.
 fn list_filter_button() -> gtk::MenuButton {
-    let which = gio::Menu::new();
-    for (text, name) in [
-        (t("filters.all"), ""),
-        (t("filters.unread"), "unread"),
-        (t("filters.starred"), "starred"),
-    ] {
-        let item = gio::MenuItem::new(Some(text), None);
-        item.set_action_and_target_value(Some("win.list-filter"), Some(&name.to_variant()));
-        which.append_item(&item);
-    }
-    let files = gio::Menu::new();
-    files.append(
-        Some(t("filters.hasAttachment")),
-        Some("win.list-attachments"),
-    );
-    let menu = gio::Menu::new();
-    menu.append_section(None, &which);
-    menu.append_section(None, &files);
-    gtk::MenuButton::builder()
+    let button = gtk::MenuButton::builder()
         .icon_name("view-more-horizontal-symbolic")
         .tooltip_text(t("crypto.peers.filter"))
-        .menu_model(&menu)
         .css_classes(["flat"])
         .valign(gtk::Align::Center)
         .margin_end(6)
-        .build()
+        .build();
+    menus::made_as_it_opens(&button, |window| {
+        let which = [
+            ("meron-inbox-symbolic", t("filters.all"), ""),
+            ("mail-unread-symbolic", t("filters.unread"), "unread"),
+            ("starred-symbolic", t("filters.starred"), "starred"),
+        ];
+        let which = which.map(|(icon, text, name)| {
+            let name = Some(name.to_variant());
+            menus::Item::act(window, icon, text, "win.list-filter", name)
+        });
+        let files = menus::Item::act(
+            window,
+            "mail-attachment-symbolic",
+            t("filters.hasAttachment"),
+            "win.list-attachments",
+            None,
+        );
+        vec![which.to_vec(), vec![files]]
+    });
+    button
 }
 
 fn starred_row() -> FolderLine {

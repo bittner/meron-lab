@@ -789,17 +789,27 @@ impl Window {
             if chat[key] == true { on } else { off }
         };
         if has_members(chat) && account["paused"] != true {
-            choices.push((t("chats.members"), run(Window::show_members)));
+            choices.push((
+                "system-users-symbolic",
+                t("chats.members"),
+                run(Window::show_members),
+            ));
         }
         // feature: chat.organize
         if account["can_mute"] == true {
             choices.push((
+                either(
+                    "muted",
+                    "preferences-system-notifications-symbolic",
+                    "notifications-disabled-symbolic",
+                ),
                 either("muted", t("chats.unmute"), t("chats.mute")),
                 turn("muted"),
             ));
         }
         if account["can_pin"] == true {
             choices.push((
+                "view-pin-symbolic",
                 either("pinned", t("chats.unpin"), t("chats.pin")),
                 turn("pinned"),
             ));
@@ -810,7 +820,7 @@ impl Window {
                 t("chats.unarchive"),
                 t("notification.actionArchive"),
             );
-            choices.push((name, turn("archived")));
+            choices.push(("folder-symbolic", name, turn("archived")));
         }
         let can_leave = if chat["kind"] == "direct" {
             "can_leave_direct"
@@ -818,7 +828,11 @@ impl Window {
             "can_leave"
         };
         if account[can_leave] == true {
-            choices.push((t("chats.leaveRequest"), run(Window::leave_chat)));
+            choices.push((
+                "application-exit-symbolic",
+                t("chats.leaveRequest"),
+                run(Window::leave_chat),
+            ));
         }
         choices
     }

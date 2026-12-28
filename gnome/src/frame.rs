@@ -5,7 +5,7 @@
 use super::SEARCH_WIDTH;
 use super::i18n::t;
 use adw::prelude::*;
-use gtk::{gdk, gio};
+use gtk::gdk;
 use serde_json::Value;
 
 /// The size of the strip's tiles, and of the pictures that fill them.
@@ -223,15 +223,15 @@ pub fn divide_groups(rail: &gtk::ListBox) {
 }
 
 /// A right click on a blank spot of `part`, the title bar or the strip, opens
-/// the main `menu` there, as in Meron. It is put over `over`, which holds them
+/// the main menu there, as in Meron. It is put over `over`, which holds them
 /// or lies below.
-pub fn offer_menu(part: &impl IsA<gtk::Widget>, over: &gtk::Box, menu: &gio::Menu) {
+pub fn offer_menu(part: &impl IsA<gtk::Widget>, over: &gtk::Box) {
     let click = gtk::GestureClick::builder()
         .button(gdk::BUTTON_SECONDARY)
         // Before the title bar offers the window manager's own menu.
         .propagation_phase(gtk::PropagationPhase::Capture)
         .build();
-    let (over, menu) = (over.downgrade(), menu.clone());
+    let over = over.downgrade();
     click.connect_pressed(move |click, _, x, y| {
         let (Some(part), Some(over)) = (click.widget(), over.upgrade()) else {
             return;
@@ -252,13 +252,13 @@ pub fn offer_menu(part: &impl IsA<gtk::Widget>, over: &gtk::Box, menu: &gio::Men
         let Some(at) = part.compute_point(&over, &at) else {
             return;
         };
+        let Some(window) = over.root().and_downcast::<gtk::ApplicationWindow>() else {
+            return;
+        };
+        let menu = super::menus::popover(&super::main_menu(&window));
         click.set_state(gtk::EventSequenceState::Claimed);
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
-        popover.set_has_arrow(false);
-        popover.set_halign(gtk::Align::Start);
         let spot = gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1);
-        super::triage::show_over(&over, &spot, popover.upcast_ref());
-        popover.popup();
+        super::menus::show_at(&menu, &over, &spot);
     });
     part.add_controller(click);
 }

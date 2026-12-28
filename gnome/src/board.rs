@@ -292,46 +292,22 @@ pub struct Board {
     /// columns' width with the stepper that changes it.
     attachments_only: Cell<bool>,
     pub column_width: Cell<i32>,
+    width_line: gtk::Box,
     width_label: gtk::Label,
     menu_button: gtk::MenuButton,
     narrower: gtk::Button,
     wider: gtk::Button,
 }
 
-/// The board's menu, as in Meron's: the attachment filter, marking every
-/// column read, adding a column, the columns' width, and the board's
-/// settings. Returns the button and the width stepper's parts.
-fn board_menu() -> (gtk::MenuButton, gtk::Label, gtk::Button, gtk::Button) {
-    let filter = gio::Menu::new();
-    filter.append(
-        Some(t("filters.hasAttachment")),
-        Some("board.has-attachment"),
-    );
-    let actions = gio::Menu::new();
-    actions.append(
-        Some(t("kanban.actions.markAllColumnsRead")),
-        Some("board.mark-all-read"),
-    );
-    actions.append(
-        Some(t("kanban.actions.addColumn")),
-        Some("board.add-column"),
-    );
-    let layout = gio::Menu::new();
-    let width_item = gio::MenuItem::new(None, None);
-    width_item.set_attribute_value("custom", Some(&"column-width".to_variant()));
-    layout.append(Some(t("gnome.board.fitColumns")), Some("board.fit-columns"));
-    layout.append_item(&width_item);
-    layout.append(
-        Some(t("settings.kanban.lockScroll")),
-        Some("board.lock-scroll"),
-    );
-    let settings = gio::Menu::new();
-    settings.append(Some(t("kanban.board.settings")), Some("board.settings"));
-    let menu = gio::Menu::new();
-    for section in [&filter, &actions, &layout, &settings] {
-        menu.append_section(None, section);
-    }
-
+/// The button of the board's menu, the line in it that sets the columns' width,
+/// and that one's parts.
+fn board_menu() -> (
+    gtk::MenuButton,
+    gtk::Box,
+    gtk::Label,
+    gtk::Button,
+    gtk::Button,
+) {
     // Column width with a − and + on either side of the value, in one row.
     let stepper = |icon: &str, tooltip: &str| {
         let button = gtk::Button::from_icon_name(icon);
@@ -357,16 +333,13 @@ fn board_menu() -> (gtk::MenuButton, gtk::Label, gtk::Button, gtk::Button) {
     row.append(&width_label);
     row.append(&wider);
 
-    let popover = gtk::PopoverMenu::from_model(Some(&menu));
-    popover.add_child(&row, "column-width");
     let button = gtk::MenuButton::builder()
         .icon_name("view-more-horizontal-symbolic")
         .tooltip_text(t("kanban.actions.boardOptions"))
-        .popover(&popover)
         .valign(gtk::Align::Center)
         .build();
     button.add_css_class("flat");
-    (button, width_label, narrower, wider)
+    (button, row, width_label, narrower, wider)
 }
 
 impl Board {
@@ -524,7 +497,7 @@ impl Board {
         filters_box.append(&unread);
         filters_box.append(&starred);
         // Next to the filters, as in Meron: what only the board offers.
-        let (board_menu, width_label, narrower, wider) = board_menu();
+        let (board_menu, width_line, width_label, narrower, wider) = board_menu();
         let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         title_row.set_css_classes(&["pane-head", "board-title"]);
         title_row.append(&tile);
@@ -661,6 +634,7 @@ impl Board {
             own_filters: RefCell::default(),
             attachments_only: Cell::new(false),
             column_width: Cell::new(COLUMN_WIDTH),
+            width_line,
             width_label,
             menu_button,
             narrower,
@@ -1001,6 +975,12 @@ impl Window {
         settings.connect_activate(move |_, _| w.board_settings());
         actions.add_action(&settings);
         self.window.insert_action_group("board", Some(&actions));
+        let w = Rc::downgrade(self);
+        menus::made_as_it_opens(&self.board.menu_button, move |window| {
+            w.upgrade()
+                .map(|w| w.board_items(window))
+                .unwrap_or_default()
+        });
 
         for (button, step) in [
             (&self.board.narrower, -COLUMN_WIDTH_STEP),
@@ -1013,6 +993,62 @@ impl Window {
             });
         }
         self.show_column_width(COLUMN_WIDTH);
+    }
+
+    /// The board's menu, as in Meron's: the attachment filter, marking every
+    /// column read, adding a column, the columns' width, and the board's
+    /// settings.
+    fn board_items(&self, window: &gtk::ApplicationWindow) -> menus::Groups {
+        let board = &self.board;
+        let item = |icon, text, action| Item::act(window, icon, text, action, None);
+        let turn = |icon, text, on: &Cell<bool>, action: &'static str| {
+            let window = window.downgrade();
+            Item::turn(icon, text, on.get(), move |_| {
+                if let Some(window) = window.upgrade() {
+                    let _ = WidgetExt::activate_action(&window, action, None);
+                }
+            })
+        };
+        vec![
+            vec![turn(
+                "mail-attachment-symbolic",
+                t("filters.hasAttachment"),
+                &board.attachments_only,
+                "board.has-attachment",
+            )],
+            vec![
+                item(
+                    "mail-read-symbolic",
+                    t("kanban.actions.markAllColumnsRead"),
+                    "board.mark-all-read",
+                ),
+                item(
+                    "list-add-symbolic",
+                    t("kanban.actions.addColumn"),
+                    "board.add-column",
+                ),
+            ],
+            vec![
+                turn(
+                    "zoom-fit-best-symbolic",
+                    t("gnome.board.fitColumns"),
+                    &board.fitted,
+                    "board.fit-columns",
+                ),
+                Item::show(&board.width_line),
+                turn(
+                    "changes-prevent-symbolic",
+                    t("settings.kanban.lockScroll"),
+                    &board.lock_scroll,
+                    "board.lock-scroll",
+                ),
+            ],
+            vec![item(
+                "emblem-system-symbolic",
+                t("kanban.board.settings"),
+                "board.settings",
+            )],
+        ]
     }
 
     pub(super) fn show_lock_scroll(&self, on: bool) {
@@ -1038,9 +1074,7 @@ impl Window {
         board.fitted.set(fitted);
         board.fit_action.set_state(&fitted.to_variant());
         // The width set is that of columns that don't share the window's.
-        if let Some(stepper) = board.width_label.parent() {
-            stepper.set_sensitive(!fitted);
-        }
+        board.width_line.set_sensitive(!fitted);
         // Some may be off the board by now.
         for column in board.sharing.widgets() {
             board.sharing.remove_widget(&column);

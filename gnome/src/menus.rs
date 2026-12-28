@@ -17,6 +17,8 @@ enum Act {
     Open(Under),
     /// Turned on or off, with the menu left open. Hears which.
     Turn(Rc<dyn Fn(bool)>),
+    /// A line of its own, with what is in it.
+    Show(gtk::Widget),
 }
 
 /// Something a menu offers.
@@ -29,6 +31,8 @@ pub struct Item {
     enabled: bool,
     /// Whether it is on, for one that can be.
     on: Option<bool>,
+    /// The keys that do the same; empty for none.
+    keys: String,
 }
 
 pub type Groups = Vec<Vec<Item>>;
@@ -42,6 +46,7 @@ impl Item {
             danger: false,
             enabled: true,
             on: None,
+            keys: String::new(),
         }
     }
 
@@ -66,6 +71,47 @@ impl Item {
         }
     }
 
+    /// A line of controls among the items. It may have been in a menu before.
+    pub fn show(line: &impl IsA<gtk::Widget>) -> Item {
+        Item::of("", "", Act::Show(line.clone().upcast()))
+    }
+
+    /// One that does `action` of `window`, its name with `win.`, given
+    /// `target`: told with its keys, turned off with it, and marked where it
+    /// is what the action is set to.
+    pub fn act(
+        window: &gtk::ApplicationWindow,
+        icon: &'static str,
+        text: &str,
+        action: &str,
+        target: Option<glib::Variant>,
+    ) -> Item {
+        let keys = window
+            .application()
+            .and_then(|app| app.accels_for_action(action).first().cloned())
+            .and_then(gtk::accelerator_parse)
+            .map(|(key, held)| gtk::accelerator_get_label(key, held).to_string());
+        let known = window.lookup_action(action.trim_start_matches("win."));
+        let enabled = known.as_ref().is_none_or(|known| known.is_enabled());
+        let state = known.and_then(|known| known.state());
+        let (on, action, wanted) = (window.downgrade(), action.to_string(), target.clone());
+        let run = move || {
+            if let Some(window) = on.upgrade() {
+                let _ = WidgetExt::activate_action(&window, &action, target.as_ref());
+            }
+        };
+        let is_on = state.and_then(|state| match &wanted {
+            Some(wanted) => Some(state == *wanted),
+            None => state.get::<bool>(),
+        });
+        Item {
+            on: is_on,
+            keys: keys.unwrap_or_default(),
+            ..Item::new(icon, text, run)
+        }
+        .enabled(enabled)
+    }
+
     /// Marked as the one that holds, or not.
     pub fn on(self, on: bool) -> Item {
         Item {
@@ -86,13 +132,31 @@ impl Item {
         Item { enabled, ..self }
     }
 
+    /// What stands for it in `menu`.
+    fn line(&self, menu: &gtk::Popover) -> gtk::Widget {
+        match &self.act {
+            Act::Show(line) => {
+                if let Some(before) = line.parent().and_downcast::<gtk::Box>() {
+                    before.remove(line);
+                }
+                line.clone()
+            }
+            _ => self.button(menu).upcast(),
+        }
+    }
+
     fn button(&self, menu: &gtk::Popover) -> gtk::Button {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        line.append(&gtk::Image::from_icon_name(self.icon));
+        if !self.icon.is_empty() {
+            line.append(&gtk::Image::from_icon_name(self.icon));
+        }
         let text = label(&self.text, &[]);
         text.set_hexpand(true);
         text.set_max_width_chars(40);
         line.append(&text);
+        if !self.keys.is_empty() {
+            line.append(&label(&self.keys, &["dim-label", "caption"]));
+        }
         let button = gtk::Button::builder()
             .child(&line)
             .css_classes(["flat"])
@@ -136,6 +200,7 @@ impl Item {
                     run(now.get());
                 });
             }
+            Act::Show(_) => {}
             Act::Open(under) => {
                 line.append(&gtk::Image::from_icon_name("go-next-symbolic"));
                 let title = self.text.clone();
@@ -204,7 +269,7 @@ pub fn fill(list: &gtk::Box, menu: &gtk::Popover, groups: &Groups) {
             list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
         for item in group {
-            list.append(&item.button(menu));
+            list.append(&item.line(menu));
         }
     }
 }
@@ -229,14 +294,38 @@ pub fn popover(groups: &Groups) -> gtk::Popover {
         .has_arrow(false)
         .css_classes(["menu-list"])
         .build();
-    pages.add_child(&list(&menu, groups));
+    // There may be more than the screen has room for.
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .child(&list(&menu, groups))
+        .build();
+    pages.add_child(&scroll);
     menu
+}
+
+/// Have `button` open a menu of what `groups` has for its window then.
+pub fn made_as_it_opens(
+    button: &gtk::MenuButton,
+    groups: impl Fn(&gtk::ApplicationWindow) -> Groups + 'static,
+) {
+    button.set_create_popup_func(move |button| {
+        let window = button.root().and_downcast::<gtk::ApplicationWindow>();
+        if let Some(window) = window {
+            let menu = popover(&groups(&window));
+            menu.set_has_arrow(true);
+            button.set_popover(Some(&menu));
+        }
+    });
 }
 
 /// Put `above` at the top of a menu's items.
 pub fn put_above(menu: &gtk::Popover, above: &impl IsA<gtk::Widget>) {
     let pages = menu.child().and_downcast::<gtk::Stack>();
-    let items = pages.and_then(|pages| pages.visible_child());
+    let scroll = pages.and_then(|pages| pages.visible_child());
+    let view = scroll.and_then(|scroll| scroll.first_child());
+    let items = view.and_then(|view| view.first_child());
     if let Some(items) = items.and_downcast::<gtk::Box>() {
         items.prepend(above);
     }

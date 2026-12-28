@@ -258,12 +258,21 @@ impl Window {
                 "view-more-symbolic",
                 t("common.more"),
                 vec![
-                    (t("buttons.edit"), on(|w, client| w.edit_client(client))),
                     (
+                        "document-edit-symbolic",
+                        t("buttons.edit"),
+                        on(|w, client| w.edit_client(client)),
+                    ),
+                    (
+                        "view-refresh-symbolic",
                         t("mcp.regenerate"),
                         on(|w, client| w.replace_credential(client)),
                     ),
-                    (t("mcp.revoke"), on(|w, client| w.ask_revoke(client))),
+                    (
+                        "user-trash-symbolic",
+                        t("mcp.revoke"),
+                        on(|w, client| w.ask_revoke(client)),
+                    ),
                 ],
             ));
             group.add(&row);

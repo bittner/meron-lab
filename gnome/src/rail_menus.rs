@@ -54,6 +54,7 @@ impl Window {
             Rc::new(|w, _| {
                 vec![
                     (
+                        "emblem-system-symbolic",
                         t("calendar.manageCalendars"),
                         w.doing(|w| w.preferences_on("calendars")),
                     ),
@@ -79,7 +80,11 @@ impl Window {
             let w = w.clone();
             glib::spawn_future_local(async move { w.change_pref(key, json!(false)).await });
         });
-        (t("sidenav.actions.hideFromSideNav"), hide)
+        (
+            "view-conceal-symbolic",
+            t("sidenav.actions.hideFromSideNav"),
+            hide,
+        )
     }
 
     fn hiding_account(self: &Rc<Self>, id: &str) -> ask::Choice<'static> {
@@ -87,7 +92,11 @@ impl Window {
         let hide = self.doing(move |w| {
             glib::spawn_future_local(w.hide_from_strip(&id, true));
         });
-        (t("sidenav.actions.hideFromSideNav"), hide)
+        (
+            "view-conceal-symbolic",
+            t("sidenav.actions.hideFromSideNav"),
+            hide,
+        )
     }
 
     fn settings_of(self: &Rc<Self>, page: String) -> Rc<dyn Fn()> {
@@ -118,7 +127,11 @@ impl Window {
         let mut choices = Choices::new();
         if !inboxes.is_empty() {
             let read = self.doing(move |w| w.mark_read(inboxes.clone()));
-            choices.push((t("threads.actions.markAllAsRead"), read));
+            choices.push((
+                "mail-read-symbolic",
+                t("threads.actions.markAllAsRead"),
+                read,
+            ));
         }
         choices.push(self.hiding(UNIFIED));
         choices
@@ -148,14 +161,26 @@ impl Window {
         let mut choices = Choices::new();
         if unread {
             let read = self.doing(move |w| w.mark_read(all.clone()));
-            choices.push((t("threads.actions.markAllAsRead"), read));
+            choices.push((
+                "mail-read-symbolic",
+                t("threads.actions.markAllAsRead"),
+                read,
+            ));
         }
         if accounts.iter().any(|account| account["can_join"] == true) {
-            choices.push((t("chats.joinChat"), self.doing(|w| w.join_chat())));
+            choices.push((
+                "list-add-symbolic",
+                t("chats.joinChat"),
+                self.doing(|w| w.join_chat()),
+            ));
         }
         if let Some(first) = accounts.first() {
             let page = format!("chat:{}", str_of(first, "id"));
-            choices.push((t("chats.accounts"), self.settings_of(page)));
+            choices.push((
+                "emblem-system-symbolic",
+                t("chats.accounts"),
+                self.settings_of(page),
+            ));
         }
         choices.push(self.hiding(ALL_CHATS));
         choices
@@ -164,25 +189,31 @@ impl Window {
     fn board_choices(self: &Rc<Self>, board: &Value) -> Choices {
         let id = str_of(board, "id");
         let mut choices = vec![(
+            "emblem-system-symbolic",
             t("kanban.board.settings"),
             self.settings_of(format!("board:{id}")),
         )];
         let columns = boards::columns(board);
         if !columns.is_empty() {
             let read = self.doing(move |w| w.mark_read(columns.clone()));
-            choices.push((t("kanban.actions.markAllColumnsRead"), read));
+            choices.push((
+                "mail-read-symbolic",
+                t("kanban.actions.markAllColumnsRead"),
+                read,
+            ));
         }
         let delete = self.doing(move |w| {
             let (w, id) = (w.clone(), id.clone());
             glib::spawn_future_local(async move { w.ask_to_delete_board(&w.window, &id).await });
         });
-        choices.push((t("kanban.board.delete"), delete));
+        choices.push(("user-trash-symbolic", t("kanban.board.delete"), delete));
         choices
     }
 
     fn account_choices(self: &Rc<Self>, account: &Value) -> Choices {
         let id = str_of(account, "id");
         let mut choices = vec![(
+            "emblem-system-symbolic",
             t("settings.account.accountSettings"),
             self.settings_of(format!("account:{id}")),
         )];
@@ -191,9 +222,13 @@ impl Window {
             if self.has_unread(&id) {
                 let inbox = ColumnSpec::new(&id, "inbox");
                 let read = self.doing(move |w| w.mark_read(vec![inbox.clone()]));
-                choices.push((t("threads.actions.markAllAsRead"), read));
+                choices.push((
+                    "mail-read-symbolic",
+                    t("threads.actions.markAllAsRead"),
+                    read,
+                ));
             }
-            for (key, method, says) in [
+            for (key, method, (icons, says)) in [
                 ("muted", "account.setMuted", MUTING),
                 ("paused", "account.setPaused", PAUSING),
             ] {
@@ -209,7 +244,7 @@ impl Window {
                         w.reload_quiet();
                     });
                 });
-                choices.push((says[usize::from(on)].t(), change));
+                choices.push((icons[usize::from(on)], says[usize::from(on)].t(), change));
             }
         }
         choices.push(self.hiding_account(&id));
@@ -219,34 +254,53 @@ impl Window {
     fn chat_account_choices(self: &Rc<Self>, account: &Value) -> Choices {
         let id = str_of(account, "id");
         let mut choices = vec![(
+            "emblem-system-symbolic",
             t("settings.account.accountSettings"),
             self.settings_of(format!("chat:{id}")),
         )];
-        for (key, says) in [("muted", MUTING), ("paused", PAUSING)] {
+        for (key, (icons, says)) in [("muted", MUTING), ("paused", PAUSING)] {
             let (id, on) = (id.clone(), account[key] == true);
             let change = self.doing(move |w| {
                 let (w, id) = (w.clone(), id.clone());
                 glib::spawn_future_local(async move { w.change_chat_account(&id, key, !on).await });
             });
-            choices.push((says[usize::from(on)].t(), change));
+            choices.push((icons[usize::from(on)], says[usize::from(on)].t(), change));
         }
         choices.push(self.hiding_account(&id));
         let leaving = account.clone();
         let leave = self.doing(move |w| w.sign_out_of_chat(&leaving));
-        choices.push((t("settings.signOut.title"), leave));
+        choices.push((
+            "application-exit-symbolic",
+            t("settings.signOut.title"),
+            leave,
+        ));
         choices
     }
 }
 
-/// What turns these on, and what turns them off again.
-const MUTING: [Msg; 2] = [
-    msg("settings.account.muteNotifications"),
-    msg("settings.account.unmuteNotifications"),
-];
-const PAUSING: [Msg; 2] = [
-    msg("settings.account.pauseAccount"),
-    msg("settings.account.resumeChecking"),
-];
+/// What turns these on, and what turns them off again: the icons, and what
+/// they say.
+type Switch = ([&'static str; 2], [Msg; 2]);
+const MUTING: Switch = (
+    [
+        "notifications-disabled-symbolic",
+        "preferences-system-notifications-symbolic",
+    ],
+    [
+        msg("settings.account.muteNotifications"),
+        msg("settings.account.unmuteNotifications"),
+    ],
+);
+const PAUSING: Switch = (
+    [
+        "media-playback-pause-symbolic",
+        "media-playback-start-symbolic",
+    ],
+    [
+        msg("settings.account.pauseAccount"),
+        msg("settings.account.resumeChecking"),
+    ],
+);
 
 /// The accounts whose inboxes make up the unified one.
 fn in_unified(accounts: &[Value]) -> Vec<String> {

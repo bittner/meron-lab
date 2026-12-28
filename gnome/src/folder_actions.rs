@@ -406,6 +406,7 @@ impl Window {
             })
         };
         let mut items: Vec<crate::ask::Choice> = vec![(
+            "mail-read-symbolic",
             t("threads.actions.markAllAsRead"),
             run(Rc::new(|w, account, folder| w.read_folder(account, folder))),
         )];
@@ -419,6 +420,11 @@ impl Window {
             let on = folder["notify"] == true;
             items.push((
                 if on {
+                    "notifications-disabled-symbolic"
+                } else {
+                    "preferences-system-notifications-symbolic"
+                },
+                if on {
                     t("folders.notify.disable")
                 } else {
                     t("folders.notify.enable")
@@ -430,6 +436,7 @@ impl Window {
         }
         if matches!(role.as_str(), "trash" | "junk") {
             items.push((
+                "edit-clear-all-symbolic",
                 t("threads.emptyFolder.confirmButton"),
                 run(Rc::new(|w, account, folder| {
                     w.empty_folder(account, folder)
@@ -438,6 +445,7 @@ impl Window {
         }
         if !feeds && self.core.offers("messages.exportUids") {
             items.push((
+                "document-save-symbolic",
                 t("folders.exportEml"),
                 run(Rc::new(|w, account, folder| {
                     let name = match folder["role"].as_str() {
@@ -451,12 +459,14 @@ impl Window {
         // The server's special folders stay.
         if role == "folder" {
             items.push((
+                "document-edit-symbolic",
                 t("folders.rename.confirmButton"),
                 run(Rc::new(|w, account, folder| {
                     w.rename_folder(account, folder)
                 })),
             ));
             items.push((
+                "user-trash-symbolic",
                 t("buttons.delete"),
                 run(Rc::new(|w, account, folder| {
                     let listed = w.account_folders.borrow().clone();

@@ -1148,7 +1148,7 @@ impl Window {
         });
         more_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         // Each with its icon.
-        let mut others: Vec<(&str, crate::ask::Choice)> = Vec::new();
+        let mut others: Vec<crate::ask::Choice> = Vec::new();
         let (w, of) = (Rc::downgrade(&self), ids.clone());
         let run = Rc::new(move |run: &dyn Fn(&Rc<Window>, &MailThread)| {
             if let Some(w) = w.upgrade() {
@@ -1159,10 +1159,8 @@ impl Window {
             let (run, tags) = (run.clone(), tags.clone());
             others.push((
                 "meron-tag-symbolic",
-                (
-                    t("tags.title"),
-                    Rc::new(move || run(&|w, ids| w.edit_tags(ids, &tags))),
-                ),
+                t("tags.title"),
+                Rc::new(move || run(&|w, ids| w.edit_tags(ids, &tags))),
             ));
         }
         if self.prefs.tasks() {
@@ -1170,13 +1168,11 @@ impl Window {
             let thread = thread_id.to_string();
             others.push((
                 "alarm-symbolic",
-                (
-                    t("tasks.remindMe"),
-                    Rc::new(move || run(&|w, ids| w.ask_to_remind(&title, &ids.account, &thread))),
-                ),
+                t("tasks.remindMe"),
+                Rc::new(move || run(&|w, ids| w.ask_to_remind(&title, &ids.account, &thread))),
             ));
         }
-        for (icon, (text, run)) in others {
+        for (icon, text, run) in others {
             let menu = more.downgrade();
             item(icon, text).connect_clicked(move |_| {
                 if let Some(menu) = menu.upgrade() {

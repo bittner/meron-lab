@@ -50,6 +50,18 @@ const LOOKS: [(Look, Msg, &str); 7] = [
     (Look::Quote, msg("composer.toolbar.quote"), ""),
 ];
 
+fn look_icon(look: Look) -> &'static str {
+    match look {
+        Look::Bold => "format-text-bold-symbolic",
+        Look::Italic => "format-text-italic-symbolic",
+        Look::Strikethrough => "format-text-strikethrough-symbolic",
+        Look::Code => "text-x-generic-symbolic",
+        Look::Spoiler => "view-conceal-symbolic",
+        Look::Link => "insert-link-symbolic",
+        Look::Quote => "format-indent-more-symbolic",
+    }
+}
+
 /// What a change to the text puts where, and what is selected after it. In
 /// characters, as text buffers count.
 #[derive(Debug, PartialEq)]
@@ -626,7 +638,7 @@ impl Composer {
                         this.look(look);
                     }
                 });
-                (name.t(), run)
+                (look_icon(look), name.t(), run)
             });
             let icon = "format-text-rich-symbolic";
             self.looks

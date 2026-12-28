@@ -837,10 +837,11 @@ impl Window {
             .chain(FONTS.iter().map(|(id, name, _)| (*id, name.t())))
         {
             let choose = choose.clone();
-            choices.push((name, Rc::new(move || choose(id.to_string()))));
+            choices.push(("", name, Rc::new(move || choose(id.to_string()))));
         }
         let window = self.window.downgrade();
         choices.push((
+            "",
             t("settings.appearance.fontCustom"),
             Rc::new(move || {
                 let (window, choose) = (window.upgrade(), choose.clone());

@@ -972,7 +972,7 @@ impl Pane {
     fn show_menu(self: &Rc<Self>, w: &Rc<Window>, chat: &Value, title: &str) {
         let choices = w.chat_choices(chat);
         // What is chosen may ask about the chat by its name.
-        let names = choices.iter().map(|(name, _)| name.to_string());
+        let names = choices.iter().map(|(_, name, _)| name.to_string());
         let drawn: Vec<String> = std::iter::once(title.to_string()).chain(names).collect();
         if *self.drawn_menu.borrow() == drawn {
             return;

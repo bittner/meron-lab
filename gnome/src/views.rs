@@ -215,18 +215,35 @@ impl Window {
         };
         if !is_search(&views[at]) {
             choices.push((
+                "mail-read-symbolic",
                 t("threads.actions.markAllAsRead"),
                 act(|w, id| w.mark_view_read(id)),
             ));
         }
-        choices.push((t("views.edit"), act(|w, id| w.edit_view(id))));
+        choices.push((
+            "document-edit-symbolic",
+            t("views.edit"),
+            act(|w, id| w.edit_view(id)),
+        ));
         if at > 0 {
-            choices.push((t("rules.moveUp"), act(|w, id| w.move_view(id, -1))));
+            choices.push((
+                "go-up-symbolic",
+                t("rules.moveUp"),
+                act(|w, id| w.move_view(id, -1)),
+            ));
         }
         if at + 1 < views.len() {
-            choices.push((t("rules.moveDown"), act(|w, id| w.move_view(id, 1))));
+            choices.push((
+                "go-down-symbolic",
+                t("rules.moveDown"),
+                act(|w, id| w.move_view(id, 1)),
+            ));
         }
-        choices.push((t("views.delete"), act(|w, id| w.delete_view(id))));
+        choices.push((
+            "user-trash-symbolic",
+            t("views.delete"),
+            act(|w, id| w.delete_view(id)),
+        ));
         choices
     }
 

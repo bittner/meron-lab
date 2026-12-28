@@ -1001,8 +1001,12 @@ impl Window {
             "view-more-symbolic",
             t("common.more"),
             vec![
-                (t("folders.rename.confirmButton"), change(false)),
-                (t("buttons.delete"), change(true)),
+                (
+                    "document-edit-symbolic",
+                    t("folders.rename.confirmButton"),
+                    change(false),
+                ),
+                ("user-trash-symbolic", t("buttons.delete"), change(true)),
             ],
         )
     }

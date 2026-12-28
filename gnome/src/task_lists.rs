@@ -2,6 +2,7 @@
 //! deleting and clearing them, and putting tasks in another order.
 
 use super::i18n::{t, tf};
+use super::menus::{self, Item};
 use super::{Window, ask, str_of};
 use crate::task_notice::Notice;
 use adw::prelude::*;
@@ -47,22 +48,24 @@ impl Window {
     /// Fill the switcher and the actions for the list shown.
     pub fn show_task_lists(&self, lists: &[Value], shown: &str, completed: bool) {
         let panels = &self.panels;
-        let menu = gio::Menu::new();
-        let choices = gio::Menu::new();
-        for list in lists {
-            // A mnemonic is not wanted in what the user wrote.
-            let item = gio::MenuItem::new(Some(&list_name(list).replace('_', "__")), None);
-            item.set_action_and_target_value(
-                Some("win.task-list"),
-                Some(&str_of(list, "id").to_variant()),
+        let named: Vec<(String, String)> = lists
+            .iter()
+            .map(|list| (str_of(list, "id"), list_name(list)))
+            .collect();
+        menus::made_as_it_opens(&panels.tasks_switch, move |window| {
+            let list = |(id, name): &(String, String)| {
+                let id = Some(id.to_variant());
+                Item::act(window, "view-list-symbolic", name, "win.task-list", id)
+            };
+            let new = Item::act(
+                window,
+                "list-add-symbolic",
+                t("tasks.newList"),
+                "win.task-list-new",
+                None,
             );
-            choices.append_item(&item);
-        }
-        menu.append_section(None, &choices);
-        let more = gio::Menu::new();
-        more.append(Some(t("tasks.newList")), Some("win.task-list-new"));
-        menu.append_section(None, &more);
-        panels.tasks_switch.set_menu_model(Some(&menu));
+            vec![named.iter().map(list).collect(), vec![new]]
+        });
         panels.task_list_action.set_state(&shown.to_variant());
 
         let list = lists.iter().find(|list| str_of(list, "id") == shown);

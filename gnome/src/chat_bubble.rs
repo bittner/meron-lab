@@ -5,7 +5,7 @@ use super::chat_pane::{Pane, id_of};
 use super::chat_text::{is_safe_link, text_view};
 use super::chats::{self, kind_text, masked_text, message_text, notice_text, or_unknown};
 use super::i18n::{t, tf};
-use super::{Window, ask, label, str_of};
+use super::{Window, ask, label, menus, str_of};
 use adw::prelude::*;
 use chrono::{Local, TimeZone};
 use gtk::{gdk, glib};
@@ -67,6 +67,17 @@ enum Act {
 }
 
 impl Act {
+    fn icon(self) -> &'static str {
+        match self {
+            Act::Reply => "mail-reply-sender-symbolic",
+            Act::Thread => "chat-message-new-symbolic",
+            Act::Forward => "mail-forward-symbolic",
+            Act::Copy => "edit-copy-symbolic",
+            Act::Edit => "document-edit-symbolic",
+            Act::DeleteForMe | Act::DeleteForEveryone | Act::Discard => "user-trash-symbolic",
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Act::Reply => t("chat.actions.reply"),
@@ -558,6 +569,7 @@ impl Pane {
         if let Some(link) = link.filter(|link| is_safe_link(link)) {
             let (weak, url) = (Rc::downgrade(&w), link.to_string());
             choices.push((
+                "web-browser-symbolic",
                 t("chat.actions.openLink"),
                 Rc::new(move || {
                     if let Some(w) = weak.upgrade() {
@@ -567,6 +579,7 @@ impl Pane {
             ));
             let (url, clipboard) = (link.to_string(), card.clipboard());
             choices.push((
+                "insert-link-symbolic",
                 t("chat.actions.copyLinkAddress"),
                 Rc::new(move || clipboard.set_text(&url)),
             ));
@@ -575,6 +588,7 @@ impl Pane {
         for act in acts(|what| self.can(what), self.is_paused(), in_thread, message) {
             let (this, message) = (Rc::downgrade(self), message.clone());
             choices.push((
+                act.icon(),
                 act.name(),
                 Rc::new(move || {
                     if let Some(this) = this.upgrade() {
@@ -595,6 +609,7 @@ impl Pane {
             let (weak, media, id) = (Rc::downgrade(&w), media.clone(), id_of(message));
             let account = self.key.0.clone();
             choices.push((
+                "document-save-symbolic",
                 t("chats.saveFile"),
                 Rc::new(move || {
                     if let Some(w) = weak.upgrade() {
@@ -603,20 +618,16 @@ impl Pane {
                 }),
             ));
         }
+        let reacts = self.can("can_react") && message["state"] == "ok";
+        if choices.is_empty() && !reacts {
+            return;
+        }
         let menu = ask::popover(choices);
         // feature: chat.reactions
-        if self.can("can_react")
-            && message["state"] == "ok"
-            && let Some(items) = menu.child().and_downcast::<gtk::Box>()
-        {
-            items.prepend(&self.reaction_choices(message, &menu));
+        if reacts {
+            menus::put_above(&menu, &self.reaction_choices(message, &menu));
         }
-        let empty = menu
-            .child()
-            .is_none_or(|items| items.first_child().is_none());
-        if !empty {
-            w.popup_over(card, at, &menu);
-        }
+        w.popup_over(card, at, &menu);
     }
 
     fn reaction_choices(self: &Rc<Self>, message: &Value, menu: &gtk::Popover) -> gtk::Box {

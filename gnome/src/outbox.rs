@@ -101,6 +101,16 @@ enum Act {
 }
 
 impl Act {
+    fn icon(self) -> &'static str {
+        match self {
+            Act::SendNow => "meron-send-symbolic",
+            Act::Reschedule => "alarm-symbolic",
+            Act::Restore => "edit-undo-symbolic",
+            Act::Dismiss => "window-close-symbolic",
+            Act::Discard => "user-trash-symbolic",
+        }
+    }
+
     fn method(self) -> &'static str {
         match self {
             Act::SendNow => "scheduled.sendNow",
@@ -443,7 +453,7 @@ impl Window {
                     Act::Dismiss => t("scheduled.dismiss"),
                     Act::Discard => t("scheduled.discardMessage"),
                 };
-                (name, run)
+                (act.icon(), name, run)
             })
             .collect();
         if !choices.is_empty() {
