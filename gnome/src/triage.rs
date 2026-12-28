@@ -780,9 +780,15 @@ impl Window {
                 None => {
                     // Those it could not be done to are let go of too.
                     w.picks.picked.borrow_mut().clear();
-                    match back.is_empty() {
-                        true => w.say(&deed.done(finished)),
-                        false => w.say_with_undo(&deed.done(finished), back),
+                    let done = deed.done(finished);
+                    match back.len() {
+                        0 => w.say(&done),
+                        all if all == finished => w.say_with_undo(&done, back),
+                        // The others are gone for good.
+                        some => {
+                            let undo = t("buttons.undo");
+                            w.say_with_undo(&format!("{done} ({undo}: {some}/{finished})"), back);
+                        }
                     }
                 }
                 Some(err) if finished == 0 => {

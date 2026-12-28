@@ -41,6 +41,8 @@ pub struct Pager {
     /// The list is what this computer has of a search; the servers' answer is
     /// yet to come.
     searching: Cell<bool>,
+    /// They are still to be asked, once the words stand.
+    to_ask: Cell<bool>,
     read_on: RefCell<Option<Box<dyn Fn()>>>,
 }
 
@@ -85,6 +87,7 @@ impl Pager {
             empty: Cell::new(0),
             looking: Cell::new(false),
             searching: Cell::new(false),
+            to_ask: Cell::new(false),
             read_on: RefCell::default(),
         });
         let on = |pager: &Rc<Pager>, run: fn(&Rc<Pager>)| {
@@ -126,6 +129,7 @@ impl Pager {
         self.waits.set(false);
         self.empty.set(0);
         self.searching.set(false);
+        self.to_ask.set(false);
         self.show_foot();
         self.scroll.vadjustment().set_value(0.0);
     }
@@ -134,14 +138,20 @@ impl Pager {
     /// list takes the place of this one meanwhile.
     pub fn search(self: &Rc<Self>, ask: impl FnOnce() + 'static) {
         self.searching.set(true);
+        self.to_ask.set(true);
         self.show_foot();
         let (pager, round) = (Rc::downgrade(self), self.round.get());
         glib::timeout_add_local_once(TYPED, move || {
-            let still = |pager: Rc<Pager>| pager.round.get() == round && pager.is_searching();
+            let still = |pager: Rc<Pager>| pager.round.get() == round && pager.to_ask.get();
             if pager.upgrade().is_some_and(still) {
                 ask();
             }
         });
+    }
+
+    /// The servers are asked now, so not again as the words stand.
+    pub fn asked(&self) {
+        self.to_ask.set(false);
     }
 
     pub fn is_searching(&self) -> bool {
@@ -294,6 +304,12 @@ pub fn is_partial(page: &Value) -> bool {
     let failures = &page["failures"];
     failures.as_array().is_some_and(|all| !all.is_empty())
         || failures.as_object().is_some_and(|all| !all.is_empty())
+}
+
+/// Whether some of the servers a search was to look on couldn't be asked: it
+/// has what is stored here of their mail.
+pub fn is_partial_search(page: &Value) -> bool {
+    page["search_incomplete"] == true || is_partial(page)
 }
 
 /// `list` with the conversations of its next page. One in both is shown once,

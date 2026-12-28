@@ -353,8 +353,7 @@ struct Window {
     under_views: gtk::Box,
     /// The messages whose remote content is shown, until the app is closed.
     revealed: RefCell<std::collections::HashSet<String>>,
-    /// The app's proxy, once read, and what mail loads through, by the
-    /// address of the proxy it goes through.
+    /// The app's proxy, once read, and what mail loads through, by account.
     mail_proxy: RefCell<Option<Value>>,
     /// Whether passwords are kept in a file with its key beside it, for want
     /// of a system keyring.
@@ -379,6 +378,8 @@ struct Window {
     saving: Cell<bool>,
     /// How many messages are on their way out of an editor.
     sends: Cell<u32>,
+    /// How many of those didn't go out after all, and are still open.
+    sends_kept: Cell<u32>,
     /// They are saved, or the user let them go: the window may close.
     leaving: Cell<bool>,
     /// How many times a setting was changed (see `set_pref`).
@@ -462,6 +463,9 @@ struct Window {
     /// The latest load that asked the servers, and the account and folder
     /// whose first sync the list's spinner waits on.
     fetch_started: Cell<u64>,
+    /// The user said to quit without what is typed in forms and notes. Until
+    /// that is done, or something else keeps the app open (see `stay`).
+    may_lose_typed: Cell<bool>,
     awaiting_sync: RefCell<Option<(String, String)>>,
     /// A redraw for changes in the store is waiting to run.
     redraw_queued: Cell<bool>,
@@ -1048,6 +1052,7 @@ impl Window {
             draft_bubbles: RefCell::default(),
             saving: Cell::default(),
             sends: Cell::default(),
+            sends_kept: Cell::default(),
             leaving: Cell::default(),
             pref_writes: Cell::default(),
             mailbox: RefCell::new(Mailbox::Unified),
@@ -1097,6 +1102,7 @@ impl Window {
             calendar_button: calendar.clone(),
             loads_started: Cell::new(0),
             fetch_started: Cell::new(0),
+            may_lose_typed: Cell::new(false),
             awaiting_sync: RefCell::default(),
             load_shown: Cell::new(0),
             redraw_queued: Cell::new(false),
@@ -1124,6 +1130,7 @@ impl Window {
                 w.board.show_reader(false);
             }
         });
+        this.chats.files.set_place(unsent::place(&this.core));
         this.chats.files.read(&this.core.profile.chat_files());
         let w = Rc::downgrade(&this);
         window.connect_close_request(move |_| match w.upgrade() {
@@ -1602,6 +1609,7 @@ impl Window {
             Ok(result) => {
                 let accounts = result["accounts"].as_array().cloned().unwrap_or_default();
                 *self.accounts.borrow_mut() = accounts;
+                self.mail_proxies_changed();
             }
             Err(err) => eprintln!("meron-gnome: account.list: {err}"),
         }
@@ -2021,6 +2029,7 @@ impl Window {
         self.loads_started.set(seq);
         if load == Load::Fetch {
             self.fetch_started.set(seq);
+            self.pager.asked();
         }
         // A new view waits on no sync until its folder says it needs one; an
         // error for the old one mustn't land in it.
@@ -2131,8 +2140,25 @@ impl Window {
             // shows over a redraw from the store. Otherwise a fetch brings
             // mail the later load may have read the store too early for.
             let live_search = load == Load::Fetch && !query.is_empty();
+            // Asked again since, the servers' later answer is the one to show.
+            if live_search && seq < self.fetch_started.get() {
+                return;
+            }
             if live_search {
                 self.pager.searched();
+            }
+            if live_search
+                && more.is_none()
+                && let Err(err) = &result
+            {
+                // What this computer has of it shows, which may still be on
+                // its way.
+                self.say(&because(t("mobile.status.loadFailed"), err));
+                self.load_threads(Load::Quiet);
+                return;
+            }
+            if live_search && result.as_ref().is_ok_and(more::is_partial_search) {
+                self.say(t("threads.searchServerUnavailable"));
             }
             if seq < self.load_shown.get() && !live_search {
                 if let Some(more) = &more {
@@ -2156,10 +2182,7 @@ impl Window {
                     }
                     return;
                 }
-                // What this computer has of it stays.
-                Err(err) if live_search && !self.threads.borrow().is_empty() => {
-                    return self.say(&because(t("mobile.status.loadFailed"), &err));
-                }
+
                 Err(err) => {
                     self.thread_empty.set_title(t("mobile.status.loadFailed"));
                     self.thread_empty.set_description(Some(&i18n::plain(&err)));
@@ -3397,7 +3420,7 @@ impl Window {
                 self.clone().load_badges();
             }
             if board {
-                self.load_board();
+                self.follow_board();
             } else if !searching {
                 // Search results may hold mail found on the servers and not
                 // stored; redrawing from the store would drop it.

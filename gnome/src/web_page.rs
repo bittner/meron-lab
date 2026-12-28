@@ -280,13 +280,17 @@ fn proxy_address(proxy: &Value) -> Option<String> {
     Some(format!("{scheme}://{user}{host}:{port}"))
 }
 
-/// Connect through the app's proxy, if it has one.
+/// Connect through `proxy`, or without one as this computer does, unless an
+/// account is set to connect directly.
 pub fn follow_proxy(session: &webkit::NetworkSession, proxy: &Value) {
     match proxy_address(proxy) {
         Some(address) => session.set_proxy_settings(
             webkit::NetworkProxyMode::Custom,
             Some(&webkit::NetworkProxySettings::new(Some(&address), &[])),
         ),
+        None if proxy["mode"] == "direct" => {
+            session.set_proxy_settings(webkit::NetworkProxyMode::NoProxy, None);
+        }
         None => session.set_proxy_settings(webkit::NetworkProxyMode::Default, None),
     }
 }
@@ -493,22 +497,36 @@ impl Window {
     pub(super) fn mail_session(&self, account: &str) -> webkit::NetworkSession {
         // A server's accounts connect from there; what is loaded here goes
         // the app's own way.
-        let account = self
-            .account(account)
-            .filter(|_| self.server().is_none())
-            .unwrap_or_default();
-        let app = self.mail_proxy.borrow();
-        // Not known: nowhere, rather than around one that is set.
-        let nowhere = json!({ "mode": "http", "host": "127.0.0.1", "port": 9 });
-        let proxy = proxy_of(&account, app.as_ref().unwrap_or(&nowhere));
-        let way = proxy_address(proxy).unwrap_or_default();
+        let of = if self.server().is_none() { account } else { "" };
         let mut sessions = self.mail_sessions.borrow_mut();
-        let session = sessions.entry(way).or_insert_with(|| {
+        let session = sessions.entry(of.to_string()).or_insert_with(|| {
             let session = webkit::NetworkSession::new_ephemeral();
-            follow_proxy(&session, proxy);
+            self.mail_follows_proxy(&session, of);
             session
         });
         session.clone()
+    }
+
+    fn mail_follows_proxy(&self, session: &webkit::NetworkSession, account: &str) {
+        let account = self.account(account).unwrap_or_default();
+        let app = self.mail_proxy.borrow();
+        // Not known: nowhere, rather than around one that is set.
+        let nowhere = json!({ "mode": "http", "host": "127.0.0.1", "port": 9 });
+        follow_proxy(
+            session,
+            proxy_of(&account, app.as_ref().unwrap_or(&nowhere)),
+        );
+    }
+
+    /// The app's proxy or an account's may have changed: mail open already
+    /// goes that way too, as its remote pictures may be asked for yet.
+    pub(super) fn mail_proxies_changed(&self) {
+        for (account, session) in self.mail_sessions.borrow().iter() {
+            // One whose account is gone keeps its way.
+            if account.is_empty() || self.account(account).is_some() {
+                self.mail_follows_proxy(session, account);
+            }
+        }
     }
 
     /// What keeps cookies and storage in `folder`, which only the user may

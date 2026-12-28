@@ -720,6 +720,7 @@ impl Window {
             Rc::new(ReplyBox {
                 place: place.clone(),
                 take: RefCell::default(),
+                chosen: RefCell::default(),
                 answers: RefCell::default(),
                 now: Box::new(now),
                 make: Box::new(move |this, chosen, begun| {
@@ -1717,6 +1718,10 @@ impl Window {
             })
         };
         place.take.replace(Some(take));
+        let (copied, locked) = (added.clone(), Rc::downgrade(&lock));
+        place.chosen.replace(Some(Box::new(move || {
+            !copied.borrow().is_empty() || locked.upgrade().is_some_and(|lock| lock.is_chosen())
+        })));
         let do_send = move |at: Option<i64>| {
             let (Some(button), Some(writing)) = (button.upgrade(), writing.upgrade()) else {
                 return;
@@ -1743,6 +1748,7 @@ impl Window {
             }
             // While it goes out, the reply can't be changed or moved.
             busy.set(true);
+            w.sends.set(w.sends.get() + 1);
             button.set_sensitive(false);
             writing.set_sensitive(false);
             to_full.set_sensitive(false);
@@ -1815,6 +1821,10 @@ impl Window {
                     Err(err) => (draft, Err(because(t("compose.toast.sendFailed"), &err))),
                 };
                 busy.set(false);
+                w.sends.set(w.sends.get() - 1);
+                if result.is_err() {
+                    w.sends_kept.set(w.sends_kept.get() + 1);
+                }
                 writing.set_sensitive(true);
                 to_full.set_sensitive(true);
                 attaching.set_sensitive(true);
@@ -1828,6 +1838,9 @@ impl Window {
                         let ending = {
                             let (w, keeper) = (w.clone(), keeper.clone());
                             keeper.close();
+                            // It is still to leave Drafts, which quitting
+                            // waits for as well.
+                            w.sends.set(w.sends.get() + 1);
                             async move {
                                 if let Err(err) = keeper.end(&turn).await {
                                     let done = if at.is_some() {
@@ -1840,6 +1853,7 @@ impl Window {
                                         &err,
                                     ));
                                 }
+                                w.sends.set(w.sends.get() - 1);
                             }
                         };
                         sending.set_text("");
@@ -2029,6 +2043,8 @@ type MakeReply = Box<dyn Fn(&Rc<ReplyBox>, Option<&Value>, Begun)>;
 struct ReplyBox {
     place: glib::WeakRef<gtk::Box>,
     take: RefCell<Option<Take>>,
+    /// Whether the user chose whom to copy in, or whether to encrypt.
+    chosen: RefCell<Option<Box<dyn Fn() -> bool>>>,
     /// What it answers the conversation with, whom Reply All would add to it
     /// included. None while it answers a message chosen.
     answers: RefCell<Option<Answers>>,
@@ -2056,6 +2072,10 @@ impl ReplyBox {
             return;
         };
         if self.answers.borrow().is_none() || has_unsent_reply(place.upcast_ref()) {
+            return;
+        }
+        // That is about those it goes to now.
+        if self.chosen.borrow().as_ref().is_some_and(|chosen| chosen()) {
             return;
         }
         let now = (self.now)();
@@ -2490,15 +2510,19 @@ impl Window {
             } else {
                 html.clone()
             };
-            let web = self.mail_html_view(&shown, &str_of(message, "account_id"), &fold);
+            let blocked = crate::remote::is_blocked(&shown);
+            let whole = Rc::new(RefCell::new(shown));
+            let account = str_of(message, "account_id");
+            let web = self.mail_html_view(whole.clone(), &account, &fold);
             search.add_page(&web, &id, &fold);
             page = Some(web.clone());
-            if crate::remote::may_load(message) && crate::remote::is_blocked(&shown) {
+            if crate::remote::may_load(message) && blocked {
                 let page = web.downgrade();
                 let html = crate::remote::allowed(&html);
                 remote = Some(self.remote_button(message, move || {
                     if let Some(page) = page.upgrade() {
                         page.load_html(&html, Some(MAIL_BASE));
+                        whole.replace(html.clone());
                     }
                 }));
             }
@@ -2700,10 +2724,11 @@ impl Window {
     }
 
     /// A message's original formatting, as the core cleaned it: no scripts,
-    /// and remote images only where the account allows them.
+    /// and remote images only where the account allows them. `whole` is what
+    /// it loads again should it have to.
     fn mail_html_view(
         self: &Rc<Self>,
-        html: &str,
+        whole: Rc<RefCell<String>>,
         account: &str,
         fold: &FoldBox,
     ) -> webkit::WebView {
@@ -2797,18 +2822,18 @@ impl Window {
             // The message's own menu may take its place.
             false
         });
-        web.load_html(html, Some(MAIL_BASE));
+        web.load_html(&whole.borrow(), Some(MAIL_BASE));
         follow_links_within(&web);
         crate::open_links_outside(&web);
         show_where_links_go(&web);
         // Its process can end by itself, and leaves a still picture. Not for
         // ever, where the mail is what ends it.
-        let (whole, again) = (html.to_string(), Cell::new(2));
+        let again = Cell::new(2);
         web.connect_web_process_terminated(move |web, why| {
             eprintln!("meron-gnome: the process showing a mail ended: {why:?}");
             if again.get() > 0 {
                 again.set(again.get() - 1);
-                web.load_html(&whole, Some(MAIL_BASE));
+                web.load_html(&whole.borrow(), Some(MAIL_BASE));
             }
         });
         // A web view doesn't grow with its page, so it takes the page's height

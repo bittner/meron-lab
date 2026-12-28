@@ -7,7 +7,7 @@ use super::chat_media::MediaView;
 use super::chat_search::ChatSearch;
 use super::chats::{self, ChatKey, Unsent};
 use super::floating::{self, TOOLBAR_COVER};
-use super::i18n::{t, tf};
+use super::i18n::{because, t, tf};
 use super::{Target, Window, ask, label, str_of};
 use adw::prelude::*;
 use chrono::{Datelike, Local, TimeZone};
@@ -513,7 +513,11 @@ impl Pane {
         let Some(w) = self.window() else { return };
         let mut unsent = w.chats.unsent.borrow_mut();
         let mut files = Vec::new();
-        for (file, voice) in w.chats.files.take(&self.draft_key()) {
+        let (left, missing) = w.chats.files.take(&self.draft_key());
+        if let Some(path) = missing.first() {
+            w.say(&because(t("chat.filesNotAttached"), path));
+        }
+        for (file, voice) in left {
             if let Some(voice) = voice {
                 w.chats.voices.borrow_mut().insert(file.path.clone(), voice);
             }

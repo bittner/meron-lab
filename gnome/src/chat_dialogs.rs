@@ -1430,10 +1430,18 @@ impl Window {
         }
         self.close_chat_tabs(id, None);
         let own = format!("{id}:");
+        let mut files = Vec::new();
+        chats.unsent.borrow_mut().retain(|key, unsent| {
+            let kept = !key.starts_with(&own);
+            if !kept {
+                files.append(&mut unsent.files);
+            }
+            kept
+        });
         chats
-            .unsent
-            .borrow_mut()
-            .retain(|key, _| !key.starts_with(&own));
+            .files
+            .forget(&self.core.profile.chat_files(), id, files);
+        self.save_chat_files();
         if *chats.account.borrow() == id {
             chats.account.take();
         }

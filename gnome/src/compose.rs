@@ -667,6 +667,25 @@ impl Window {
             .await
     }
 
+    /// The account it was written in is gone: whether to send it from the one
+    /// that took its place, which the user didn't choose.
+    async fn sure_of_sender(&self, keeper: &Keeper, draft: &Draft) -> bool {
+        if !keeper.is_held() {
+            return true;
+        }
+        let from = match self.account(&draft.account) {
+            Some(account) if draft.from.is_empty() => str_of(&account, "email"),
+            _ => draft.from.clone(),
+        };
+        let from = format!("{}: {from}", t("composer.fields.from"));
+        let (gone, send) = (t("scheduled.orphaned"), t("buttons.send"));
+        let sure = crate::ask::confirm(&self.front(), gone, &from, send, false).await;
+        if sure {
+            keeper.release();
+        }
+        sure
+    }
+
     // feature: compose.send
     /// A new message, in a tab of its own as in Meron, so reading and switching
     /// threads go on while it is open. Whether it opened: with no account to
@@ -812,7 +831,7 @@ impl Window {
             from.upcast_ref(),
             from.upcast_ref(),
         )
-        .set_visible(senders.len() > 1);
+        .set_visible(senders.len() > 1 || opening.keeper.as_ref().is_some_and(|k| k.is_held()));
         row(
             t("composer.fields.to"),
             to.widget().upcast_ref(),
@@ -1197,11 +1216,15 @@ impl Window {
                     let unlock = || {
                         busy.set(false);
                         w.sends.set(w.sends.get() - 1);
+                        w.sends_kept.set(w.sends_kept.get() + 1);
                         attachments.set_locked(false);
                         held.iter().for_each(|widget| widget.set_sensitive(true));
                         send.set_sensitive(true);
                         send_label.set_label(t("buttons.send"));
                     };
+                    if !w.sure_of_sender(&keeper, &draft).await {
+                        return unlock();
+                    }
                     if !w
                         .sure_of_recipients(&[&draft.to, &draft.cc, &draft.bcc])
                         .await
@@ -1344,7 +1367,11 @@ impl Window {
         // Another account signs with its own signature.
         let w = Rc::downgrade(self);
         let buffer = body.buffer();
+        let chosen = Rc::downgrade(&keeper);
         from.connect_selected_notify(move |from| {
+            if let Some(keeper) = chosen.upgrade() {
+                keeper.release();
+            }
             let Some(w) = w.upgrade() else { return };
             let account = &senders[from.selected() as usize].account;
             let next = w.signature_of(account);

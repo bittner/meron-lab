@@ -409,6 +409,12 @@ impl Window {
                     let (Some(page), Some(back)) = (page.upgrade(), back.upgrade()) else {
                         return;
                     };
+                    // Another contact's card is there by now.
+                    if page.root().is_none() {
+                        return;
+                    }
+                    let note = (note_key(&address), typed.clone());
+                    w.panels.note.replace(Some(note));
                     // What had the focus is about to go. Kept in the card, so
                     // that Escape still leaves it.
                     let focus = gtk::prelude::GtkWindowExt::focus(&w.window);
@@ -695,8 +701,7 @@ impl Window {
         all.append(&buttons);
         group.add(&all);
         forms::submit_on_shortcut(&all, &save);
-        let kept = (key.to_string(), typed.clone());
-        self.panels.note.replace(Some(kept));
+
         let (w, key, buffer) = (self.clone(), key.to_string(), field.buffer());
         let left = typed.borrow().clone();
         if let Some(left) = left {

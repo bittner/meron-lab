@@ -46,6 +46,11 @@ pub struct Column {
     /// older mail back over newer.
     loads_started: Cell<u64>,
     load_shown: Cell<u64>,
+    /// The last that asked the servers.
+    fetch_started: Cell<u64>,
+    /// It shows what the servers found of the words typed, which may not be
+    /// stored.
+    live: Cell<bool>,
     /// Asked of the server once, when it was never fetched.
     fetched: Cell<bool>,
 }
@@ -1259,7 +1264,12 @@ impl Window {
         }
         self.look_marked();
         // Search results may hold mail that isn't in the store.
-        if self.on_board() || self.search.text().is_empty() {
+        if self.on_board() {
+            if self.board.marks.is_settled() {
+                self.drop_unfit_cards();
+            }
+            self.clone().follow_board();
+        } else if self.search.text().is_empty() {
             self.clone().reload_quiet();
         } else if self.board.marks.is_settled() {
             self.drop_unfit();
@@ -1269,6 +1279,30 @@ impl Window {
             self.clone().reload_folders();
         }
         self.clone().mail_changed();
+    }
+
+    /// Take off the columns that aren't read again what their filters let
+    /// through no more.
+    fn drop_unfit_cards(self: &Rc<Self>) {
+        let columns = self.board.columns.borrow().clone();
+        for column in columns.iter().filter(|column| column.live.get()) {
+            let (filter, _) = self.column_filter(column);
+            let shown = column.threads.borrow().clone();
+            let fits = |thread: &&Value| filter.passes(thread);
+            let threads: Vec<Value> = shown.iter().filter(fits).cloned().collect();
+            if threads.len() == shown.len() {
+                continue;
+            }
+            // Drawn again, the column would drop the card being dragged.
+            if self.board.carried.borrow().is_some() {
+                self.board.redraw.set(true);
+                continue;
+            }
+            self.show_column_count(column, &threads);
+            let made = self.clone().fill_list(&column.list, &shown, &threads);
+            column.threads.replace(threads);
+            self.carry_cards(column, &made);
+        }
     }
 
     /// Have `threads`, asked for at `since`, look as they were marked.
@@ -1763,6 +1797,8 @@ impl Window {
             minimized: Rc::default(),
             loads_started: Cell::new(0),
             load_shown: Cell::new(0),
+            fetch_started: Cell::new(0),
+            live: Cell::new(false),
             fetched: Cell::new(false),
         });
         self.wire_column_menu(&column, &head);
@@ -2566,6 +2602,15 @@ impl Window {
         }
     }
 
+    /// The store changed: show it, but where it may not have all that was
+    /// found.
+    pub(super) fn follow_board(self: Rc<Self>) {
+        let columns = self.board.columns.borrow().clone();
+        for column in columns.into_iter().filter(|column| !column.live.get()) {
+            self.clone().load_column(column, Load::Quiet);
+        }
+    }
+
     /// Fetch what the columns show from the servers.
     pub(super) fn fetch_board(self: Rc<Self>) {
         let columns = self.board.columns.borrow().clone();
@@ -2668,7 +2713,8 @@ impl Window {
         // Another search or filter makes it another list.
         let asked = Some((query.clone(), filter, attachments));
         if *column.asked.borrow() != asked {
-            column.asked.replace(asked);
+            column.asked.replace(asked.clone());
+            column.live.set(false);
             column.pager.restart();
             if searched
                 && !typed.trim().is_empty()
@@ -2694,7 +2740,12 @@ impl Window {
         let limit = column.pager.limit();
         let seq = column.loads_started.get() + 1;
         column.loads_started.set(seq);
+        if load == Load::Fetch {
+            column.fetch_started.set(seq);
+            column.pager.asked();
+        }
         let since = self.board.marks.now();
+        let was_live = column.live.get();
         glib::spawn_future_local(async move {
             let (method, mut params) = reading(&column.spec, &query, filter.name(), attachments);
             params["refresh"] = json!(load == Load::Fetch);
@@ -2708,7 +2759,16 @@ impl Window {
             // The servers' answer to a search shows over a redraw of what is
             // stored, which has less.
             let live_search = load == Load::Fetch && !query.is_empty();
-            if live_search && board.search.text() == typed {
+            // Another search, filter or column to search makes it another
+            // list, which this says nothing of.
+            let current = board.search.text() == typed
+                && *column.asked.borrow() == asked
+                && self.column_filter(&column) == (filter, attachments);
+            // Asked again since, the servers' later answer is the one to show.
+            if live_search && seq < column.fetch_started.get() {
+                return;
+            }
+            if live_search && current {
                 column.pager.searched();
             }
             let result = match result {
@@ -2717,11 +2777,15 @@ impl Window {
                     if let Some(more) = &more {
                         column.pager.failed(more);
                     }
-                    return self.say(&plain(&err));
+                    self.say(&plain(&err));
+                    // Nothing more comes: what is stored is all there is.
+                    if live_search && more.is_none() && current {
+                        self.load_column(column, Load::Quiet);
+                    }
+                    return;
                 }
             };
-            if board.search.text() != typed || self.column_filter(&column) != (filter, attachments)
-            {
+            if !current {
                 // Nothing if it is another list by now.
                 if let Some(more) = &more {
                     column.pager.end(more);
@@ -2740,7 +2804,13 @@ impl Window {
             {
                 self.clone().load_column(column.clone(), Load::Fetch);
             }
-            if seq < column.load_shown.get() && !live_search {
+            if live_search && super::more::is_partial_search(&result) {
+                self.say(t("threads.searchServerUnavailable"));
+            }
+            // The servers answered while the store was read, which may have
+            // less.
+            let outdone = load == Load::Quiet && column.live.get() && !was_live;
+            if outdone || (seq < column.load_shown.get() && !live_search) {
                 if let Some(more) = &more {
                     column.pager.end(more);
                 }
@@ -2755,6 +2825,11 @@ impl Window {
                 return;
             }
             column.load_shown.set(seq.max(column.load_shown.get()));
+            if more.is_none() {
+                column
+                    .live
+                    .set(live_search && searched && !typed.trim().is_empty());
+            }
             let page = &result[if column.spec.starred() {
                 "items"
             } else {

@@ -27,17 +27,17 @@ impl Default for Trouble {
     }
 }
 
-/// The first account of `accounts` in trouble, and why. One that is paused, or
-/// gone, isn't waited for.
+/// The first account of `accounts` that is `shown` and in trouble, and why. One
+/// that is paused, or gone, isn't waited for.
 fn first<'a>(
     accounts: &'a [Value],
     why: &'a BTreeMap<String, String>,
-    only: Option<&str>,
+    shown: impl Fn(&Value) -> bool,
 ) -> Option<(&'a Value, &'a str)> {
     accounts
         .iter()
         .filter(|account| account["paused"] != true)
-        .filter(|account| only.is_none_or(|only| account["id"] == *only))
+        .filter(|account| shown(account))
         .find_map(|account| Some((account, why.get(&str_of(account, "id"))?.as_str())))
 }
 
@@ -59,7 +59,7 @@ impl Window {
         if before.is_none() && self.on_board() {
             let accounts = self.accounts.borrow();
             let why = self.trouble.why.borrow();
-            if let Some((account, why)) = first(&accounts, &why, Some(&id)) {
+            if let Some((account, why)) = first(&accounts, &why, |one| one["id"] == *id) {
                 self.say(&because(&called(account), &why));
             }
         }
@@ -79,15 +79,12 @@ impl Window {
 
     /// Say it over the list, where it shows mail of an account in trouble.
     pub fn show_trouble(&self) {
-        let only = match &*self.mailbox.borrow() {
-            Mailbox::Account { id, .. } => Some(id.clone()),
-            _ => None,
-        };
+        let alone = matches!(&*self.mailbox.borrow(), Mailbox::Account { .. });
         let (accounts, why) = (self.accounts.borrow(), self.trouble.why.borrow());
         let banner = &self.trouble.banner;
-        match first(&accounts, &why, only.as_deref()) {
+        match first(&accounts, &why, |one| self.lists_mail_of(one)) {
             // One account shown is known by the list's title.
-            Some((_, why)) if only.is_some() => banner.set_title(why),
+            Some((_, why)) if alone => banner.set_title(why),
             Some((account, why)) => banner.set_title(&because(&called(account), &why)),
             None => return banner.set_revealed(false),
         }
@@ -108,9 +105,10 @@ mod tests {
             json!({ "id": "c" }),
         ];
         let why = BTreeMap::from([("a".into(), "x".into()), ("c".into(), "y".to_string())]);
-        assert_eq!(first(&accounts, &why, None), Some((&accounts[2], "y")));
-        assert_eq!(first(&accounts, &why, Some("b")), None);
-        assert_eq!(first(&accounts, &why, Some("a")), None);
-        assert_eq!(first(&[], &why, None), None);
+        let only = |id: &'static str| move |one: &Value| one["id"] == id;
+        assert_eq!(first(&accounts, &why, |_| true), Some((&accounts[2], "y")));
+        assert_eq!(first(&accounts, &why, only("b")), None);
+        assert_eq!(first(&accounts, &why, only("a")), None);
+        assert_eq!(first(&[], &why, |_| true), None);
     }
 }

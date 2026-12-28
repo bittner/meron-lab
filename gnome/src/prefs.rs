@@ -375,6 +375,7 @@ impl Window {
         match self.app_proxy().await {
             Ok(proxy) => {
                 self.mail_proxy.replace(Some(proxy));
+                self.mail_proxies_changed();
             }
             Err(err) => eprintln!("meron-gnome: the proxy: {err}"),
         }

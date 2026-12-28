@@ -95,15 +95,11 @@ impl Window {
                         "platform": "desktop",
                         "app_version": super::app_version(),
                     });
-                    let unsent = &w.core.unsent;
-                    unsent.put_aside(&w.core).await?;
-                    let answer = w.core.call("backup.export", params).await;
-                    unsent.put_back(&w.core).await;
-                    let answer = answer?;
-                    let data = str_of(&answer, "backup");
-                    if data.is_empty() {
+                    let answer = w.core.call("backup.export", params).await?;
+                    let data = super::unsent::left_out(&str_of(&answer, "backup"));
+                    let Some(data) = data else {
                         return Err(t("settings.backup.exportFailed").into());
-                    }
+                    };
                     ask::write_file(&path, data.into_bytes(), true)
                         .await
                         .map_err(|err| because(t("mobile.android.fileSaveFailed"), &err))?;

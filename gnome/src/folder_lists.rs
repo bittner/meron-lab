@@ -49,7 +49,12 @@ impl Window {
                     w.folder_lists.asked.borrow_mut().remove(&id);
                 }
                 if !listed.is_ok_and(|listed| only_inbox(&listed)) {
-                    w.folder_lists.awaited.borrow_mut().remove(&id);
+                    let waited = w.folder_lists.awaited.borrow_mut().remove(&id);
+                    // An empty list may have waited for this alone.
+                    let loading = w.thread_stack.visible_child_name();
+                    if waited && !w.on_board() && loading.as_deref() == Some("loading") {
+                        w.load_threads(Load::Quiet);
+                    }
                 }
             });
         }
@@ -59,10 +64,9 @@ impl Window {
     /// the mail of several accounts.
     pub fn awaits_folders(&self) -> bool {
         let awaited = self.folder_lists.awaited.borrow();
-        self.accounts
-            .borrow()
-            .iter()
-            .any(|one| one["paused"] != true && awaited.contains(&str_of(one, "id")))
+        self.accounts.borrow().iter().any(|one| {
+            one["paused"] != true && self.lists_mail_of(one) && awaited.contains(&str_of(one, "id"))
+        })
     }
 
     /// An account's folders came, or can't: show what is in them.

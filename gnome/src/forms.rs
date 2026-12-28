@@ -15,14 +15,17 @@ use gtk::{gdk, glib};
 /// Whether what is typed in an open form differs from what it opened with.
 type Changed = Rc<dyn Fn() -> bool>;
 
+/// What is in fields, each told by its address.
+type Typed = Vec<(usize, String)>;
+
 thread_local! {
     /// The forms that ask before they are closed.
     static ASKING: RefCell<Vec<(glib::WeakRef<adw::Dialog>, Changed)>> = RefCell::default();
 }
 
-/// What is typed in the fields of `root`, in their order. An empty field says
-/// nothing: one may come with a choice made.
-fn typed_in(root: &gtk::Widget) -> Vec<String> {
+/// What is typed in the fields of `root`, in their order, each with which one
+/// it is in. An empty field says nothing: one may come with a choice made.
+fn typed_in(root: &gtk::Widget) -> Typed {
     let mut typed = Vec::new();
     let mut look = vec![root.clone()];
     while let Some(widget) = look.pop() {
@@ -41,7 +44,7 @@ fn typed_in(root: &gtk::Widget) -> Vec<String> {
             continue;
         };
         if !text.is_empty() {
-            typed.push(text);
+            typed.push((widget.as_ptr() as usize, text));
         }
     }
     typed
@@ -50,7 +53,7 @@ fn typed_in(root: &gtk::Widget) -> Vec<String> {
 /// Have `dialog` ask before Escape or the like closes it with something typed
 /// in `fields` since it was opened. [`adw::Dialog::force_close`] doesn't ask.
 pub fn ask_before_losing(dialog: &adw::Dialog, fields: &impl IsA<gtk::Widget>) {
-    let opened: Rc<RefCell<Option<Vec<String>>>> = Rc::default();
+    let opened: Rc<RefCell<Option<Typed>>> = Rc::default();
     let fields = fields.upcast_ref::<gtk::Widget>().downgrade();
     let changed: Changed = {
         let (opened, fields) = (opened.clone(), fields.clone());
@@ -116,11 +119,6 @@ pub fn any_changed() -> bool {
             .iter()
             .any(|(dialog, changed)| dialog.upgrade().is_some() && changed())
     })
-}
-
-/// Let what is typed in the open forms go.
-pub fn give_up() {
-    ASKING.take();
 }
 
 /// What a key pressed in a form does.

@@ -116,6 +116,19 @@ impl Window {
         views.into_iter().find(|view| str_of(view, "id") == id)
     }
 
+    /// Whether the mail list shows mail of `account`.
+    pub fn lists_mail_of(&self, account: &Value) -> bool {
+        match &*self.mailbox.borrow() {
+            Mailbox::Account { id, .. } => account["id"] == **id,
+            Mailbox::Unified => account["included_in_unified"] != false,
+            Mailbox::View { id, .. } => self.view_of(id).is_some_and(|view| {
+                folders_of(&view)
+                    .iter()
+                    .any(|(of, _)| account["id"] == **of)
+            }),
+        }
+    }
+
     /// The chats a smart folder lists, by where they are from. A search is one
     /// of mail.
     pub fn view_chats(&self, id: &str) -> Vec<Source> {

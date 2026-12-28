@@ -29,12 +29,12 @@ pub struct Unsent {
     /// What was there at the start was read: before, writing would drop it.
     read: Cell<bool>,
     writes: Cell<u64>,
+    /// How many of them go on.
+    writing: Cell<usize>,
     /// The session is ending: what isn't saved stays for the next.
     closing: Cell<bool>,
     /// Left by the last run and not opened yet, as its account can't be used.
     waiting: RefCell<Map<String, Value>>,
-    /// A backup is being made, which it stays out of.
-    aside: Cell<bool>,
 }
 
 impl Default for Unsent {
@@ -44,9 +44,9 @@ impl Default for Unsent {
             all: RefCell::default(),
             read: Cell::default(),
             writes: Cell::default(),
+            writing: Cell::default(),
             closing: Cell::default(),
             waiting: RefCell::default(),
-            aside: Cell::default(),
         }
     }
 }
@@ -66,8 +66,30 @@ impl Unsent {
         };
         if changed {
             let core = core.clone();
-            glib::spawn_future_local(async move { core.unsent.write(&core).await });
+            self.writing.set(self.writing.get() + 1);
+            glib::spawn_future_local(async move {
+                core.unsent.write(&core).await;
+                let writing = &core.unsent.writing;
+                writing.set(writing.get() - 1);
+            });
         }
+    }
+
+    /// Whether what is kept isn't written down yet.
+    pub fn is_writing(&self) -> bool {
+        self.writing.get() > 0
+    }
+
+    /// Note that a send of the draft `id` of `account` may have gone through, for whenever
+    /// it is opened from Drafts, or that it is a draft no longer.
+    pub fn set_unconfirmed(&self, core: &Rc<Core>, account: &str, id: &str, unconfirmed: bool) {
+        let entry = unconfirmed.then(|| json!({ "server": place(core), "unconfirmed": true }));
+        self.keep(core, &unconfirmed_name(&place(core), account, id), entry);
+    }
+
+    pub fn is_unconfirmed(&self, core: &Core, account: &str, id: &str) -> bool {
+        let name = unconfirmed_name(&place(core), account, id);
+        self.all.borrow().contains_key(&name)
     }
 
     /// Keep `entry` until its account can be used, then open it (see
@@ -80,38 +102,45 @@ impl Unsent {
         self.keep(core, &id, Some(entry));
     }
 
+    /// Read what the last run left, unless that is done.
+    async fn read(&self, core: &Core) -> Result<(), String> {
+        if self.read.get() {
+            return Ok(());
+        }
+        let asked = json!({ "keys": [UNSENT] });
+        let kept = core.call_here("app.prefsGet", asked).await?;
+        if self.read.replace(true) {
+            return Ok(());
+        }
+        let kept = kept["prefs"][UNSENT].as_object().cloned();
+        let mut kept = kept.unwrap_or_default();
+        let wanted: Vec<PathBuf> = kept.values().flat_map(files_of).collect();
+        core.profile.clear_draft_files(self.started, &wanted);
+        self.all
+            .borrow_mut()
+            .extend(kept.iter().map(|(id, entry)| (id.clone(), entry.clone())));
+        // Those written with another server open wait for it.
+        let here = place(core);
+        kept.retain(|_, entry| entry["server"] == here && entry["draft"].is_object());
+        self.waiting.borrow_mut().extend(kept);
+        Ok(())
+    }
+
     /// Write it down as it is now.
     pub async fn write(&self, core: &Core) {
-        if !self.read.get() || self.aside.get() {
-            return;
-        }
-        let all = Value::Object(self.all.borrow().clone());
-        if let Err(err) = self.set(core, all).await {
+        if let Err(err) = self.try_write(core).await {
             eprintln!("meron-gnome: cannot keep what isn't sent: {err}");
         }
     }
 
-    async fn set(&self, core: &Core, all: Value) -> Result<Value, String> {
+    pub async fn try_write(&self, core: &Core) -> Result<(), String> {
+        // Else it would take the place of what the last run left.
+        self.read(core).await?;
+        let all = Value::Object(self.all.borrow().clone());
         // Numbered, so the core drops one overtaken by a later one.
         self.writes.set(self.writes.get() + 1);
         let params = json!({ "key": UNSENT, "value": all, "seq": self.writes.get() });
-        core.call_here("app.prefsSet", params).await
-    }
-
-    /// Take it out of the store while a backup is made, which has every
-    /// setting and may be a file anyone can read.
-    pub async fn put_aside(&self, core: &Core) -> Result<(), String> {
-        self.aside.set(true);
-        let taken = self.set(core, json!({})).await;
-        if taken.is_err() {
-            self.aside.set(false);
-        }
-        taken.map(|_| ())
-    }
-
-    pub async fn put_back(&self, core: &Core) {
-        self.aside.set(false);
-        self.write(core).await;
+        core.call_here("app.prefsSet", params).await.map(|_| ())
     }
 
     /// Whether `id` stays for the next start, as the session ends.
@@ -130,32 +159,13 @@ impl Window {
     /// again as they change: one may have to be signed in to first.
     pub async fn open_unsent(self: &Rc<Self>) {
         let unsent = &self.core.unsent;
-        if !unsent.read.get() {
-            let asked = json!({ "keys": [UNSENT] });
-            let Ok(kept) = self.core.call_here("app.prefsGet", asked).await else {
-                return;
-            };
-            if unsent.read.replace(true) {
-                return;
-            }
-            let kept = kept["prefs"][UNSENT].as_object().cloned();
-            let mut kept = kept.unwrap_or_default();
-            let wanted: Vec<PathBuf> = kept.values().flat_map(files_of).collect();
-            let profile = &self.core.profile;
-            profile.clear_draft_files(unsent.started, &wanted);
-            // What was written meanwhile isn't written down yet.
-            let begun = !unsent.all.borrow().is_empty();
-            unsent
-                .all
-                .borrow_mut()
-                .extend(kept.iter().map(|(id, entry)| (id.clone(), entry.clone())));
-            if begun {
-                unsent.write(&self.core).await;
-            }
-            // Those written with another server open wait for it.
-            let here = place(&self.core);
-            kept.retain(|_, entry| entry["server"] == here);
-            unsent.waiting.replace(kept);
+        // What was written before it could be read isn't written down yet.
+        let begun = !unsent.read.get() && !unsent.all.borrow().is_empty();
+        if unsent.read(&self.core).await.is_err() {
+            return;
+        }
+        if begun {
+            unsent.write(&self.core).await;
         }
         let accounts = self.accounts.borrow().clone();
         // Also when they couldn't be read.
@@ -165,22 +175,31 @@ impl Window {
         let (mut opened, mut missing) = (false, None);
         for (id, mut entry) in unsent.waiting.take() {
             let account = str_of(&entry["draft"], "account");
+            // Nothing can be taken out of the Drafts of one that is gone.
+            if let Some(left) = entry["left"].as_array_mut() {
+                left.retain(|copy| accounts.iter().any(|a| a["id"] == copy["account"]));
+            }
             match accounts.iter().find(|a| str_of(a, "id") == account) {
                 Some(account) if !sendable(account) && account["id"] != "local" => {
                     unsent.waiting.borrow_mut().insert(id, entry);
                     continue;
                 }
                 Some(_) => {}
-                // Removed: the text can still go out from another.
+                // Removed: the text can still go out from another, but stays
+                // here until the user says from which.
                 None => {
+                    entry["held"] = json!(true);
                     entry["copy"] = Value::Null;
                     for field in ["account", "from", "in_reply_to", "references"] {
                         entry["draft"][field] = json!("");
                     }
                 }
             }
-            for file in files_of(&entry).into_iter().filter(|file| !file.is_file()) {
+            if let Some(file) = files_of(&entry).into_iter().find(|file| !file.is_file()) {
                 missing.get_or_insert(file.display().to_string());
+                // Its copy in Drafts may still have the file: this becomes
+                // another one.
+                entry["copy"] = Value::Null;
             }
             let keeper = Keeper::again(&self.core, &id, &entry);
             let opening = Opening {
@@ -202,6 +221,26 @@ impl Window {
             self.say(t("mobile.status.restored"));
         }
     }
+}
+
+/// A backup without what isn't sent: it has every setting, and anyone can read
+/// one made without a passphrase. An encrypted one is left whole. None if it is
+/// no backup.
+pub fn left_out(backup: &str) -> Option<String> {
+    let mut read: Value = serde_json::from_str(backup).ok()?;
+    let settings = read
+        .pointer_mut("/data/settings")
+        .and_then(Value::as_object_mut);
+    match settings.and_then(|settings| settings.remove(UNSENT)) {
+        Some(_) => serde_json::to_string_pretty(&read).ok(),
+        None => Some(backup.to_string()),
+    }
+}
+
+/// What the note about the draft with Message-ID `id` is kept as.
+fn unconfirmed_name(place: &str, account: &str, id: &str) -> String {
+    let id = id.trim().trim_start_matches('<').trim_end_matches('>');
+    format!("unconfirmed {place} {account} {id}")
 }
 
 /// The files a kept message goes out with.
@@ -343,6 +382,23 @@ fn read_run(kept: &Value) -> Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_readable_backup_has_none_of_it() {
+        let backup = |settings: Value| {
+            json!({ "encrypted": false, "data": { "settings": settings } }).to_string()
+        };
+        let left = left_out(&backup(
+            json!({ UNSENT: { "a": "secret" }, "theme": "dark" }),
+        ));
+        let left = left.unwrap();
+        assert!(!left.contains("secret") && left.contains("dark"));
+        let without = backup(json!({ "theme": "dark" }));
+        assert_eq!(left_out(&without), Some(without));
+        let sealed = json!({ "encrypted": true, "ciphertext": "x" }).to_string();
+        assert_eq!(left_out(&sealed), Some(sealed));
+        assert_eq!(left_out(""), None);
+    }
 
     #[test]
     fn a_message_comes_back_as_it_was_written() {

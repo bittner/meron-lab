@@ -534,6 +534,7 @@ impl Window {
     /// The user stays after all, with something unsaved. The new version is
     /// in place, for whenever they quit.
     pub fn stay(&self) {
+        self.may_lose_typed.set(false);
         self.quitting.set(false);
         // One already replaced is of no use, and still ends as the app goes.
         self.updates

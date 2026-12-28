@@ -77,6 +77,9 @@ pub struct Keeper {
     ended: Cell<bool>,
     /// It went out, as far as is known: only the server's word is missing.
     unconfirmed: Cell<bool>,
+    /// Its account is gone, and the user hasn't said which other it goes out
+    /// from: until then it isn't put in another's Drafts by itself.
+    held: Cell<bool>,
     /// Copies of a reopened draft's files, removed as this closes.
     files: RefCell<Vec<PathBuf>>,
     /// Holds one token while a save, a send or a discard goes on.
@@ -111,6 +114,7 @@ impl Keeper {
             timer: RefCell::default(),
             ended: Cell::new(false),
             unconfirmed: Cell::new(false),
+            held: Cell::new(false),
             files: RefCell::default(),
             turn: async_channel::bounded(1),
         })
@@ -119,6 +123,8 @@ impl Keeper {
     /// The keeper of a draft already in `account`'s Drafts.
     pub fn of(core: &Rc<Core>, account: &str, id: &str) -> Rc<Keeper> {
         let keeper = Keeper::new(core);
+        let unconfirmed = core.unsent.is_unconfirmed(core, account, id);
+        keeper.unconfirmed.set(unconfirmed);
         keeper.copy.replace(Some(Copy {
             account: account.to_string(),
             id: id.to_string(),
@@ -131,12 +137,17 @@ impl Keeper {
     pub fn again(core: &Rc<Core>, name: &str, entry: &Value) -> Rc<Keeper> {
         let copy = &entry["copy"];
         let keeper = Keeper::named(core, name);
+        keeper.held.set(entry["held"] == true);
+        keeper.unconfirmed.set(entry["unconfirmed"] == true);
+        let read = |copy: &Value| Copy {
+            account: str_of(copy, "account"),
+            id: str_of(copy, "id"),
+        };
         if copy.is_object() {
-            keeper.copy.replace(Some(Copy {
-                account: str_of(copy, "account"),
-                id: str_of(copy, "id"),
-            }));
+            keeper.copy.replace(Some(read(copy)));
         }
+        let left = entry["left"].as_array().into_iter().flatten();
+        keeper.left.replace(left.map(read).collect());
         // Whatever it says is news to Drafts.
         keeper.kept.replace(Some(Draft::default()));
         keeper
@@ -148,6 +159,21 @@ impl Keeper {
             source.remove();
         }
         self.core.unsent.keep(&self.core, &self.name, self.entry());
+        // Drafts has no place for this.
+        if self.unconfirmed.get()
+            && !self.ended.get()
+            && let Some(copy) = self.copy.borrow().as_ref()
+        {
+            let unsent = &self.core.unsent;
+            unsent.set_unconfirmed(&self.core, &copy.account, &copy.id, true);
+        }
+    }
+
+    /// Bring what is kept here up to date now, if that was to come.
+    fn note_now(&self) {
+        if self.noting.borrow().is_some() {
+            self.note();
+        }
     }
 
     /// What `again` takes to go on with it; none when Drafts has it all.
@@ -155,15 +181,27 @@ impl Keeper {
         let written = self.written().filter(|written| {
             !written.blank && Some(&written.draft) != self.kept.borrow().as_ref()
         })?;
-        let copy = self.copy.borrow();
-        let copy = copy
-            .as_ref()
-            .map(|copy| json!({ "account": copy.account, "id": copy.id }));
+        let told = |copy: &Copy| json!({ "account": copy.account, "id": copy.id });
+        let copy = self.copy.borrow().as_ref().map(told);
+        let left: Vec<Value> = self.left.borrow().iter().map(told).collect();
         Some(json!({
             "server": super::unsent::place(&self.core),
             "copy": copy,
+            "left": left,
+            "held": self.held.get(),
+            "unconfirmed": self.unconfirmed.get(),
             "draft": super::unsent::write_draft(&written.draft),
         }))
+    }
+
+    /// Whether the user has yet to choose whom it goes out from.
+    pub fn is_held(&self) -> bool {
+        self.held.get()
+    }
+
+    /// The user chose whom it goes out from.
+    pub fn release(&self) {
+        self.held.set(false);
     }
 
     /// Remove these copies of the draft's files once it is let go.
@@ -181,6 +219,8 @@ impl Keeper {
     pub fn failed_to_go(&self, err: &str) {
         if crate::compose::is_unconfirmed(err) {
             self.unconfirmed.set(true);
+            // A next start has to know as well.
+            self.note();
         }
     }
 
@@ -269,7 +309,9 @@ impl Keeper {
         };
         let files: u64 = written.draft.attachments.iter().map(|f| f.size).sum();
         let pause = if files > LARGE { PAUSE_LARGE } else { PAUSE };
-        self.keep_in(pause);
+        if !self.held.get() {
+            self.keep_in(pause);
+        }
         if self.noting.borrow().is_none() {
             let this = Rc::downgrade(self);
             let source = glib::timeout_add_local_once(NOTED, move || {
@@ -318,6 +360,11 @@ impl Keeper {
         if Some(&written.draft) == self.kept.borrow().as_ref() {
             return Ok(false);
         }
+        if self.held.get() {
+            // It is nowhere but here.
+            self.note();
+            return self.core.unsent.try_write(&self.core).await.map(|()| false);
+        }
         let blank = written.blank;
         let result = self.write(written).await;
         self.note();
@@ -361,6 +408,8 @@ impl Keeper {
                     account: draft.account.clone(),
                     id: id.clone(),
                 }));
+                // Also by the next start, should this one end meanwhile.
+                self.note();
                 id
             }
         };
@@ -390,6 +439,8 @@ impl Keeper {
             };
             let params = json!({ "account": copy.account, "draft_id": copy.id });
             self.core.call("discard_draft", params).await?;
+            let unsent = &self.core.unsent;
+            unsent.set_unconfirmed(&self.core, &copy.account, &copy.id, false);
             self.left.borrow_mut().retain(|left| *left != copy);
         }
     }
@@ -397,15 +448,25 @@ impl Keeper {
     /// The message went out, or is thrown away: take it out of Drafts and
     /// never save it again. For whoever holds the turn already.
     pub async fn end(&self, _turn: &Turn) -> Result<(), String> {
+        self.release();
         self.close();
         self.drop_copies().await
     }
 
     /// Stop keeping the message, its copy staying as it is.
     pub fn close(&self) {
+        // Nowhere but here, it opens again at the next start.
+        let stays = self.held.get();
+        if stays {
+            self.note();
+        }
         self.ended.set(true);
         self.stop_timer();
-        self.note();
+        if stays {
+            self.files.take();
+        } else {
+            self.note();
+        }
         // These hold the fields, which hold this.
         self.read.take();
         self.told.take();
@@ -740,8 +801,7 @@ impl Window {
             let sure = crate::forms::sure_to_lose(&w.window).await;
             w.saving.set(false);
             if sure {
-                crate::forms::give_up();
-                w.panels.note.take();
+                w.may_lose_typed.set(true);
                 w.quit();
             } else {
                 w.stay();
@@ -780,7 +840,9 @@ impl Window {
     /// closes again once everything written is saved.
     pub fn may_quit(self: &Rc<Self>) -> bool {
         if !self.leaving.get() {
-            if crate::forms::any_changed() || self.has_unsaved_note() {
+            if !self.may_lose_typed.get()
+                && (crate::forms::any_changed() || self.has_unsaved_note())
+            {
                 self.ask_then_leave();
                 return false;
             }
@@ -795,14 +857,17 @@ impl Window {
             return false;
         }
         let writings = self.writings.borrow().clone();
-        let writing = writings.iter().any(Writing::needs_care);
+        // What was written and taken back again mustn't be there next time.
+        writings.iter().for_each(|w| w.keeper().note_now());
+        let sending = self.sends.get() > 0;
+        let writing =
+            sending || writings.iter().any(Writing::needs_care) || self.core.unsent.is_writing();
         if self.leaving.get() || (!writing && !self.reactions.held()) {
             return true;
         }
         if self.saving.replace(true) {
             return false;
         }
-        let sending = self.sends.get() > 0;
         self.toasts
             .add_toast(adw::Toast::new(if writing && !sending {
                 t("composer.status.savingDraft")
@@ -818,9 +883,19 @@ impl Window {
         let w = self.clone();
         glib::spawn_future_local(async move {
             // One that didn't go out says why, which is to be read first.
+            let kept = w.sends_kept.get();
             let reacted = w.settle_reactions().await;
+            // One may still ask something, or look for keys.
+            while w.sends.get() > 0 {
+                glib::timeout_future(Duration::from_millis(50)).await;
+            }
+            let sent = w.sends_kept.get() == kept;
+            if !sent {
+                // Quitting from the background, there is no window to say it in.
+                w.window.present();
+            }
             let go = match settle_all(&writings).await {
-                Ok(_) => reacted,
+                Ok(_) => reacted && sent,
                 Err(err) => {
                     // Quitting from the background, there is no window to ask in.
                     w.window.present();

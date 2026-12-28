@@ -301,6 +301,8 @@ pub struct Lock {
     asked: Cell<u64>,
     /// Whether it answers encrypted mail was asked.
     parent_known: Cell<bool>,
+    /// The user put it on or took it off.
+    chosen: Cell<bool>,
     /// Hears when keys change elsewhere.
     watch: RefCell<Option<Told>>,
 }
@@ -330,6 +332,7 @@ impl Lock {
             timer: RefCell::default(),
             asked: Cell::new(0),
             parent_known: Cell::new(false),
+            chosen: Cell::new(false),
             watch: RefCell::default(),
         });
         this.sign.set_icon_name("application-certificate-symbolic");
@@ -372,6 +375,11 @@ impl Lock {
         self.state.borrow().secrecy.clone()
     }
 
+    /// Whether the user put the lock on or took it off.
+    pub fn is_chosen(&self) -> bool {
+        self.chosen.get()
+    }
+
     /// Hear when the lock or the signature changes, and whether by itself
     /// rather than by the user.
     pub fn connect_changed(&self, told: impl Fn(bool) + 'static) {
@@ -386,6 +394,7 @@ impl Lock {
             state.looked = false;
         }
         self.parent_known.set(false);
+        self.chosen.set(false);
         self.check();
     }
 
@@ -594,6 +603,7 @@ impl Lock {
                     let mut state = this.state.borrow_mut();
                     state.secrecy.on = true;
                     state.secrecy.user_off = false;
+                    this.chosen.set(true);
                 }
                 Press::Off | Press::Ask(_) => {
                     if let Press::Ask(why) = press
@@ -611,6 +621,7 @@ impl Lock {
                     let mut state = this.state.borrow_mut();
                     state.secrecy.on = false;
                     state.secrecy.user_off = true;
+                    this.chosen.set(true);
                 }
             }
             this.show();
