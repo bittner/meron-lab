@@ -151,7 +151,7 @@ impl Window {
         }
 
         let open = self.open_thread_id.borrow().clone();
-        let on_board = list.has_css_class("kanban-list");
+        let mixed = self.mixes_accounts(list);
         let mut made = Vec::new();
         let mut selected = false;
         let mut focus = None;
@@ -160,7 +160,7 @@ impl Window {
             let row = match stay[at] {
                 Some(old) => rows[old].clone(),
                 None => {
-                    let row = self.clone().thread_row(thread, on_board);
+                    let row = self.clone().thread_row(thread, mixed);
                     list.insert(&row, at as i32);
                     if anchor.is_some_and(|(top, _)| at < top) {
                         moved += height(&row, width);
@@ -198,11 +198,16 @@ impl Window {
         made
     }
 
+    /// Whether the rows of `list` tell whose they are.
+    fn mixes_accounts(&self, list: &gtk::ListBox) -> bool {
+        list.has_css_class("kanban-list")
+            || !matches!(&*self.mailbox.borrow(), Mailbox::Account { .. })
+    }
+
     /// What rows are drawn by besides their mail: with another of it, all of
     /// them are drawn again.
     fn rows_look(&self, list: &gtk::ListBox) -> String {
-        let mixed = list.has_css_class("kanban-list")
-            || !matches!(&*self.mailbox.borrow(), Mailbox::Account { .. });
+        let mixed = self.mixes_accounts(list);
         let colors: Vec<String> = self
             .accounts
             .borrow()

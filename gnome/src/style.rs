@@ -197,7 +197,8 @@ const CSS: &str = r#"
   margin: 0 8px;
 }
 
-/* Threads sit on the bright view surface, with roomy rounded rows. */
+/* Threads sit on the bright view surface. Chats have roomy rounded rows; a
+   mailbox's are as on the board (see .mailbox-list). */
 .thread-pane {
   background-color: var(--view-bg-color);
 }
@@ -619,8 +620,13 @@ tabbar tabbox.single-tab tab:selected:hover {
 .kanban-list {
   background: none;
 }
-/* Cards as wide as their column, with a faint line between them. */
+/* Rows as wide as their list, with a faint line between them. */
+.mailbox-list {
+  padding: 0;
+}
+.mailbox-list > row,
 .kanban-list > row {
+  margin-bottom: 0;
   border-radius: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 50%, transparent);
   padding: 10px 12px;
@@ -629,7 +635,8 @@ tabbar tabbox.single-tab tab:selected:hover {
   background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
   color: inherit;
 }
-/* The bar in an account's color stands at the column's edge. */
+/* The bar in an account's color stands at the list's edge. */
+.mailbox-list .account-bar,
 .kanban-list .account-bar {
   transform: translateX(-12px);
 }
@@ -1281,8 +1288,9 @@ button.event-chip.event-block.filled:hover {
 .chat-messages {
   padding: 8px 18px 14px;
 }
+/* A bubble's outline is drawn 1px outside it, so this leaves 2px between two. */
 .chat-row {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 .chat-row.first {
   margin-top: 10px;
@@ -1571,6 +1579,7 @@ button.event-chip.filled.starts:dir(rtl) {
   margin-right: 0;
   margin-left: -8px;
 }
+.mailbox-list .account-bar:dir(rtl),
 .kanban-list .account-bar:dir(rtl) {
   transform: translateX(12px);
 }

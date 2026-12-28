@@ -774,7 +774,6 @@ impl Window {
             who: above,
             date: chat["last_date"].as_i64().unwrap_or_default() / 1000,
             unread: unread > 0,
-            actions: None,
             lines: vec![below.upcast()],
             tooltip,
         }

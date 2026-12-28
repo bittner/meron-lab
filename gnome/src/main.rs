@@ -657,6 +657,7 @@ impl Window {
         let search = mail_search.entry.clone();
         let thread_list = gtk::ListBox::new();
         thread_list.add_css_class("thread-list");
+        thread_list.add_css_class("mailbox-list");
         let thread_empty = adw::StatusPage::builder()
             .icon_name("meron-inbox-symbolic")
             .title(t("empty.nothingHereYet"))
@@ -2703,12 +2704,13 @@ impl Window {
         }
     }
 
-    /// A thread: avatar, sender and date, then subject and preview. Hovering
-    /// swaps the date for quick actions, as in Meron's own list.
-    fn thread_row(self: Rc<Self>, thread: &Value, on_board: bool) -> gtk::ListBoxRow {
+    /// A thread: avatar, sender and date, then subject and preview. The same in
+    /// the mailbox's list and on the board, as in Meron; `mixed` where threads
+    /// of several accounts are listed.
+    fn thread_row(self: Rc<Self>, thread: &Value, mixed: bool) -> gtk::ListBoxRow {
         if chat_sources::is_chat(thread) {
-            let card = self.chat_card(thread, false, if on_board { 40 } else { 44 });
-            return self.card_row(thread, card, on_board);
+            let card = self.chat_card(thread, false, 40);
+            return self.card_row(thread, card, mixed);
         }
         let sender = thread_name(thread);
         let unread = thread["unread_count"].as_u64().unwrap_or(0);
@@ -2718,7 +2720,7 @@ impl Window {
             || thread["has_starred_items"].as_bool().unwrap_or(false);
         let bold: &[&str] = if unread > 0 { &["unread"] } else { &["read"] };
 
-        let avatar = crate::avatar::new(if on_board { 40 } else { 44 }, Some(&sender), true);
+        let avatar = crate::avatar::new(40, Some(&sender), true);
         if !is_feed_thread(thread) {
             self.picture(&avatar, &str_of(thread, "from_addr"));
         }
@@ -2727,9 +2729,9 @@ impl Window {
         name.add_css_class("row-name");
         let who = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         who.append(&name);
-        // On a card, how many messages the conversation has, once answered.
+        // How many messages the conversation has, once answered.
         let messages = thread["message_count"].as_u64().unwrap_or(0);
-        if on_board && messages > 1 {
+        if messages > 1 {
             who.append(&label(&messages.to_string(), &["caption", "dim-label"]));
         }
         let subject_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -2750,7 +2752,7 @@ impl Window {
         let whole = str_of(thread, "preview");
         let (line, preview) = if !is_feed {
             (str_of(thread, "subject"), whole.as_str())
-        } else if let Some((title, text)) = whole.split_once(" - ").filter(|_| on_board) {
+        } else if let Some((title, text)) = whole.split_once(" - ") {
             // The core joins the post's title and text like this.
             (title.to_string(), text)
         } else {
@@ -2763,8 +2765,8 @@ impl Window {
         subject_line.append(&subject);
         let preview = boards::one_line(preview);
         let previewed = !preview.is_empty();
-        // A card without a line for it has the preview after its subject.
-        if on_board && previewed && !self.prefs.preview_line() {
+        // Without a line for it, the preview is after the subject.
+        if previewed && !self.prefs.preview_line() {
             let start = subject.label().len() as u32;
             subject.set_label(&format!("{} - {preview}", subject.label()));
             let looks = gtk::pango::AttrList::new();
@@ -2779,14 +2781,11 @@ impl Window {
         let tags = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for tag in mail_actions::tags_on(std::slice::from_ref(thread))
             .iter()
-            .take(if on_board { 3 } else { 2 })
+            .take(3)
         {
             tags.append(&mail_actions::tag_pill(tag));
         }
         let tagged = tags.first_child().is_some();
-        if tagged && !on_board {
-            subject_line.append(&tags);
-        }
         if unread > 0 {
             let badge = gtk::Label::new(Some(&unread.to_string()));
             badge.add_css_class("count-badge");
@@ -2794,44 +2793,11 @@ impl Window {
             subject_line.append(&badge);
         }
 
-        // On a card, these are in its menu only, as mail's are.
-        let actions = (is_feed && !on_board).then(|| {
-            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            for (icon, tooltip, mark) in [
-                if unread > 0 {
-                    let text = t("notification.actionMarkRead");
-                    ("meron-mail-read-symbolic", text, marks::Mark::Read(true))
-                } else {
-                    let text = t("threads.actions.markAsUnread");
-                    ("mail-unread-symbolic", text, marks::Mark::Read(false))
-                },
-                if starred {
-                    let text = t("chat.unstar");
-                    ("starred-symbolic", text, marks::Mark::Star(false))
-                } else {
-                    let text = t("chat.star");
-                    ("non-starred-symbolic", text, marks::Mark::Star(true))
-                },
-            ] {
-                let button = gtk::Button::from_icon_name(icon);
-                button.set_tooltip_text(Some(tooltip));
-                button.add_css_class("flat");
-                button.add_css_class("circular");
-                let (w, of) = (Rc::downgrade(&self), thread.clone());
-                button.connect_clicked(move |_| {
-                    if let Some(w) = w.upgrade() {
-                        w.mark_thread(&of, mark);
-                    }
-                });
-                actions.append(&button);
-            }
-            actions
-        });
         let mut lines: Vec<gtk::Widget> = vec![subject_line.upcast()];
         if self.prefs.preview_line() && previewed {
             lines.push(label(&preview, &["caption", "dim-label"]).upcast());
         }
-        if tagged && on_board {
+        if tagged {
             lines.push(tags.upcast());
         }
         if let Some(chips) = attachments::row_chips(thread) {
@@ -2842,11 +2808,10 @@ impl Window {
             who,
             date: thread["date"].as_i64().unwrap_or(0),
             unread: unread > 0,
-            actions,
             lines,
             tooltip: None,
         };
-        let row = self.card_row(thread, card, on_board);
+        let row = self.card_row(thread, card, mixed);
         // What the looks of the row say, for who can't see them.
         let mut says = Vec::new();
         if unread > 0 {
@@ -2866,8 +2831,7 @@ impl Window {
 
     /// The row of a list, or the card on the board, of anything that opens as
     /// a conversation: mail, a feed or a chat.
-    fn card_row(self: Rc<Self>, thread: &Value, card: Card, on_board: bool) -> gtk::ListBoxRow {
-        // The date, or on hover, actions for the thread.
+    fn card_row(self: Rc<Self>, thread: &Value, card: Card, mixed: bool) -> gtk::ListBoxRow {
         let date = label(
             &if card.date > 0 {
                 short_date(card.date)
@@ -2880,17 +2844,12 @@ impl Window {
         if card.unread {
             date.add_css_class("accent");
         }
-        let corner = gtk::Stack::builder()
-            .transition_type(gtk::StackTransitionType::Crossfade)
-            .hhomogeneous(false)
-            .valign(gtk::Align::Start)
-            .build();
-        corner.add_named(&date, Some("date"));
+        date.set_valign(gtk::Align::Start);
 
         card.who.set_hexpand(true);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         top.append(&card.who);
-        top.append(&corner);
+        top.append(&date);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_hexpand(true);
         text.set_valign(gtk::Align::Center);
@@ -2899,14 +2858,13 @@ impl Window {
             text.append(line);
         }
 
-        let row_box = gtk::Box::new(gtk::Orientation::Horizontal, if on_board { 10 } else { 12 });
+        let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         if self.prefs.avatars() {
             card.avatar.set_valign(gtk::Align::Start);
             row_box.append(&card.avatar);
         }
         row_box.append(&text);
         // In a list of several accounts, whose it is.
-        let mixed = on_board || !matches!(&*self.mailbox.borrow(), Mailbox::Account { .. });
         let content = if mixed {
             self.with_account_bar(&row_box, &str_of(thread, "account_id"))
         } else {
@@ -2923,14 +2881,6 @@ impl Window {
             opener.clone().open_thread(opened.clone(), Target::NewTab);
         });
         row.add_controller(click);
-        if let Some(actions) = &card.actions {
-            corner.add_named(actions, Some("actions"));
-            let hover = gtk::EventControllerMotion::new();
-            let shown = corner.clone();
-            hover.connect_enter(move |_, _, _| shown.set_visible_child_name("actions"));
-            hover.connect_leave(move |_| corner.set_visible_child_name("date"));
-            row.add_controller(hover);
-        }
         row
     }
 
@@ -4360,8 +4310,6 @@ pub struct Card {
     /// In seconds; 0 for none.
     pub date: i64,
     pub unread: bool,
-    /// In the date's place while the pointer is over it.
-    pub actions: Option<gtk::Box>,
     /// What is below the name.
     pub lines: Vec<gtk::Widget>,
     pub tooltip: Option<String>,

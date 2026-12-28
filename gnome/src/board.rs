@@ -595,6 +595,7 @@ impl Board {
         if let Some(view) = columns_scroll.child().and_downcast::<gtk::Viewport>() {
             view.set_scroll_to_focus(false);
         }
+        scroll_sideways_with_shift(&columns_scroll);
 
         let behind = gtk::Overlay::new();
         behind.set_vexpand(true);
@@ -2894,6 +2895,36 @@ impl Window {
             self.carry_cards(&column, &made);
         });
     }
+}
+
+/// The wheel with Shift held moves the board sideways, wherever the pointer
+/// is. GTK does so by itself only beside the columns: a list that scrolls up
+/// and down keeps the event, though it has nowhere to go sideways.
+fn scroll_sideways_with_shift(scroll: &gtk::ScrolledWindow) {
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let scrolls = scroll.downgrade();
+    wheel.connect_scroll(move |wheel, _, dy| {
+        let shift = gtk::gdk::ModifierType::SHIFT_MASK;
+        let Some(scroll) = scrolls.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let across = scroll.hadjustment();
+        // A board that fits leaves it to what is in the columns.
+        if !wheel.current_event_state().contains(shift)
+            || across.upper() - across.lower() <= across.page_size()
+        {
+            return glib::Propagation::Proceed;
+        }
+        // As far as GTK's own scrolling goes.
+        let step = match wheel.unit() {
+            gtk::gdk::ScrollUnit::Wheel => across.page_size().powf(2.0 / 3.0),
+            _ => 2.5,
+        };
+        across.set_value(across.value() + dy * step);
+        glib::Propagation::Stop
+    });
+    scroll.add_controller(wheel);
 }
 
 #[cfg(test)]
