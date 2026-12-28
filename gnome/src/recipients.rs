@@ -11,6 +11,9 @@ use std::time::Duration;
 
 const SHOWN: usize = 8;
 
+/// Takes the text with the suggestion chosen in it, in place of what was typed.
+pub type Accept = Box<dyn Fn(&str)>;
+
 /// Where the recipient being typed at `cursor` begins and ends, in
 /// characters: between the commas around it, but not one inside a quoted name.
 fn token_at(text: &str, cursor: usize) -> (usize, usize) {
@@ -89,11 +92,13 @@ fn offered(people: Vec<Value>, query: &str) -> Vec<Value> {
 impl Window {
     // feature: compose.recipients
     /// Suggest people as `entry` is typed in. `account` names the one that
-    /// the message goes out from.
+    /// the message goes out from. `accept` takes the one chosen, where the
+    /// entry has more to it than its text.
     pub fn suggest_recipients(
         self: &Rc<Self>,
         entry: &(impl IsA<gtk::Editable> + IsA<gtk::Widget>),
         account: impl Fn() -> String + 'static,
+        accept: Option<Accept>,
     ) {
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Browse)
@@ -127,9 +132,13 @@ impl Window {
                 let cursor = entry.position().max(0) as usize;
                 let (text, at) = complete(&entry.text(), cursor, &recipient);
                 quiet.set(true);
-                entry.set_text(&text);
+                if let Some(accept) = &accept {
+                    accept(&text);
+                } else {
+                    entry.set_text(&text);
+                    entry.set_position(at as i32);
+                }
                 quiet.set(false);
-                entry.set_position(at as i32);
                 popover.popdown();
             })
         };

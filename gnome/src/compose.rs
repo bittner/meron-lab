@@ -2,7 +2,7 @@
 //! conversation the way Meron picks it, and what the core's `send` takes.
 
 use super::attachments::{Attached, Attachments};
-use super::chips::Chips;
+use super::chips::{Chips, Fields};
 use super::drafts::{Keeper, Saved, Writing, Written};
 use super::i18n::{because, send_with, t, tf};
 use super::lock::{Guard, Lock, Route, Secrecy};
@@ -646,7 +646,9 @@ impl Window {
         });
         from.set_factory(Some(&shortened));
 
-        let [to, cc, bcc] = [&draft.to, &draft.cc, &draft.bcc].map(|list| Chips::new(list));
+        let together = Rc::<Fields>::default();
+        let [to, cc, bcc] =
+            [&draft.to, &draft.cc, &draft.bcc].map(|list| Chips::new(list, &together));
         let subject = gtk::Entry::builder().has_frame(false).hexpand(true).build();
         let copies = gtk::ToggleButton::builder()
             .valign(gtk::Align::Start)
@@ -722,6 +724,51 @@ impl Window {
                 .sync_create()
                 .build();
         }
+        // Cc and Bcc open for a chip being dragged, to fold away again if it
+        // went elsewhere. After the drag has begun or ended, not amid it.
+        let opened = Rc::new(Cell::new(false));
+        let copying = copies.downgrade();
+        let copied = [Rc::downgrade(&cc), Rc::downgrade(&bcc)];
+        // Somebody undone back into Cc and Bcc hidden as empty would be left
+        // out of the message unseen. Hidden with somebody in them, they were
+        // left out on purpose.
+        let was_empty = Rc::new(Cell::new(draft.cc.is_empty() && draft.bcc.is_empty()));
+        for field in [&cc, &bcc] {
+            let (copies, was_empty) = (copies.downgrade(), was_empty.clone());
+            let copied = [Rc::downgrade(&cc), Rc::downgrade(&bcc)];
+            field.connect_changed(move || {
+                let empty = copied
+                    .iter()
+                    .all(|field| field.upgrade().is_none_or(|field| field.text().is_empty()));
+                if was_empty.replace(empty)
+                    && !empty
+                    && let Some(copies) = copies.upgrade()
+                {
+                    copies.set_active(true);
+                }
+            });
+        }
+        together.connect(move |begins| {
+            let (opened, copying, copied) = (opened.clone(), copying.clone(), copied.clone());
+            glib::idle_add_local_once(move || {
+                let Some(copies) = copying.upgrade() else {
+                    return;
+                };
+                let empty = copied
+                    .iter()
+                    .all(|field| field.upgrade().is_none_or(|field| field.text().is_empty()));
+                if begins {
+                    // Anyone in them while hidden is left out of the message,
+                    // and a drag mustn't bring them back in.
+                    if empty && !copies.is_active() {
+                        opened.set(true);
+                        copies.set_active(true);
+                    }
+                } else if opened.take() && empty {
+                    copies.set_active(false);
+                }
+            });
+        });
         row(
             t("composer.fields.subject"),
             subject.upcast_ref(),
@@ -849,12 +896,19 @@ impl Window {
 
         for field in [&to, &cc, &bcc] {
             let (from, senders) = (from.downgrade(), senders.clone());
-            self.suggest_recipients(&field.entry, move || {
+            let taking = Rc::downgrade(field);
+            let accept: crate::recipients::Accept = Box::new(move |text| {
+                if let Some(field) = taking.upgrade() {
+                    field.accept(text);
+                }
+            });
+            let account = move || {
                 from.upgrade()
                     .and_then(|from| senders.get(from.selected() as usize))
                     .map(|sender| sender.account.clone())
                     .unwrap_or_default()
-            });
+            };
+            self.suggest_recipients(&field.entry, account, Some(accept));
         }
 
         // The tab is named after the subject as it is typed, as in Meron.

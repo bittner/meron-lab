@@ -444,6 +444,25 @@ tabbar tabbox.single-tab tab:selected:hover {
   border-color: var(--accent-bg-color);
   background-color: color-mix(in srgb, var(--accent-bg-color) 25%, transparent);
 }
+.recipient-chip.dragging {
+  opacity: 0.4;
+}
+.compose-field scrolledwindow:drop(active) {
+  box-shadow: none;
+}
+.compose-field scrolledwindow.drop-here {
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 8%, transparent);
+}
+/* Where a dragged chip would land, in the gap between two. */
+.recipient-chip.drop-before:dir(ltr),
+.recipient-chip.drop-after:dir(rtl) {
+  box-shadow: -3px 0 var(--accent-bg-color);
+}
+.recipient-chip.drop-after:dir(ltr),
+.recipient-chip.drop-before:dir(rtl) {
+  box-shadow: 3px 0 var(--accent-bg-color);
+}
 .recipient-chip > button {
   -gtk-icon-size: 12px;
   min-width: 20px;

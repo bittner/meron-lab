@@ -1578,7 +1578,7 @@ impl Editor {
             entry.add_suffix(&remove);
             if action == "forward" {
                 entry.set_tooltip_text(Some(t("rules.forwardHint")));
-                self.w.suggest_recipients(&entry, String::new);
+                self.w.suggest_recipients(&entry, String::new, None);
             }
             let this = Rc::downgrade(self);
             entry.connect_changed(move |entry| {
