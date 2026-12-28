@@ -35,7 +35,17 @@ enum State {
     Downloading,
     Ready,
     Installing,
+    /// The check failed.
     Failed,
+    /// The download failed, and can be started again.
+    DownloadFailed,
+}
+
+impl State {
+    /// Stays as it is while a check runs, and after one that tells nothing new.
+    fn outlasts_check(self) -> bool {
+        matches!(self, State::Ready | State::DownloadFailed)
+    }
 }
 
 pub struct Updates {
@@ -50,6 +60,8 @@ pub struct Updates {
     version: RefCell<String>,
     asset: RefCell<Option<Asset>>,
     downloaded: Cell<u64>,
+    /// Counts the downloads started. One outdates a check that runs.
+    downloads: Cell<u64>,
     payload: RefCell<Option<PathBuf>>,
     error: RefCell<String>,
     /// Installed, and to be started as this one ends.
@@ -138,6 +150,7 @@ impl Updates {
             version: RefCell::default(),
             asset: RefCell::default(),
             downloaded: Cell::default(),
+            downloads: Cell::default(),
             payload: RefCell::default(),
             error: RefCell::default(),
             restart: Cell::default(),
@@ -221,7 +234,7 @@ fn title(state: State, version: &str, failed: bool) -> String {
         State::Ready if failed => t("updates.failed").into(),
         State::Ready => tf("updates.ready", &[("version", &version)]),
         State::Installing => t("updates.installing").into(),
-        State::Failed => t("updates.failed").into(),
+        State::Failed | State::DownloadFailed => t("updates.failed").into(),
     }
 }
 
@@ -231,14 +244,27 @@ fn choice(state: State) -> Option<&'static str> {
         State::Idle => Some(t("updates.check")),
         State::Available => Some(t("updates.download")),
         State::Ready => Some(t("updates.restartAndInstall")),
-        State::Failed => Some(t("updates.retry")),
+        State::Failed | State::DownloadFailed => Some(t("updates.retry")),
         State::Checking | State::Downloading | State::Installing => None,
     }
 }
 
-/// Only for a release that wasn't dismissed, and with something to do.
+/// Only for a release that wasn't dismissed, from when it is offered until it
+/// is installed. A failed check is not worth a banner, a failed download is.
 fn announced(state: State, version: &str, dismissed: Option<&str>) -> bool {
-    matches!(state, State::Available | State::Ready) && dismissed != Some(version)
+    matches!(
+        state,
+        State::Available
+            | State::Downloading
+            | State::DownloadFailed
+            | State::Ready
+            | State::Installing
+    ) && dismissed != Some(version)
+}
+
+/// How much of a download is there, in percent.
+fn percent(had: u64, size: u64) -> u64 {
+    had.min(size) * 100 / size.max(1)
 }
 
 fn release_page(version: &str) -> String {
@@ -314,7 +340,7 @@ impl Window {
     fn go_on_updating(self: &Rc<Self>) {
         match self.updates.state.get() {
             State::Idle | State::Failed => self.check_for_update(),
-            State::Available => self.download_update(),
+            State::Available | State::DownloadFailed => self.download_update(),
             State::Ready => self.install_update(),
             State::Checking | State::Downloading | State::Installing => {}
         }
@@ -360,8 +386,10 @@ impl Window {
             return;
         }
         u.checking.set(true);
-        // One that is ready stays so, whatever comes of this.
-        if u.state.get() != State::Ready {
+        let downloads = u.downloads.get();
+        // One that is ready stays so, whatever comes of this, and a download
+        // that failed can still be tried again.
+        if !u.state.get().outlasts_check() {
             self.set_update_state(State::Checking, "");
         }
         let w = self.clone();
@@ -370,18 +398,21 @@ impl Window {
             let u = &w.updates;
             u.checking.set(false);
             let state = u.state.get();
-            if !matches!(state, State::Checking | State::Ready) {
+            // A download tried again meanwhile asked for the release itself,
+            // and later than this.
+            let outdated = u.downloads.get() != downloads;
+            if outdated || (state != State::Checking && !state.outlasts_check()) {
                 return;
             }
             let (version, asset) = match found {
                 Ok(found) => found,
-                Err(_) if state == State::Ready => return,
+                Err(_) if state.outlasts_check() => return,
                 Err(err) => return w.set_update_state(State::Failed, &err),
             };
             let newer = is_newer(&version, VERSION);
             u.version.replace(version);
             let asset = asset.filter(|_| newer);
-            if state == State::Ready && asset.is_some() && asset == *u.asset.borrow() {
+            if state.outlasts_check() && asset.is_some() && asset == *u.asset.borrow() {
                 return w.show_update_state();
             }
             u.payload.replace(None);
@@ -413,13 +444,29 @@ impl Window {
     }
 
     fn download_update(self: &Rc<Self>) {
-        let Some(asset) = self.updates.asset.borrow().clone() else {
+        let u = &self.updates;
+        let known = u.asset.borrow().clone();
+        let (Some(mut asset), Some(channel)) = (known, u.channel().cloned()) else {
             return;
         };
+        let again = u.state.get() == State::DownloadFailed;
+        u.downloads.set(u.downloads.get() + 1);
         self.updates.downloaded.set(0);
         self.set_update_state(State::Downloading, "");
         let w = self.clone();
         glib::spawn_future_local(async move {
+            // The file that failed may have been replaced or withdrawn since.
+            // Without an answer, the known one is tried again.
+            if again && let Ok((version, offer)) = w.latest_release(channel.kind()).await {
+                let offer = offer.filter(|_| is_newer(&version, VERSION));
+                w.updates.version.replace(version);
+                w.updates.asset.replace(offer.clone());
+                let Some(offer) = offer else {
+                    return w.set_update_state(State::Idle, "");
+                };
+                asset = offer;
+                w.show_update_state();
+            }
             match w.download(&asset).await {
                 Ok(payload) => {
                     w.updates.payload.replace(Some(payload));
@@ -427,7 +474,7 @@ impl Window {
                 }
                 Err(err) => {
                     let _ = std::fs::remove_dir_all(w.core.profile.updates());
-                    w.set_update_state(State::Failed, &err);
+                    w.set_update_state(State::DownloadFailed, &err);
                 }
             }
         });
@@ -595,10 +642,18 @@ impl Window {
         let title = title(state, &version, !error.is_empty());
         let dismissed = self.here.get(DISMISSED_UPDATE);
         let announced = announced(state, &version, dismissed.as_str());
+        let size = u.asset.borrow().as_ref().map_or(0, |asset| asset.size);
+        let downloading = state == State::Downloading;
         // It leaves with what it said.
         if announced {
-            u.banner.text.set_label(&title);
-            u.banner.text.set_tooltip_text(Some(&title));
+            let text = if downloading {
+                format!("{title} {}%", percent(u.downloaded.get(), size))
+            } else {
+                title.clone()
+            };
+            u.banner.text.set_label(&text);
+            u.banner.text.set_tooltip_text(Some(&text));
+            u.banner.go.set_visible(choice(state).is_some());
             u.banner.go.set_label(choice(state).unwrap_or_default());
         }
         u.banner.root.set_reveal_child(announced);
@@ -618,8 +673,6 @@ impl Window {
             return;
         }
         page.row.set_title(&title);
-        let size = u.asset.borrow().as_ref().map_or(0, |asset| asset.size);
-        let downloading = state == State::Downloading;
         page.row.set_subtitle(&if downloading {
             let had = glib::format_size(u.downloaded.get());
             format!("{had} / {}", glib::format_size(size))
@@ -642,7 +695,7 @@ impl Window {
         page.error.set_label(&error);
         page.by_hand.set_visible(matches!(
             state,
-            State::Failed | State::Ready | State::Installing
+            State::Failed | State::DownloadFailed | State::Ready | State::Installing
         ));
     }
 }
@@ -652,13 +705,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_banner_waits_for_something_to_do() {
-        assert!(announced(State::Available, "0.6.1", None));
+    fn a_banner_stays_from_the_offer_to_the_install() {
+        for state in [
+            State::Available,
+            State::Downloading,
+            State::DownloadFailed,
+            State::Ready,
+            State::Installing,
+        ] {
+            assert!(announced(state, "0.6.1", None), "{state:?}");
+        }
         assert!(announced(State::Ready, "0.6.1", Some("0.6.0")));
         assert!(!announced(State::Available, "0.6.1", Some("0.6.1")));
-        for state in [State::Idle, State::Checking, State::Downloading] {
+        for state in [State::Idle, State::Checking, State::Failed] {
             assert!(!announced(state, "0.6.1", None), "{state:?}");
         }
+    }
+
+    #[test]
+    fn a_download_is_told_in_percent() {
+        assert_eq!(percent(0, 0), 0);
+        assert_eq!(percent(1, 3), 33);
+        assert_eq!(percent(3, 3), 100);
     }
 
     #[test]
