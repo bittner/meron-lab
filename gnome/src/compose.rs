@@ -2,6 +2,7 @@
 //! conversation the way Meron picks it, and what the core's `send` takes.
 
 use super::attachments::{Attached, Attachments};
+use super::chips::Chips;
 use super::drafts::{Keeper, Saved, Writing, Written};
 use super::i18n::{because, send_with, t, tf};
 use super::lock::{Guard, Lock, Route, Secrecy};
@@ -252,7 +253,7 @@ pub fn cc_with(cc: &str, added: &[String]) -> String {
 }
 
 /// Whether `text` is an address and nothing else.
-fn is_bare_address(text: &str) -> bool {
+pub fn is_bare_address(text: &str) -> bool {
     let odd = |char: char| char.is_whitespace() || "<>,;\"\\".contains(char);
     text.split_once('@').is_some_and(|(user, domain)| {
         !user.is_empty() && !domain.is_empty() && !domain.contains('@') && !text.contains(odd)
@@ -645,17 +646,10 @@ impl Window {
         });
         from.set_factory(Some(&shortened));
 
-        let field = |text: &str| {
-            gtk::Entry::builder()
-                .text(text)
-                .has_frame(false)
-                .hexpand(true)
-                .build()
-        };
-        let (to, cc, bcc) = (field(&draft.to), field(&draft.cc), field(&draft.bcc));
-        let subject = field("");
+        let [to, cc, bcc] = [&draft.to, &draft.cc, &draft.bcc].map(|list| Chips::new(list));
+        let subject = gtk::Entry::builder().has_frame(false).hexpand(true).build();
         let copies = gtk::ToggleButton::builder()
-            .valign(gtk::Align::Center)
+            .valign(gtk::Align::Start)
             .active(!draft.cc.is_empty() || !draft.bcc.is_empty())
             .css_classes(["flat", "compose-copies"])
             .build();
@@ -675,14 +669,16 @@ impl Window {
         let fields = gtk::Box::new(gtk::Orientation::Vertical, 0);
         fields.add_css_class("compose-fields");
         let names_column = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
-        let row = |name: &str, field: &gtk::Widget| {
+        // `typed` is the part of `field` that takes the keyboard.
+        let row = |name: &str, field: &gtk::Widget, typed: &gtk::Widget| {
             let name_label = super::label(name, &["dim-label"]);
             name_label.set_ellipsize(gtk::pango::EllipsizeMode::None);
             names_column.add_widget(&name_label);
-            field.update_property(&[gtk::accessible::Property::Label(name)]);
+            name_label.set_valign(gtk::Align::Start);
+            typed.update_property(&[gtk::accessible::Property::Label(name)]);
             // A press on the name goes to what it names.
             let press = gtk::GestureClick::new();
-            let named = field.downgrade();
+            let named = typed.downgrade();
             press.connect_released(move |_, _, _, _| {
                 if let Some(field) = named.upgrade() {
                     field.grab_focus();
@@ -697,18 +693,40 @@ impl Window {
             row
         };
         // Nothing to choose with one address to send from.
-        row(t("composer.fields.from"), from.upcast_ref()).set_visible(senders.len() > 1);
-        row(t("composer.fields.to"), to.upcast_ref()).append(&copies);
+        row(
+            t("composer.fields.from"),
+            from.upcast_ref(),
+            from.upcast_ref(),
+        )
+        .set_visible(senders.len() > 1);
+        row(
+            t("composer.fields.to"),
+            to.widget().upcast_ref(),
+            to.entry.upcast_ref(),
+        )
+        .append(&copies);
         for copy_row in [
-            row(t("composer.fields.cc"), cc.upcast_ref()),
-            row(t("composer.fields.bcc"), bcc.upcast_ref()),
+            row(
+                t("composer.fields.cc"),
+                cc.widget().upcast_ref(),
+                cc.entry.upcast_ref(),
+            ),
+            row(
+                t("composer.fields.bcc"),
+                bcc.widget().upcast_ref(),
+                bcc.entry.upcast_ref(),
+            ),
         ] {
             copies
                 .bind_property("active", &copy_row, "visible")
                 .sync_create()
                 .build();
         }
-        row(t("composer.fields.subject"), subject.upcast_ref());
+        row(
+            t("composer.fields.subject"),
+            subject.upcast_ref(),
+            subject.upcast_ref(),
+        );
         let body = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .top_margin(14)
@@ -773,7 +791,7 @@ impl Window {
                 Route {
                     account: sender.account.clone(),
                     from: sender.from.clone(),
-                    to: written.map(|field| field.text().to_string()).collect(),
+                    to: written.map(|field| field.text()).collect(),
                     in_reply_to: in_reply_to.clone(),
                 }
             })
@@ -829,9 +847,9 @@ impl Window {
         );
         attachments.accept_drops(&view, &self.toasts);
 
-        for entry in [&to, &cc, &bcc] {
+        for field in [&to, &cc, &bcc] {
             let (from, senders) = (from.downgrade(), senders.clone());
-            self.suggest_recipients(entry, move || {
+            self.suggest_recipients(&field.entry, move || {
                 from.upgrade()
                     .and_then(|from| senders.get(from.selected() as usize))
                     .map(|sender| sender.account.clone())
@@ -875,9 +893,9 @@ impl Window {
                 draft.extra.clone(),
             );
             move || {
-                let copy = |row: &gtk::Entry| {
+                let copy = |field: &Chips| {
                     if copies.is_active() {
-                        row.text().to_string()
+                        field.text()
                     } else {
                         String::new()
                     }
@@ -886,7 +904,7 @@ impl Window {
                 let mut draft = Draft {
                     account: sender.account.clone(),
                     from: sender.from.clone(),
-                    to: to.text().to_string(),
+                    to: to.text(),
                     cc: copy(&cc),
                     bcc: copy(&bcc),
                     subject: subject.text().to_string(),
@@ -957,7 +975,7 @@ impl Window {
             let attachments = attachments.downgrade();
             let lock = lock.clone();
             let (to, send, send_label, discard) = (
-                to.downgrade(),
+                Rc::downgrade(&to),
                 send.downgrade(),
                 send_label.downgrade(),
                 discard.downgrade(),
@@ -991,7 +1009,7 @@ impl Window {
                     w.toasts.add_toast(adw::Toast::new(t(
                         "composer.status.addRecipientBeforeSending",
                     )));
-                    to.grab_focus();
+                    to.entry.grab_focus();
                     return;
                 }
                 busy.set(true);
@@ -1103,7 +1121,7 @@ impl Window {
         // Set after the tab exists, so it takes the subject's name.
         subject.set_text(&draft.subject);
         if draft.to.is_empty() {
-            to.grab_focus();
+            to.entry.grab_focus();
         } else if draft.subject.is_empty() {
             subject.grab_focus();
         } else {
@@ -1138,16 +1156,17 @@ impl Window {
         });
         for row in [&to, &cc, &bcc] {
             let lock = Rc::downgrade(&lock);
-            row.connect_changed(move |_| reroute(&lock));
+            row.connect_changed(move || reroute(&lock));
         }
         let weak = Rc::downgrade(&lock);
         copies.connect_active_notify(move |_| reroute(&weak));
         let weak = Rc::downgrade(&lock);
         from.connect_selected_notify(move |_| reroute(&weak));
-        for row in [&to, &cc, &bcc, &subject] {
-            let changed = changed.clone();
-            row.connect_changed(move |_| changed());
+        for row in [&to, &cc, &bcc] {
+            row.connect_changed(changed.clone());
         }
+        let on_subject = changed.clone();
+        subject.connect_changed(move |_| on_subject());
         let on_toggle = changed.clone();
         copies.connect_active_notify(move |_| on_toggle());
         let on_text = changed.clone();

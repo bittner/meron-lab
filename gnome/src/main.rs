@@ -35,6 +35,7 @@ mod chat_search;
 mod chat_sources;
 mod chat_text;
 mod chats;
+mod chips;
 mod column_fold;
 mod compose;
 mod connection;

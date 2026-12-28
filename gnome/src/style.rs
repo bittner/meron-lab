@@ -383,9 +383,12 @@ tabbar tabbox.single-tab tab:selected:hover {
 .compose-field:not(:last-child) {
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 55%, transparent);
 }
+.compose-field > label {
+  min-height: 38px;
+}
 /* The name of the field being filled in tells which it is, not a ring. */
-.compose-field > entry,
-.compose-field > entry:focus-within {
+.compose-field entry,
+.compose-field entry:focus-within {
   background: none;
   outline: none;
   box-shadow: none;
@@ -412,6 +415,40 @@ tabbar tabbox.single-tab tab:selected:hover {
   background: none;
   color: var(--accent-color);
   font-size: smaller;
+}
+.compose-copies {
+  margin: 6px 0;
+}
+.recipient-chips {
+  padding: 6px 0;
+}
+.recipient-chips > entry {
+  min-height: 26px;
+}
+.recipient-chip {
+  min-height: 24px;
+  padding: 0 2px 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background-color: color-mix(in srgb, currentColor 6%, transparent);
+}
+.recipient-chip:dir(rtl) {
+  padding: 0 10px 0 2px;
+}
+.recipient-chip.invalid {
+  color: var(--error-color);
+  border-color: color-mix(in srgb, var(--error-color) 50%, transparent);
+  background-color: color-mix(in srgb, var(--error-color) 10%, transparent);
+}
+.recipient-chip.picked {
+  border-color: var(--accent-bg-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 25%, transparent);
+}
+.recipient-chip > button {
+  -gtk-icon-size: 12px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
 }
 .compose-copies:hover {
   background-color: color-mix(in srgb, currentColor 10%, transparent);
