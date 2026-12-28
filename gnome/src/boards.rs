@@ -698,7 +698,8 @@ impl Window {
         self.redraw_strip();
     }
 
-    fn move_board(self: &Rc<Self>, id: &str, step: i32) {
+    /// Move a board `step` places down the strip, or up.
+    pub fn move_board(self: &Rc<Self>, id: &str, step: i32) {
         {
             let mut boards = self.board.boards.borrow_mut();
             let Some(at) = boards.iter().position(|board| str_of(board, "id") == id) else {
@@ -708,7 +709,8 @@ impl Window {
             if to < 0 || to as usize >= boards.len() {
                 return;
             }
-            boards.swap(at, to as usize);
+            let board = boards.remove(at);
+            boards.insert(to as usize, board);
         }
         self.save_boards();
         self.redraw_strip();

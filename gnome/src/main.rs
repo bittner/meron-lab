@@ -80,6 +80,7 @@ mod panels;
 mod pictures;
 mod place;
 mod prefs;
+mod rail_drag;
 mod rail_menus;
 mod rail_order;
 mod reactions;
@@ -578,6 +579,7 @@ impl Window {
             .vscrollbar_policy(gtk::PolicyType::External)
             .vexpand(true)
             .child(&mailboxes)
+            .css_classes(["rail-scroll"])
             .build();
         // Mail, the board and the full calendar are one choice: the strip's
         // calendar button stays pressed while the calendar is open.
@@ -1201,6 +1203,7 @@ impl Window {
             w.show_mailbox(mailbox);
         });
         this.wire_rail_menus();
+        this.wire_rail_drags();
 
         let w = this.clone();
         folder_list.connect_row_activated(move |_, row| {

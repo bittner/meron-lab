@@ -75,6 +75,21 @@ const CSS: &str = r#"
   box-shadow: none;
   color: inherit;
 }
+/* An icon being dragged, and the line where it would land. */
+.rail-list > row.dragging {
+  opacity: 0.4;
+}
+.rail-scroll:drop(active) {
+  box-shadow: none;
+}
+.rail-list > row.drop-before,
+.rail-list > row.drop-after {
+  border-radius: 0;
+  box-shadow: inset 0 2px var(--accent-bg-color);
+}
+.rail-list > row.drop-after {
+  box-shadow: inset 0 -2px var(--accent-bg-color);
+}
 .rail-tile {
   border-radius: 20px;
   color: color-mix(in srgb, currentColor 65%, transparent);

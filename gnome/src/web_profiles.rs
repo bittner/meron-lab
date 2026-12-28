@@ -112,8 +112,12 @@ impl Profile {
         }
     }
 
+    pub fn icon_name(&self) -> &'static str {
+        ICONS[self.icon].1
+    }
+
     pub fn show_in(&self, image: &gtk::Image) {
-        image.set_icon_name(Some(ICONS[self.icon].1));
+        image.set_icon_name(Some(self.icon_name()));
         image.set_tooltip_text(Some(&self.name));
         image.add_css_class("profile-icon");
         self.color_only(image);

@@ -173,7 +173,17 @@ fn arrange_last(mail: &[ColumnSpec], web: &[Spec], id: &str) -> Vec<Placed> {
     order
 }
 
+/// `order` with the web page `twin` right after `id`.
+fn beside(mut order: Vec<Placed>, id: &str, twin: &str) -> Vec<Placed> {
+    let of = Placed::Web(id.to_string());
+    let at = order.iter().position(|placed| *placed == of);
+    let to = at.map_or(order.len(), |at| at + 1);
+    order.insert(to, Placed::Web(twin.to_string()));
+    order
+}
+
 /// Where a page was when it was let go of, to go on from there.
+#[derive(Clone)]
 struct Left {
     /// With what it went through before, and how far it was scrolled.
     state: Option<webkit::WebViewSessionState>,
@@ -237,18 +247,23 @@ impl WebColumn {
         self.page.borrow().is_some()
     }
 
-    /// Let go of the page, to go on from where it is later.
-    fn leave(&self) {
+    /// Where its page is now, to go on from there. One that got nowhere yet
+    /// starts over, from where it was to go on.
+    fn stands(&self) -> Option<Left> {
         let page = self.page.borrow().clone();
-        // One that got nowhere yet starts over, from where it was to go on.
-        let left = match page.filter(|page| page.uri().is_some()) {
+        match page.filter(|page| page.uri().is_some()) {
             Some(page) => Some(Left {
                 state: page.session_state(),
                 title: self.titled(),
                 at: self.at(),
             }),
-            None => self.left.take(),
-        };
+            None => self.left.borrow().clone(),
+        }
+    }
+
+    /// Let go of the page, to go on from where it is later.
+    fn leave(&self) {
+        let left = self.stands();
         self.unload();
         self.left.replace(left);
     }
@@ -512,6 +527,14 @@ impl Window {
             tooltip.set_text(Some(&tip));
             true
         });
+        let edit = gtk::GestureClick::new();
+        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
+        edit.connect_pressed(move |_, presses, _, _| {
+            if let (2, Some(w), Some(c)) = (presses, w.upgrade(), c.upgrade()) {
+                w.edit_web_column(&c.spec.id);
+            }
+        });
+        title.add_controller(edit);
         let c = Rc::downgrade(&column);
         back.connect_clicked(move |_| {
             let page = c.upgrade().and_then(|c| c.page.borrow().clone());
@@ -789,10 +812,21 @@ impl Window {
         };
         let page = vec![
             item(
+                "document-edit-symbolic",
+                t("buttons.edit"),
+                Window::edit_web_column,
+            ),
+            item(
                 "web-browser-symbolic",
                 t("gnome.web.openInBrowser"),
                 Window::open_web_column_outside,
             ),
+            item(
+                "insert-link-symbolic",
+                t("feeds.copyUrl"),
+                Window::copy_web_address,
+            ),
+            self.open_in_profile_item(id),
             item(pause, pauses, |w, id| {
                 if let Some(column) = w.web_column(id) {
                     w.pause_web_column(&column, !column.paused.get());
@@ -813,21 +847,11 @@ impl Window {
             t("gnome.web.clearData"),
             Window::clear_web_data,
         );
-        let kept = vec![
-            item(
-                "avatar-default-symbolic",
-                t("gnome.web.profiles"),
-                |w, _| w.preferences_on("web"),
-            ),
-            clear.danger(),
-        ];
+        let kept = vec![clear.danger()];
         let mut whole = vec![item(
-            "document-edit-symbolic",
-            t("buttons.edit"),
-            |w, id| {
-                let spec = w.web_column(id).map(|column| column.spec.clone());
-                w.web_page_form(spec);
-            },
+            "edit-copy-symbolic",
+            t("gnome.web.duplicate"),
+            Window::duplicate_web_column,
         )];
         let id = column.spec.id.clone();
         whole.extend(
@@ -843,6 +867,115 @@ impl Window {
             },
         ));
         vec![page, looks, kept, whole]
+    }
+
+    /// The item of a web column's menu that opens its page in another profile,
+    /// its own marked.
+    fn open_in_profile_item(self: &Rc<Self>, id: &str) -> Item {
+        let specs = self.board.web.specs.borrow();
+        let own = specs.iter().find(|spec| spec.id == id);
+        let own = own.map(|spec| spec.profile.clone()).unwrap_or_default();
+        let choice = |icon, name: &str, profile: &str| {
+            let (w, id, to) = (Rc::downgrade(self), id.to_string(), profile.to_string());
+            Item::new(icon, name, move || {
+                if let Some(w) = w.upgrade() {
+                    w.open_in_profile(&id, &to);
+                }
+            })
+            .on(profile == own)
+        };
+        let automatic = t("settings.messages.meronpanPortUseAutomatic");
+        let mut choices = vec![choice("meron-globe-symbolic", automatic, "")];
+        let made = self.board.web.profiles.borrow();
+        choices.extend(
+            made.iter()
+                .map(|one| choice(one.icon_name(), &one.name, &one.id)),
+        );
+        let (w, id) = (Rc::downgrade(self), id.to_string());
+        let new = format!("{}…", t("gnome.web.newProfile"));
+        let new = Item::new("list-add-symbolic", &new, move || {
+            let Some(w) = w.upgrade() else { return };
+            let (this, id) = (Rc::downgrade(&w), id.clone());
+            let made = move || {
+                let Some(w) = this.upgrade() else { return };
+                let last = w.board.web.profiles.borrow().last().cloned();
+                if let Some(profile) = last {
+                    w.open_in_profile(&id, &profile.id);
+                }
+            };
+            w.web_profile_form(&w.window, None, Rc::new(made));
+        });
+        let groups = vec![choices, vec![new]];
+        Item::more(
+            "avatar-default-symbolic",
+            t("gnome.web.openInProfile"),
+            move |menu| {
+                // There may be more of them than the screen has room for.
+                gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .max_content_height(360)
+                    .child(&menus::list(menu, &groups))
+                    .build()
+                    .upcast()
+            },
+        )
+    }
+
+    /// Have a column's page in another profile, at the address it is at.
+    fn open_in_profile(self: &Rc<Self>, id: &str, profile: &str) {
+        let Some(column) = self.web_column(id) else {
+            return;
+        };
+        if column.spec.profile == profile {
+            return;
+        }
+        // What it went through before was as someone else.
+        let left = column.stands().map(|left| Left {
+            state: None,
+            ..left
+        });
+        self.change_web_column(id, |spec| spec.profile = profile.to_string());
+        self.place_web_columns();
+        if let Some(column) = self.web_column(id) {
+            column.left.replace(left);
+            column.show_title();
+        }
+    }
+
+    fn edit_web_column(self: &Rc<Self>, id: &str) {
+        if let Some(column) = self.web_column(id) {
+            self.web_page_form(Some(column.spec.clone()));
+        }
+    }
+
+    /// Put a second column of a web page beside it, which goes on from where
+    /// the page is.
+    fn duplicate_web_column(self: &Rc<Self>, id: &str) {
+        let Some(column) = self.web_column(id) else {
+            return;
+        };
+        let twin = {
+            let specs = self.board.web.specs.borrow();
+            let Some(spec) = specs.iter().find(|spec| spec.id == id) else {
+                return;
+            };
+            Spec {
+                id: glib::uuid_string_random().to_string(),
+                ..spec.clone()
+            }
+        };
+        let twin_id = twin.id.clone();
+        let order = beside(self.arranged(), id, &twin_id);
+        self.board.web.specs.borrow_mut().push(twin);
+        self.keep_web_order(&order);
+        self.place_web_columns();
+        if let Some(twin) = self.web_column(&twin_id) {
+            // Before its page loads, which waits for the proxy.
+            twin.left.replace(column.stands());
+            twin.show_title();
+            self.bring_into_view(&twin.widget);
+        }
     }
 
     /// Move a web page to the end of another board, with its page as it is.
@@ -910,6 +1043,13 @@ impl Window {
             return;
         };
         open_uri(&self.window, &column.at());
+    }
+
+    fn copy_web_address(self: &Rc<Self>, id: &str) {
+        if let Some(column) = self.web_column(id) {
+            self.window.clipboard().set_text(&column.at());
+            self.say(t("common.copied"));
+        }
     }
 
     fn zoom_web_column(self: &Rc<Self>, id: &str, by: f64) {
@@ -1247,6 +1387,25 @@ mod tests {
         assert_eq!(order[3..], [id("there"), id("gone"), id("moved")]);
         let order = arrange_last(&[], &web, "moved");
         assert_eq!(order, [id("gone"), id("there"), id("moved")]);
+    }
+
+    #[test]
+    fn a_duplicate_goes_right_after_its_page() {
+        let mail = mail();
+        let [inbox, work, done] = mail.clone();
+        let web = [page("a", &work), page("b", &work)];
+        let id = |id: &str| Placed::Web(id.into());
+        assert_eq!(
+            beside(arrange(&mail, &web), "a", "twin"),
+            [
+                Placed::Mail(inbox),
+                Placed::Mail(work),
+                id("a"),
+                id("twin"),
+                id("b"),
+                Placed::Mail(done),
+            ]
+        );
     }
 
     #[test]

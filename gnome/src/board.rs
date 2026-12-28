@@ -273,6 +273,10 @@ pub struct Board {
     /// The folders the core watches for the columns on screen.
     watched: RefCell<Vec<(String, String)>>,
     add_button: gtk::MenuButton,
+    /// Where the "+" is, at the end of the columns.
+    add_slot: gtk::Box,
+    /// The "+" button's, lent to the board's menu button while that is hidden.
+    add_popover: gtk::Popover,
     add_list: gtk::ListBox,
     add_filter: gtk::SearchEntry,
     add_web: gtk::Button,
@@ -409,6 +413,36 @@ impl Board {
         }
     }
 
+    /// Open the choice of columns to add: at the "+" at the end of the row,
+    /// scrolled into view, or below the board's menu button where that is
+    /// hidden.
+    fn offer_columns(&self) {
+        if self.add_slot.get_visible() {
+            self.add_button.grab_focus();
+            self.add_button.popup();
+            return;
+        }
+        let row = self.menu_button.parent();
+        let at = row
+            .as_ref()
+            .and_then(|row| self.menu_button.compute_bounds(row));
+        let (Some(row), Some(at)) = (row, at) else {
+            return;
+        };
+        if self.add_button.popover().is_some() {
+            self.add_button.set_popover(None::<&gtk::Popover>);
+            self.add_popover.set_parent(&row);
+        }
+        self.add_popover
+            .set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+                at.x() as i32,
+                at.y() as i32,
+                at.width() as i32,
+                at.height() as i32,
+            )));
+        self.add_popover.popup();
+    }
+
     /// Scroll the board as far as it takes to show all of `column`.
     fn show_column(&self, column: &gtk::Box) {
         let scroll = self
@@ -524,10 +558,11 @@ impl Board {
             .css_classes(["flat"])
             .build();
         add_content.append(&add_web);
+        let add_popover = gtk::Popover::builder().child(&add_content).build();
         let add_button = gtk::MenuButton::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text(t("kanban.actions.addColumn"))
-            .popover(&gtk::Popover::builder().child(&add_content).build())
+            .popover(&add_popover)
             .valign(gtk::Align::Center)
             .halign(gtk::Align::Center)
             .build();
@@ -613,6 +648,8 @@ impl Board {
             fit_action: gio::SimpleAction::new_stateful("fit-columns", None, &false.to_variant()),
             watched: RefCell::default(),
             add_button,
+            add_slot,
+            add_popover,
             add_list,
             add_filter,
             add_web,
@@ -657,7 +694,7 @@ impl Window {
                 .cloned()
                 .flatten();
             if let Some(spec) = choice {
-                w.board.add_button.popdown();
+                w.board.add_popover.popdown();
                 w.change_columns(|columns| {
                     if !columns.contains(&spec) {
                         columns.push(spec);
@@ -668,7 +705,7 @@ impl Window {
         });
         // The folders there are when it opens.
         let w = self.clone();
-        let popover = self.board.add_button.popover().expect("it has a popover");
+        let popover = &self.board.add_popover;
         popover.connect_show(move |_| {
             w.fill_add_choices();
             w.board.add_filter.grab_focus();
@@ -682,10 +719,23 @@ impl Window {
             });
         });
         let filter = self.board.add_filter.downgrade();
-        popover.connect_closed(move |_| {
+        let button = self.board.add_button.downgrade();
+        popover.connect_closed(move |popover| {
             if let Some(filter) = filter.upgrade() {
                 filter.set_text("");
             }
+            // Back to its own button, once what was picked in it has run.
+            let (popover, button) = (popover.clone(), button.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(button) = button.upgrade().filter(|button| button.popover().is_none())
+                    && !popover.is_visible()
+                {
+                    popover.unparent();
+                    // Where the other one is, which it would keep.
+                    popover.set_pointing_to(None);
+                    button.set_popover(Some(&popover));
+                }
+            });
         });
         let list = self.board.add_list.downgrade();
         self.board.add_filter.connect_search_changed(move |_| {
@@ -700,7 +750,7 @@ impl Window {
         self.tell_web_notifiers();
         let w = self.clone();
         self.board.add_web.connect_clicked(move |_| {
-            w.board.add_button.popdown();
+            w.board.add_popover.popdown();
             w.add_web_page();
         });
     }
@@ -920,11 +970,7 @@ impl Window {
 
         let w = self.clone();
         let add = gio::SimpleAction::new("add-column", None);
-        add.connect_activate(move |_, _| {
-            // The "+" at the end of the row, scrolled into view.
-            w.board.add_button.grab_focus();
-            w.board.add_button.popup();
-        });
+        add.connect_activate(move |_, _| w.board.offer_columns());
         actions.add_action(&add);
 
         // Whether the board stays put while something is dragged to its edge.
@@ -1005,6 +1051,10 @@ impl Window {
         for (widget, minimized) in board.web.widgets() {
             board.fit(&widget, minimized);
         }
+        // Its room goes to the columns, which are added from the menu too. A
+        // board with none keeps it, or it would be blank.
+        let shows_add = !fitted || board.columns_drawn().is_empty();
+        board.add_slot.set_visible(shows_add);
     }
 
     /// Mark everything in some columns read, the way Meron does per column: a
@@ -2199,7 +2249,7 @@ impl Window {
 
     /// Scroll the board to `column`, as wide as it is once laid out: a
     /// minimized one opens as it is clicked.
-    fn bring_into_view(self: &Rc<Self>, column: &gtk::Box) {
+    pub(super) fn bring_into_view(self: &Rc<Self>, column: &gtk::Box) {
         let (w, shown) = (Rc::downgrade(self), column.downgrade());
         crate::fold::after_layout(column, move || {
             if let (Some(w), Some(shown)) = (w.upgrade(), shown.upgrade()) {

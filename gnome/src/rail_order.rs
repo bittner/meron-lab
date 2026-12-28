@@ -49,7 +49,8 @@ fn moved(
     if to >= visible.len() {
         return None;
     }
-    visible.swap(from, to);
+    let one = visible.remove(from);
+    visible.insert(to, one);
 
     let is_mail = |one: &&String| mail.contains(one);
     let mut shown: VecDeque<&String> = visible.iter().filter(is_mail).collect();
@@ -117,7 +118,7 @@ impl Window {
             .collect()
     }
 
-    /// Move an account up or down the strip.
+    /// Move an account `step` places down the strip, or up.
     pub fn move_account(self: &Rc<Self>, id: &str, step: i32) {
         let (mail, chats) = (
             ids(&self.accounts.borrow()),
@@ -176,6 +177,15 @@ mod tests {
         assert!(moved(&before, &list("a b"), &[], "a", -1).is_none());
         assert!(moved(&before, &list("a b"), &[], "b", 1).is_none());
         assert!(moved(&before, &list("a b"), &[], "gone", 1).is_none());
+    }
+
+    #[test]
+    fn an_account_moves_several_places_at_once() {
+        let before = list("a x b c");
+        let (order, mail) = moved(&before, &list("a b c"), &[], "a", 2).unwrap();
+        assert_eq!((order, mail), (list("x b a c"), list("b a c")));
+        let (order, mail) = moved(&before, &list("a b c"), &[], "c", -3).unwrap();
+        assert_eq!((order, mail), (list("c a x b"), list("c a b")));
     }
 
     #[test]

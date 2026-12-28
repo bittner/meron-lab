@@ -245,12 +245,14 @@ impl Window {
         self.mark_folders_read(calls, self.view_chats(id), true);
     }
 
-    fn move_view(self: &Rc<Self>, id: &str, step: isize) {
+    /// Move a smart folder `step` places down the strip, or up.
+    pub fn move_view(self: &Rc<Self>, id: &str, step: isize) {
         let mut views = self.prefs.views();
         let from = views.iter().position(|view| str_of(view, "id") == id);
         let to = from.and_then(|at| at.checked_add_signed(step));
         if let (Some(from), Some(to)) = (from, to.filter(|to| *to < views.len())) {
-            views.swap(from, to);
+            let view = views.remove(from);
+            views.insert(to, view);
             let w = self.clone();
             glib::spawn_future_local(async move { w.save_views(views).await });
         }
