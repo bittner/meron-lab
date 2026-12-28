@@ -403,27 +403,6 @@ fn rail_button(icon_name: &str, title: &str, description: Option<&str>) -> gtk::
         .build()
 }
 
-/// Section heading + subtitle at the top of a form pane.
-fn section_header(title: &str, subtitle: Option<&str>) -> gtk::Box {
-    let head = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let heading = gtk::Label::builder()
-        .label(title)
-        .halign(gtk::Align::Start)
-        .css_classes(["title-4"])
-        .build();
-    head.append(&heading);
-    if let Some(sub) = subtitle {
-        let desc = gtk::Label::builder()
-            .label(sub)
-            .halign(gtk::Align::Start)
-            .wrap(true)
-            .css_classes(["caption", "dim-label"])
-            .build();
-        head.append(&desc);
-    }
-    head
-}
-
 /// Inline error callout, matching Meron's `AccountDialogError`.
 fn error_box() -> (gtk::Box, gtk::Label) {
     let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -576,6 +555,9 @@ impl Window {
             .css_classes(["suggested-action"])
             .sensitive(false)
             .build();
+        // Cut short rather than wider than what a narrow window has for them.
+        cancel_btn.set_can_shrink(true);
+        save_btn.set_can_shrink(true);
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         footer.add_css_class("add-account-footer");
         footer.set_halign(gtk::Align::End);
@@ -594,10 +576,6 @@ impl Window {
         // 1) OAuth Panel ──────────────────────────────────────────────────────
         let oauth_panel = gtk::Box::new(gtk::Orientation::Vertical, 16);
         oauth_panel.add_css_class("add-account-pane");
-        oauth_panel.append(&section_header(
-            "OAuth",
-            Some(t("accounts.providers.oauthDescription")),
-        ));
 
         let oauth_buttons_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let oauth_buttons: Vec<(&'static Provider, gtk::Button)> = PROVIDERS
@@ -655,10 +633,6 @@ impl Window {
         // 2) IMAP / SMTP Panel ────────────────────────────────────────────────
         let custom_panel = gtk::Box::new(gtk::Orientation::Vertical, 14);
         custom_panel.add_css_class("add-account-pane");
-        custom_panel.append(&section_header(
-            "IMAP / SMTP",
-            Some(t("accounts.providers.customDescription")),
-        ));
 
         let email = adw::EntryRow::builder()
             .title(t("accounts.fields.emailAddress"))
@@ -847,21 +821,15 @@ impl Window {
         // 3) Chat Panel ───────────────────────────────────────────────────────
         let chat_panel = gtk::Box::new(gtk::Orientation::Vertical, 14);
         chat_panel.add_css_class("add-account-pane");
-        let chat_title = gtk::Label::builder()
-            .halign(gtk::Align::Start)
-            .css_classes(["title-4"])
-            .visible(false)
-            .build();
         let chat_empty = gtk::Label::builder()
             .label(t("chats.pickService"))
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .vexpand(true)
+            .halign(gtk::Align::Start)
+            .wrap(true)
+            .xalign(0.0)
             .css_classes(["dim-label"])
             .build();
         let chat_body = gtk::Box::new(gtk::Orientation::Vertical, 14);
         chat_body.set_visible(false);
-        chat_panel.append(&chat_title);
         chat_panel.append(&chat_empty);
         chat_panel.append(&chat_body);
 
@@ -883,10 +851,6 @@ impl Window {
 
         let rss_panel = gtk::Box::new(gtk::Orientation::Vertical, 14);
         rss_panel.add_css_class("add-account-pane");
-        rss_panel.append(&section_header(
-            "RSS / Atom",
-            Some(t("accounts.providers.rssDescription")),
-        ));
 
         let rss_name = adw::EntryRow::builder()
             .title(t("accounts.fields.accountName"))
@@ -983,7 +947,12 @@ impl Window {
         body_row.set_vexpand(true);
         body_row.append(&rail);
         body_row.append(&rail_sep);
-        body_row.append(&stack);
+        // The footer is the form's, so the rail keeps its full height.
+        let pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        pane.set_hexpand(true);
+        pane.append(&stack);
+        pane.append(&footer_wrap);
+        body_row.append(&pane);
 
         let content = adw::ToolbarView::new();
         content.add_top_bar(&header);
@@ -994,7 +963,6 @@ impl Window {
             content.add_top_bar(&tabs_wrap);
         }
         content.set_content(Some(&body_row));
-        content.add_bottom_bar(&footer_wrap);
 
         let dialog = adw::Dialog::builder()
             .title(t("accounts.actions.addAccount"))
@@ -1027,12 +995,13 @@ impl Window {
         let signing_in_oauth = Rc::new(Cell::new(false));
 
         let update_save_button: Rc<dyn Fn()> = {
-            let (active_tab, active_mail_provider, saving, signing_in_oauth, save_btn) = (
+            let (active_tab, active_mail_provider, saving, signing_in_oauth, save_btn, footer_wrap) = (
                 active_tab.clone(),
                 active_mail_provider.clone(),
                 saving.clone(),
                 signing_in_oauth.clone(),
                 save_btn.clone(),
+                footer_wrap.clone(),
             );
             let (tab_bar, rail, stack) = (tab_bar.clone(), rail.clone(), stack.clone());
             let (email, password, rss_name, rss_url) = (
@@ -1055,7 +1024,8 @@ impl Window {
                     TabKind::Rss => true,
                     TabKind::Chat => false,
                 };
-                save_btn.set_visible(show_save);
+                // Only a form to fill in has something to cancel or save.
+                footer_wrap.set_visible(show_save);
                 if !show_save {
                     // Nor can Ctrl+Enter press it.
                     save_btn.set_sensitive(false);
@@ -1091,7 +1061,6 @@ impl Window {
                 active_chat_handle,
                 cancel_chat,
                 chat_rail_buttons,
-                chat_title,
                 chat_empty,
                 chat_body,
                 dialog,
@@ -1100,7 +1069,6 @@ impl Window {
                 active_chat_handle.clone(),
                 cancel_chat.clone(),
                 chat_rail_buttons.clone(),
-                chat_title.clone(),
                 chat_empty.clone(),
                 chat_body.clone(),
                 dialog.downgrade(),
@@ -1122,8 +1090,6 @@ impl Window {
                 }
                 match service {
                     Some(service) => {
-                        chat_title.set_label(service_name(&service));
-                        chat_title.set_visible(true);
                         chat_empty.set_visible(false);
                         chat_body.set_visible(true);
                         let closing = dialog.clone();
@@ -1135,7 +1101,6 @@ impl Window {
                         active_chat_handle.replace(Some(handle));
                     }
                     None => {
-                        chat_title.set_visible(false);
                         chat_empty.set_visible(true);
                         chat_body.set_visible(false);
                     }
