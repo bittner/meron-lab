@@ -43,7 +43,7 @@ fn state_mark(message: &Value) -> Option<(&'static str, &'static str)> {
         ),
         Some("failed") => ("dialog-error-symbolic", t("chats.failed")),
         Some("uncertain") => ("dialog-error-symbolic", t("chats.uncertain")),
-        _ if message["seen"] == true => ("eye-open-negative-filled-symbolic", t("chats.seen")),
+        _ if message["seen"] == true => ("meron-seen-symbolic", t("chats.seen")),
         _ => ("object-select-symbolic", t("chats.sent")),
     })
 }

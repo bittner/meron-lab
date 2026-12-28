@@ -1018,7 +1018,7 @@ impl Window {
             )],
             vec![
                 item(
-                    "mail-read-symbolic",
+                    "meron-mail-read-symbolic",
                     t("kanban.actions.markAllColumnsRead"),
                     "board.mark-all-read",
                 ),
@@ -1834,7 +1834,7 @@ impl Window {
             })
         };
         let read = item(
-            "mail-read-symbolic",
+            "meron-mail-read-symbolic",
             t("threads.actions.markAllAsRead"),
             |w, c| w.mark_read(vec![c.spec.clone()]),
         )

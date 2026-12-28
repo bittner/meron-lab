@@ -406,7 +406,7 @@ impl Window {
             })
         };
         let mut items: Vec<crate::ask::Choice> = vec![(
-            "mail-read-symbolic",
+            "meron-mail-read-symbolic",
             t("threads.actions.markAllAsRead"),
             run(Rc::new(|w, account, folder| w.read_folder(account, folder))),
         )];

@@ -371,7 +371,7 @@ impl Window {
             }
             all.push(action(
                 t("kanban.actions.markAllColumnsRead"),
-                "mail-read-symbolic",
+                "meron-mail-read-symbolic",
                 "clear unread board",
                 "board.mark-all-read",
             ));

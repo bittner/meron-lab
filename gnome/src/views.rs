@@ -215,7 +215,7 @@ impl Window {
         };
         if !is_search(&views[at]) {
             choices.push((
-                "mail-read-symbolic",
+                "meron-mail-read-symbolic",
                 t("threads.actions.markAllAsRead"),
                 act(|w, id| w.mark_view_read(id)),
             ));

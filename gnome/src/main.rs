@@ -2618,7 +2618,7 @@ impl Window {
             for (icon, tooltip, mark) in [
                 if unread > 0 {
                     let text = t("notification.actionMarkRead");
-                    ("mail-read-symbolic", text, marks::Mark::Read(true))
+                    ("meron-mail-read-symbolic", text, marks::Mark::Read(true))
                 } else {
                     let text = t("threads.actions.markAsUnread");
                     ("mail-unread-symbolic", text, marks::Mark::Read(false))
@@ -2830,7 +2830,13 @@ impl Window {
             for post in &posts {
                 cards.append(&self.clone().post_card(post, &bodies));
             }
-            self.show(&thread_id, &view, &title, "mail-read-symbolic", target);
+            self.show(
+                &thread_id,
+                &view,
+                &title,
+                "meron-mail-read-symbolic",
+                target,
+            );
 
             // Opening a conversation reads it, as in Gmail.
             if thread["unread_count"].as_u64().unwrap_or(0) > 0 {
@@ -3672,7 +3678,7 @@ enum Load {
 
 fn placeholder() -> adw::StatusPage {
     adw::StatusPage::builder()
-        .icon_name("mail-read-symbolic")
+        .icon_name("meron-mail-read-symbolic")
         .title(t("empty.noConversationSelected"))
         .build()
 }

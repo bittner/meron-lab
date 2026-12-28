@@ -294,7 +294,7 @@ impl Window {
         if stored && among.ids.is_some() {
             marks.push(if message["unread"] == true {
                 let text = t("threads.actions.markAsRead");
-                marked("mail-read-symbolic", text, Mark::Read(true))
+                marked("meron-mail-read-symbolic", text, Mark::Read(true))
             } else {
                 let text = t("threads.actions.markAsUnread");
                 marked("mail-unread-symbolic", text, Mark::Read(false))

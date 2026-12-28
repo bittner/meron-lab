@@ -61,7 +61,7 @@ impl Default for Picks {
             running: Cell::default(),
             undo: glib::WeakRef::new(),
             count,
-            read: button("mail-read-symbolic", t("notification.actionMarkRead")),
+            read: button("meron-mail-read-symbolic", t("notification.actionMarkRead")),
             star: button("non-starred-symbolic", t("chat.star")),
             archive: button("folder-symbolic", t("notification.actionArchive")),
             delete: button("user-trash-symbolic", t("buttons.delete")),
@@ -603,7 +603,7 @@ impl Window {
             .set_label(&tf("mobile.mail.selectedCount", &[("count", &count)]));
         let unread = self.any_unread();
         picks.read.set_icon_name(if unread {
-            "mail-read-symbolic"
+            "meron-mail-read-symbolic"
         } else {
             "mail-unread-symbolic"
         });
@@ -828,7 +828,7 @@ impl Window {
         };
         let read = if is_unread(thread) {
             item(
-                "mail-read-symbolic",
+                "meron-mail-read-symbolic",
                 t("threads.actions.markAsRead"),
                 |w, t| w.do_to(t, None, Deed::Read(true)),
             )

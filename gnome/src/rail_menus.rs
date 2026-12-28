@@ -128,7 +128,7 @@ impl Window {
         if !inboxes.is_empty() {
             let read = self.doing(move |w| w.mark_read(inboxes.clone()));
             choices.push((
-                "mail-read-symbolic",
+                "meron-mail-read-symbolic",
                 t("threads.actions.markAllAsRead"),
                 read,
             ));
@@ -162,7 +162,7 @@ impl Window {
         if unread {
             let read = self.doing(move |w| w.mark_read(all.clone()));
             choices.push((
-                "mail-read-symbolic",
+                "meron-mail-read-symbolic",
                 t("threads.actions.markAllAsRead"),
                 read,
             ));
@@ -197,7 +197,7 @@ impl Window {
         if !columns.is_empty() {
             let read = self.doing(move |w| w.mark_read(columns.clone()));
             choices.push((
-                "mail-read-symbolic",
+                "meron-mail-read-symbolic",
                 t("kanban.actions.markAllColumnsRead"),
                 read,
             ));
@@ -223,7 +223,7 @@ impl Window {
                 let inbox = ColumnSpec::new(&id, "inbox");
                 let read = self.doing(move |w| w.mark_read(vec![inbox.clone()]));
                 choices.push((
-                    "mail-read-symbolic",
+                    "meron-mail-read-symbolic",
                     t("threads.actions.markAllAsRead"),
                     read,
                 ));

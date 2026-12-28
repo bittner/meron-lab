@@ -984,7 +984,7 @@ const ACTIONS: &[(&str, Msg)] = &[
 fn action_icon(action: &str) -> &'static str {
     match action {
         "tags" => "meron-tag-symbolic",
-        "mark_read" => "mail-read-symbolic",
+        "mark_read" => "meron-mail-read-symbolic",
         "star" => "starred-symbolic",
         "copy" => "edit-copy-symbolic",
         "forward" => "mail-forward-symbolic",

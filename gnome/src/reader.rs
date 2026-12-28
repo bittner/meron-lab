@@ -117,11 +117,17 @@ impl Window {
         let subject = str_of(&thread, "subject");
         let Some(ids) = MailThread::parse(&thread_id) else {
             let status = adw::StatusPage::builder()
-                .icon_name("mail-read-symbolic")
+                .icon_name("meron-mail-read-symbolic")
                 .title(&subject)
                 .description(t("gnome.reader.unsupported"))
                 .build();
-            self.show(&thread_id, &status, &subject, "mail-read-symbolic", target);
+            self.show(
+                &thread_id,
+                &status,
+                &subject,
+                "meron-mail-read-symbolic",
+                target,
+            );
             return;
         };
         glib::spawn_future_local(async move {
@@ -168,7 +174,13 @@ impl Window {
             let view = self
                 .clone()
                 .conversation(&ids, &thread_id, &subject, &messages, starred, place);
-            self.show(&thread_id, &view, &subject, "mail-read-symbolic", target);
+            self.show(
+                &thread_id,
+                &view,
+                &subject,
+                "meron-mail-read-symbolic",
+                target,
+            );
 
             // Opening a conversation reads it, as in Gmail: at once, or once
             // it was looked at for as long as Preferences says.
@@ -1085,7 +1097,7 @@ impl Window {
             let toggle = gtk::ToggleButton::builder()
                 .child(
                     &adw::ButtonContent::builder()
-                        .icon_name("text-html-symbolic")
+                        .icon_name("text-x-generic-symbolic")
                         .label(t("settings.account.renderHtmlMessages"))
                         .halign(gtk::Align::Start)
                         .build(),
