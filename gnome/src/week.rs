@@ -116,11 +116,6 @@ fn week_title(start: NaiveDate) -> String {
     }
 }
 
-/// The Monday of the week `day` is in.
-pub fn week_start(day: NaiveDate) -> NaiveDate {
-    day - Duration::days(day.weekday().num_days_from_monday() as i64)
-}
-
 /// Something drawn against the hours: an event, or where one dragged goes.
 struct Block {
     widget: gtk::Widget,
@@ -192,7 +187,7 @@ impl Week {
         for hour in 0..24 {
             hours.append(
                 &gtk::Label::builder()
-                    .label(format!("{hour:02}:00"))
+                    .label(super::region::hour(hour))
                     .width_request(HOURS_WIDTH)
                     .height_request(HOUR as i32)
                     .yalign(0.0)
@@ -267,7 +262,7 @@ impl Week {
             blocks,
             landing: RefCell::default(),
             held: RefCell::default(),
-            start: Cell::new(week_start(Local::now().date_naive())),
+            start: Cell::new(super::region::week_start(Local::now().date_naive())),
         }
     }
 
@@ -612,7 +607,7 @@ impl Window {
 
     /// The week the full calendar shows.
     pub fn full_week(&self) -> NaiveDate {
-        week_start(date_of(&self.panels.full_mini.date()))
+        super::region::week_start(date_of(&self.panels.full_mini.date()))
     }
 
     pub fn full_week_title(&self) -> String {

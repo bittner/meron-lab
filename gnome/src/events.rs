@@ -243,7 +243,7 @@ pub fn span(start: i64, end: i64, all_day: bool) -> String {
     if to <= from {
         from_text.to_string()
     } else if to.date() == from.date() {
-        format!("{from_text} – {}", to.format("%H:%M"))
+        format!("{from_text} – {}", super::region::time(to.time()))
     } else {
         format!("{from_text} – {}", date(to, "%a, %-d %b %Y, %H:%M"))
     }
@@ -405,6 +405,8 @@ struct Form {
     notes: gtk::TextBuffer,
     /// The start as last seen, which the end keeps its distance from.
     started: Cell<NaiveDateTime>,
+    /// The end was put on the next day for its time.
+    past_midnight: Cell<bool>,
     quiet: Cell<bool>,
 }
 
@@ -515,6 +517,27 @@ impl Form {
                 form.choose_repeat(&made);
             }
         });
+    }
+
+    /// The end changed: one earlier in the day than the start is of the next
+    /// day, as of a party from 22:00 to 01:00, until it is later again.
+    fn end_moved(&self) {
+        if self.quiet.get() {
+            return;
+        }
+        let Some(now) = self.fields().filter(|now| !now.all_day) else {
+            return;
+        };
+        let (start, end) = (now.start, now.end);
+        let next = start.date() + chrono::Duration::days(1);
+        if end.date() == start.date() && end < start {
+            self.past_midnight.set(true);
+            self.end.set_day(next);
+        } else if self.past_midnight.get() && end.date() == next && end.time() >= start.time() {
+            // On the way to another time, as "1:00" is to "11:00".
+            self.past_midnight.set(false);
+            self.end.set_day(start.date());
+        }
     }
 
     /// The start changed: the end goes along, and so does the repeat.
@@ -865,6 +888,7 @@ impl Window {
             dialog: dialog.downgrade(),
             chosen: RefCell::new((opened.repeat.clone(), first)),
             started: Cell::new(opened.start),
+            past_midnight: Cell::new(false),
             item: item.clone(),
             opened,
             title: title.clone(),
@@ -872,7 +896,7 @@ impl Window {
             calendars: ids,
             all_day: all_day.clone(),
             start: start.clone(),
-            end,
+            end: end.clone(),
             repeat: repeat.clone(),
             repeats: RefCell::default(),
             alerts,
@@ -921,6 +945,12 @@ impl Window {
         start.connect_changed(move || {
             if let Some(form) = weak.upgrade() {
                 form.start_moved();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        end.connect_changed(move || {
+            if let Some(form) = weak.upgrade() {
+                form.end_moved();
             }
         });
         let weak = Rc::downgrade(&this);

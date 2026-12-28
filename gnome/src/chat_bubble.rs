@@ -18,7 +18,7 @@ const ASKED: usize = 200;
 fn time_of(message: &Value) -> String {
     let ms = message["date"].as_i64().unwrap_or_default();
     let at = Local.timestamp_millis_opt(ms).single();
-    at.map(|at| at.format("%H:%M").to_string())
+    at.map(|at| super::region::time(at.time()))
         .unwrap_or_default()
 }
 

@@ -286,7 +286,7 @@ impl Window {
         self.panels.previous.set_tooltip_text(Some(previous));
         self.panels.next.set_tooltip_text(Some(next));
         // The week the day picked is in is always among these.
-        let start = month - Duration::days(month.weekday().num_days_from_monday() as i64);
+        let start = super::region::week_start(month);
         let items = self.calendar_items(start, start + Duration::days(42)).await;
         if self.full_month() != month {
             return;

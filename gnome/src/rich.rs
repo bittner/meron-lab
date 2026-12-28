@@ -153,10 +153,23 @@ pub fn to_html(lines: &[Line]) -> String {
                     _ => ("<ul>".to_string(), "</ul>"),
                 };
                 html.push_str(&open);
+                let mut next = None;
                 while at < lines.len() && same(&lines[at]) {
-                    let count = start_of(&text_of(&lines[at])).1;
+                    let (start, count) = start_of(&text_of(&lines[at]));
                     let item = runs_html(&without_start(&lines[at], count));
-                    html.push_str(&format!("<li>{item}</li>"));
+                    // Numbers go as they were written, which may be dates.
+                    let tag = match start {
+                        Start::Number(number) => {
+                            let follows = next.is_none_or(|next| next == number);
+                            next = Some(number + 1);
+                            match follows {
+                                true => "<li>".to_string(),
+                                false => format!("<li value=\"{number}\">"),
+                            }
+                        }
+                        _ => "<li>".to_string(),
+                    };
+                    html.push_str(&format!("{tag}{item}</li>"));
                     at += 1;
                 }
                 html.push_str(close);
@@ -470,8 +483,10 @@ impl Reader {
             "li" => {
                 self.close();
                 self.in_item = true;
+                let own = attribute(tag, "value").and_then(|n| n.parse().ok());
                 self.item = Some(match self.list.as_mut()? {
                     Some(number) => {
+                        *number = own.unwrap_or(*number);
                         let this = *number;
                         *number = number.saturating_add(1);
                         format!("{this}. ")
@@ -1106,10 +1121,11 @@ impl Rich {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let this = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
+        keys.connect_key_pressed(move |_, key, code, modifiers| {
             let Some(this) = this.upgrade().filter(|this| this.on.get()) else {
                 return glib::Propagation::Proceed;
             };
+            let key = super::hotkeys::latin(key, code).unwrap_or(key);
             let held = modifiers & gtk::accelerator_get_default_mod_mask();
             let name = match key.to_lower() {
                 _ if held != gdk::ModifierType::CONTROL_MASK => None,
@@ -1505,6 +1521,10 @@ mod tests {
              <blockquote type=\"cite\"><p>b</p></blockquote></blockquote>"
         );
         assert_eq!(html("a < b  &"), "<p>a &lt; b&nbsp; &amp;</p>");
+        assert_eq!(
+            html("24. December\n31. December\n32. c"),
+            "<ol start=\"24\"><li>December</li><li value=\"31\">December</li><li>c</li></ol>"
+        );
         // Not an item: a year.
         assert_eq!(html("2026. Then"), "<p>2026. Then</p>");
     }
@@ -1519,6 +1539,7 @@ mod tests {
             "\na\n",
             "To do:\n• one\n• two\n\n3. c\n4. d\nEnd",
             "• a\n• b",
+            "24. December\n31. December\n1. January",
             "> a\n>\n> b\n>\n>\n> c\nd",
             "> > deep\n> less",
             "> • a\n> • b\n> text",

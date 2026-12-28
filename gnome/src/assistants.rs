@@ -305,7 +305,14 @@ impl Window {
             }
             let time = glib::DateTime::from_iso8601(&str_of(one, "time"), None)
                 .and_then(|time| time.to_local())
-                .and_then(|time| time.format("%H:%M"));
+                .map(|time| {
+                    let at = chrono::NaiveTime::from_hms_opt(
+                        time.hour() as u32,
+                        time.minute() as u32,
+                        0,
+                    );
+                    super::region::time(at.unwrap_or_default())
+                });
             let row = adw::ActionRow::builder()
                 .title(str_of(one, "tool"))
                 .subtitle(about.join(" · "))

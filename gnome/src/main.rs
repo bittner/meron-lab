@@ -96,6 +96,7 @@ mod reconnect;
 mod recorder;
 mod recovery;
 mod refresh;
+mod region;
 mod reminders;
 mod remote;
 mod repeat;
@@ -375,6 +376,8 @@ struct Window {
     draft_bubbles: RefCell<Vec<(String, glib::WeakRef<gtk::Box>)>>,
     /// The window waits for drafts to be saved before it closes.
     saving: Cell<bool>,
+    /// How many messages are on their way out of an editor.
+    sends: Cell<u32>,
     /// They are saved, or the user let them go: the window may close.
     leaving: Cell<bool>,
     /// How many times a setting was changed (see `set_pref`).
@@ -994,6 +997,7 @@ impl Window {
             writings: RefCell::default(),
             draft_bubbles: RefCell::default(),
             saving: Cell::default(),
+            sends: Cell::default(),
             leaving: Cell::default(),
             pref_writes: Cell::default(),
             mailbox: RefCell::new(Mailbox::Unified),
@@ -2748,7 +2752,22 @@ impl Window {
             lines,
             tooltip: None,
         };
-        self.card_row(thread, card, on_board)
+        let row = self.card_row(thread, card, on_board);
+        // What the looks of the row say, for who can't see them.
+        let mut says = Vec::new();
+        if unread > 0 {
+            says.push(t("common.unread").to_string());
+        }
+        if starred {
+            says.push(t("filters.starred").to_string());
+        }
+        says.extend([boards::one_line(&sender), boards::one_line(&line)]);
+        if let Some(date) = thread["date"].as_i64().filter(|date| *date > 0) {
+            says.push(short_date(date));
+        }
+        says.retain(|part| !part.is_empty());
+        row.update_property(&[gtk::accessible::Property::Label(&says.join(", "))]);
+        row
     }
 
     /// The row of a list, or the card on the board, of anything that opens as
@@ -4287,7 +4306,7 @@ fn short_date(unix: i64) -> String {
     let now = Local::now();
     let days = (now.date_naive() - when.date_naive()).num_days();
     if days == 0 {
-        when.format("%H:%M").to_string()
+        region::time(when.time())
     } else if (1..7).contains(&days) {
         date(when, "%a")
     } else if when.year() == now.year() {

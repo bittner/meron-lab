@@ -500,6 +500,10 @@ pub fn date(when: impl Into<When>, format: &str) -> String {
     let When(when) = when.into();
     let language = texts().language;
     let mut ordered = in_order(format, language);
+    if super::region::has_12_hours() {
+        // Written out: not every language has names for the halves of a day.
+        ordered = ordered.replace("%H:%M", &super::region::time(when.time()));
+    }
     if language == "ar" {
         // Its short names are single letters, some the same for two days.
         ordered = ordered.replace("%a", "%A");
@@ -554,6 +558,8 @@ fn in_order(format: &str, language: &str) -> String {
         "ja" | "zh_Hans" | "zh_Hant" => ("%Y年", "%-m月", "%-d日"),
         "ko" => ("%Y년 ", "%-m월 ", "%-d일"),
         "hu" => ("%Y. ", "%B ", "%-d."),
+        // A day before its month is "the 28th" there, which a point says.
+        "de" | "et" | "lv" => return format.replace("%-d %", "%-d. %"),
         _ => return format.to_string(),
     };
     let (named, rest) = match format.split_once(", ") {
@@ -840,7 +846,9 @@ mod tests {
 
     #[test]
     fn dates_go_by_the_language() {
-        assert_eq!(in_order("%a, %-d %b %Y", "de"), "%a, %-d %b %Y");
+        assert_eq!(in_order("%a, %-d %b %Y", "fr"), "%a, %-d %b %Y");
+        assert_eq!(in_order("%a, %-d %b %Y", "de"), "%a, %-d. %b %Y");
+        assert_eq!(in_order("%-d", "de"), "%-d");
         assert_eq!(
             in_order("%a, %-d %b %Y, %H:%M", "ja"),
             "%Y年%-m月%-d日 (%a) %H:%M"

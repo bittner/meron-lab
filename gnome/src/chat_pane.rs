@@ -138,7 +138,7 @@ fn day_label(day: chrono::NaiveDate) -> String {
     } else {
         "%A, %-d %B %Y"
     };
-    day.format(shape).to_string()
+    super::i18n::date(day, shape)
 }
 
 pub fn id_of(message: &Value) -> i64 {

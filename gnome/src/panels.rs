@@ -358,10 +358,10 @@ impl Panels {
         }
         let weekdays = gtk::Box::builder().homogeneous(true).build();
         weekdays.add_css_class("month-weekdays");
-        let monday = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
+        let first = super::region::week_start(Local::now().date_naive());
         for offset in 0..7 {
             let name = label(
-                &date(monday + Duration::days(offset), "%a"),
+                &date(first + Duration::days(offset), "%a"),
                 &["caption-heading", "dim-label"],
             );
             weekdays.append(&name);
@@ -550,6 +550,14 @@ impl Panels {
 
 impl Window {
     pub fn wire_panels(self: &Rc<Self>) {
+        let edit = gio::SimpleAction::new("edit-task", Some(glib::VariantTy::STRING));
+        let w = Rc::downgrade(self);
+        edit.connect_activate(move |_, id| {
+            if let (Some(w), Some(id)) = (w.upgrade(), id.and_then(|id| id.str())) {
+                w.edit_task(id);
+            }
+        });
+        self.window.add_action(&edit);
         let panels = &self.panels;
         let w = self.clone();
         panels
@@ -1095,7 +1103,7 @@ impl Window {
                 day => (date(day, "%a, %-d %b"), "dim-label"),
             };
             if let Some(time) = task_editor::due_time(due, has_time) {
-                text_due.push_str(&time.format(", %H:%M").to_string());
+                text_due.push_str(&format!(", {}", super::region::time(time)));
             }
             text.append(&label(&text_due, &["caption", class]));
         }
@@ -1304,6 +1312,14 @@ impl Window {
             .child(&overlay)
             .activatable(false)
             .build();
+        // Enter opens it too.
+        if editor.is_none() && !read_only {
+            row.set_detailed_action_name(&gio::Action::print_detailed_name(
+                "win.edit-task",
+                Some(&task_id.to_variant()),
+            ));
+            row.set_activatable(true);
+        }
         if done {
             row.add_css_class("task-done");
         }
@@ -1498,7 +1514,7 @@ pub fn clock(unix: i64) -> String {
     Local
         .timestamp_opt(unix, 0)
         .single()
-        .map(|when| when.format("%H:%M").to_string())
+        .map(|when| super::region::time(when.time()))
         .unwrap_or_default()
 }
 

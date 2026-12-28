@@ -719,11 +719,13 @@ impl Window {
         if self.saving.replace(true) {
             return false;
         }
-        self.toasts.add_toast(adw::Toast::new(if writing {
-            t("composer.status.savingDraft")
-        } else {
-            t("composer.status.sending")
-        }));
+        let sending = self.sends.get() > 0;
+        self.toasts
+            .add_toast(adw::Toast::new(if writing && !sending {
+                t("composer.status.savingDraft")
+            } else {
+                t("composer.status.sending")
+            }));
         // Nothing more is written while it saves.
         let held = self.toasts.child();
         if let Some(held) = &held {

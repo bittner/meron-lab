@@ -51,15 +51,6 @@ pub fn due_at(day: NaiveDate, time: Option<NaiveTime>) -> i64 {
         .map_or(0, |when| when.timestamp())
 }
 
-/// A time typed as "9:30" or "09:30".
-pub fn parse_time(text: &str) -> Option<NaiveTime> {
-    let (hour, minute) = text.trim().split_once(':')?;
-    if minute.len() != 2 {
-        return None;
-    }
-    NaiveTime::from_hms_opt(hour.parse().ok()?, minute.parse().ok()?, 0)
-}
-
 /// The editor for `fields`. `save` stores changed fields, `close` ends editing
 /// (after `finish` saved what changed), and `date_only` leaves out the time
 /// for lists that keep only days. `mail` opens the mail it is about.
@@ -163,8 +154,8 @@ pub fn editor(
     // The due time, shown once there is one; a time typed but not yet
     // entered saves along when the editor finishes.
     let time = gtk::Entry::builder()
-        .width_chars(5)
-        .max_width_chars(5)
+        .width_chars(8)
+        .max_width_chars(8)
         .tooltip_text(t("tasks.dueTime"))
         .build();
     time.add_css_class("flat");
@@ -177,9 +168,11 @@ pub fn editor(
             if !done.replace(true) {
                 let mut fields = typed();
                 let shown = WidgetExt::is_visible(&time);
-                if let (true, Some(day), Some(at)) =
-                    (shown, due_day(fields.due_at), parse_time(&time.text()))
-                {
+                if let (true, Some(day), Some(at)) = (
+                    shown,
+                    due_day(fields.due_at),
+                    super::region::parse_time(&time.text()),
+                ) {
                     fields.due_at = due_at(day, Some(at));
                     fields.due_has_time = true;
                 }
@@ -249,10 +242,7 @@ pub fn editor(
             day.set_label(&shown.map_or(t("tasks.dueDate").into(), |when| date(when, "%-d %b %Y")));
             let at = due_time(fields.due_at, fields.due_has_time);
             time.set_visible(at.is_some());
-            time.set_text(
-                &at.map(|at| at.format("%H:%M").to_string())
-                    .unwrap_or_default(),
-            );
+            time.set_text(&at.map(super::region::time).unwrap_or_default());
             add_time.set_visible(at.is_none() && shown.is_some() && !date_only);
             // With a time set, the first clear drops just the time.
             clear.set_tooltip_text(Some(if at.is_some() {
@@ -360,7 +350,7 @@ pub fn editor(
                     due_time(fields.due_at, fields.due_has_time),
                 )
             };
-            match (day, parse_time(&time.text())) {
+            match (day, super::region::parse_time(&time.text())) {
                 (Some(day), Some(typed)) if Some(typed) != at => {
                     set_due(due_at(day, Some(typed)), true)
                 }
@@ -485,17 +475,6 @@ pub struct Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn times_are_typed_with_two_digit_minutes() {
-        assert_eq!(parse_time("9:30"), NaiveTime::from_hms_opt(9, 30, 0));
-        assert_eq!(parse_time(" 09:05 "), NaiveTime::from_hms_opt(9, 5, 0));
-        assert_eq!(parse_time("23:59"), NaiveTime::from_hms_opt(23, 59, 0));
-        assert_eq!(parse_time("24:00"), None);
-        assert_eq!(parse_time("9:5"), None);
-        assert_eq!(parse_time("9"), None);
-        assert_eq!(parse_time(""), None);
-    }
 
     #[test]
     fn a_due_date_is_local_midnight_and_keeps_its_time() {

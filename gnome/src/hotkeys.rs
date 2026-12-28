@@ -356,6 +356,30 @@ fn key_of(c: char) -> gdk::Key {
     unsafe { from_glib(gdk::ffi::gdk_unicode_to_keyval(c.into())) }
 }
 
+/// What the key at `code` types on a US keyboard, by the codes of X11.
+fn us_key(code: u32) -> Option<char> {
+    [(24, "qwertyuiop"), (38, "asdfghjkl"), (52, "zxcvbnm")]
+        .iter()
+        .find_map(|(first, row)| row.chars().nth(code.checked_sub(*first)? as usize))
+}
+
+/// The Latin letter on a key that types one of another script, as on a
+/// Russian keyboard: shortcuts are named by those. By the user's own Latin
+/// layout where they have one. None where the key needs no such help.
+pub fn latin(key: gdk::Key, code: u32) -> Option<gdk::Key> {
+    let other = |c: char| c.is_alphabetic() && !c.is_ascii() && !('\u{c0}'..'\u{250}').contains(&c);
+    key.to_unicode().filter(|c| other(*c))?;
+    let latin = |key: &gdk::Key| key.to_unicode().is_some_and(|c| c.is_ascii_alphabetic());
+    let layouts = gdk::Display::default().and_then(|display| display.map_keycode(code));
+    layouts
+        .into_iter()
+        .flatten()
+        .filter(|(at, _)| at.level() == 0)
+        .map(|(_, key)| key)
+        .find(latin)
+        .or_else(|| us_key(code).map(key_of))
+}
+
 impl Chord {
     /// One stored, where it is whole.
     fn read(value: &Value) -> Option<Chord> {
@@ -523,6 +547,17 @@ pub fn named(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
 }
 
 /// Whether what is typed goes into `focus`.
+fn in_side_panel(focus: &gtk::Widget) -> bool {
+    let mut at = Some(focus.clone());
+    while let Some(widget) = at {
+        if widget.has_css_class("side-panel") {
+            return true;
+        }
+        at = widget.parent();
+    }
+    false
+}
+
 fn is_typing(focus: &gtk::Widget) -> bool {
     focus.is::<gtk::Text>() || focus.is::<gtk::TextView>() || super::web_page::is_page(focus)
 }
@@ -643,8 +678,14 @@ impl Window {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
-            let pressed = |w: Rc<Self>| w.link_key(key, modifiers) || w.bare_key(key, modifiers);
+        keys.connect_key_pressed(move |_, key, code, modifiers| {
+            let named = latin(key, code);
+            let pressed = |w: Rc<Self>| {
+                w.link_key(named.unwrap_or(key), modifiers)
+                    || w.plain_paste(named.unwrap_or(key), modifiers)
+                    || w.bare_key(key, modifiers)
+                    || named.is_some_and(|key| w.bare_key(key, modifiers))
+            };
             match w.upgrade().is_some_and(pressed) {
                 true => glib::Propagation::Stop,
                 false => glib::Propagation::Proceed,
@@ -683,6 +724,37 @@ impl Window {
                 .is_some_and(|focus| focus.activate_action("rich.link", None).is_ok())
     }
 
+    /// Ctrl+Shift+V pastes without formatting where one writes, as in many
+    /// apps, before it switches the view. Whether it did.
+    fn plain_paste(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+        let held = modifiers & gtk::accelerator_get_default_mod_mask();
+        if key.to_lower() != gdk::Key::v
+            || held != gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK
+        {
+            return false;
+        }
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let Some(focus) = focus.filter(is_typing) else {
+            return false;
+        };
+        let Some(view) = focus.downcast_ref::<gtk::TextView>() else {
+            // One line has no formatting to begin with.
+            return focus.activate_action("clipboard.paste", None).is_ok();
+        };
+        let view = view.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(Some(text)) = view.clipboard().read_text_future().await {
+                let (buffer, editable) = (view.buffer(), view.is_editable());
+                buffer.begin_user_action();
+                buffer.delete_selection(true, editable);
+                buffer.insert_interactive_at_cursor(&text, editable);
+                buffer.end_user_action();
+                view.scroll_mark_onscreen(&buffer.get_insert());
+            }
+        });
+        true
+    }
+
     /// A key pressed in the window. Whether it was a shortcut.
     fn bare_key(self: &Rc<Self>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
@@ -713,6 +785,8 @@ impl Window {
                 || focus.is::<gtk::Switch>()
                 // A minimized column of the board, pressed like one.
                 || focus.has_css_class("minimized")
+                // Of the side panel, which has days, tasks and more to choose.
+                || in_side_panel(focus)
         };
         if chord.key == " " && focus.as_ref().is_some_and(pressing) {
             return false;
@@ -1017,6 +1091,19 @@ mod tests {
         assert_eq!(find(gdk::Key::numbersign, shift), Some("thread.delete"));
         assert_eq!(find(gdk::Key::numbersign, none()), Some("thread.delete"));
         assert!(Chord::pressed(gdk::Key::Shift_L, none()).is_none());
+    }
+
+    #[test]
+    fn a_russian_keyboard_has_the_letters_of_a_us_one() {
+        assert_eq!(
+            [us_key(44), us_key(28), us_key(58)],
+            ['j', 't', 'm'].map(Some)
+        );
+        assert_eq!([us_key(10), us_key(36), us_key(59)], [None; 3]);
+        // What a Latin layout types is taken as it is.
+        for key in [gdk::Key::j, gdk::Key::eacute, gdk::Key::slash, gdk::Key::F5] {
+            assert_eq!(latin(key, 44), None);
+        }
     }
 
     #[test]

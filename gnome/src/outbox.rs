@@ -316,16 +316,32 @@ impl Window {
         Ok(())
     }
 
-    /// Whether to schedule a message that has no subject.
-    pub async fn sure_without_subject(&self) -> bool {
-        ask::confirm(
-            &self.front(),
-            t("scheduled.noSubject"),
-            "",
-            t("scheduled.sendLater"),
-            false,
-        )
-        .await
+    /// Whether to send a message that has no subject, now or `later`.
+    pub async fn sure_without_subject(&self, later: bool) -> bool {
+        let (title, action) = if later {
+            (t("scheduled.noSubject"), t("scheduled.sendLater"))
+        } else {
+            (t("composer.noSubjectConfirm"), t("buttons.send"))
+        };
+        ask::confirm(&self.front(), title, "", action, false).await
+    }
+
+    /// Whether to send to what isn't a whole address: one server refuses the
+    /// message for it, another only the address.
+    pub async fn sure_of_recipients(&self, lists: &[&str]) -> bool {
+        let wrong = crate::chips::incomplete(lists);
+        wrong.is_empty()
+            || ask::confirm(
+                &self.front(),
+                t("composer.invalidRecipient.title"),
+                &tf(
+                    "composer.invalidRecipient.message",
+                    &[("addresses", &wrong.join(", "))],
+                ),
+                t("crypto.keyChange.sendAnyway"),
+                false,
+            )
+            .await
     }
 
     /// Say that a scheduled message went out: it leaves the list on its own.

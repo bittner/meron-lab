@@ -54,6 +54,15 @@ fn is_complete(entry: &str) -> bool {
     is_bare_address(named.map_or(entry, |(_, address)| address.trim()))
 }
 
+/// Those of `lists` of recipients that mail can't go to as they are.
+pub fn incomplete(lists: &[&str]) -> Vec<String> {
+    lists
+        .iter()
+        .flat_map(|list| split_addresses(list))
+        .filter(|entry| !entry.trim().is_empty() && !is_complete(entry))
+        .collect()
+}
+
 /// `entry` as it can stand in a list: a quote or a bracket left open, as in a
 /// line cut short, would take in whoever comes after it.
 fn closed(entry: String) -> String {

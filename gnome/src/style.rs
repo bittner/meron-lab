@@ -582,38 +582,39 @@ tabbar tabbox.single-tab tab:selected:hover {
   outline: 2px solid color-mix(in srgb, var(--accent-color) 50%, transparent);
   outline-offset: -2px;
 }
-/* Initials on the colors of Meron's avatars (see avatar.rs). */
+/* Initials on the colors of Meron's avatars (see avatar.rs), each as dark as
+   white letters need: 3 to 1 where it is lightest. */
 .tint-0 avatar:not(.image) {
   color: white;
-  background-image: linear-gradient(to top right, #848de3, #6568d7);
+  background-image: linear-gradient(to top right, #828be0, #6366d4);
 }
 .tint-1 avatar:not(.image) {
   color: white;
-  background-image: linear-gradient(to top right, #a48ee7, #8660db);
+  background-image: linear-gradient(to top right, #9a85d9, #7e5ace);
 }
 .tint-2 avatar:not(.image) {
   color: white;
-  background-image: linear-gradient(to top right, #47cdbc, #2eb1a2);
+  background-image: linear-gradient(to top right, #38a295, #248c80);
 }
 .tint-3 avatar:not(.image) {
   color: white;
-  background-image: linear-gradient(to top right, #4ccb9d, #2ab184);
+  background-image: linear-gradient(to top right, #3da37e, #228e6a);
 }
 .tint-4 avatar:not(.image) {
   color: white;
-  background-image: linear-gradient(to top right, #e67787, #d84760);
+  background-image: linear-gradient(to top right, #dc7281, #ce445c);
 }
 .tint-5 avatar:not(.image) {
   color: white;
-  background-image: linear-gradient(to top right, #efbf43, #e5a02a);
+  background-image: linear-gradient(to top right, #b18d32, #a9761f);
 }
 .tint-6 avatar:not(.image) {
   color: white;
-  background-image: linear-gradient(to top right, #4eb8e7, #27a0d6);
+  background-image: linear-gradient(to top right, #429bc3, #2187b5);
 }
 .tint-7 avatar:not(.image) {
   color: white;
-  background-image: linear-gradient(to top right, #d880e6, #c44fd6);
+  background-image: linear-gradient(to top right, #c374d0, #b147c2);
 }
 .kanban-list {
   background: none;

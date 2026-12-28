@@ -2983,7 +2983,7 @@ fn bubble_card(
     let time = Local
         .timestamp_opt(date, 0)
         .single()
-        .map(|when| when.format("%H:%M").to_string())
+        .map(|when| super::region::time(when.time()))
         .unwrap_or_default();
 
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);

@@ -150,7 +150,7 @@ impl Window {
             self.show_books().await;
             let book = self.panels.contacts_book.borrow().clone();
             let result = if book.is_empty() {
-                let params = json!({ "query": query, "limit": 100, "directory": true });
+                let params = json!({ "query": query, "limit": 1000, "directory": true });
                 self.core.call("mail.suggestContacts", params).await
             } else {
                 self.book_contacts(&book, &query).await

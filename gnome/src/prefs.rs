@@ -358,9 +358,14 @@ fn with_item(mut list: Vec<String>, item: &str, on: bool) -> Vec<String> {
     list
 }
 
+/// A time of day as the clock shows it, of one as Meron keeps it.
+fn as_shown(kept: &str) -> String {
+    crate::region::parse_time(kept).map_or_else(|| kept.to_string(), crate::region::time)
+}
+
 /// A time of day as Meron keeps it, from what was typed.
 fn clock(typed: &str) -> Option<String> {
-    crate::task_editor::parse_time(typed).map(|time| time.format("%H:%M").to_string())
+    crate::region::parse_time(typed).map(|time| time.format("%H:%M").to_string())
 }
 
 impl Window {
@@ -1018,10 +1023,10 @@ impl Window {
                 ("end", t("settings.quietHours.until")),
             ] {
                 let entry = gtk::Entry::builder()
-                    .text(str_of(range, key))
+                    .text(as_shown(&str_of(range, key)))
                     .tooltip_text(tooltip)
-                    .width_chars(5)
-                    .max_width_chars(5)
+                    .width_chars(8)
+                    .max_width_chars(8)
                     .valign(gtk::Align::Center)
                     .build();
                 // Kept once it is a time: with Enter, or as the entry is left.
@@ -1040,7 +1045,7 @@ impl Window {
                             return;
                         };
                         let time = clock(&entry.text()).unwrap_or_else(|| was.clone());
-                        entry.set_text(&time);
+                        entry.set_text(&as_shown(&time));
                         if time != was {
                             ranges.borrow_mut()[at][key] = json!(time);
                             keep(false);

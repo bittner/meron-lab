@@ -813,6 +813,12 @@ impl Window {
                 .sync_create()
                 .build();
         }
+        let first = Rc::downgrade(&cc);
+        copies.connect_clicked(move |copies| {
+            if let Some(cc) = first.upgrade().filter(|_| copies.is_active()) {
+                cc.entry.grab_focus();
+            }
+        });
         // Cc and Bcc open for a chip being dragged, to fold away again if it
         // went elsewhere. After the drag has begun or ended, not amid it.
         let opened = Rc::new(Cell::new(false));
@@ -1163,6 +1169,7 @@ impl Window {
                 send_label.set_label(t("composer.status.sending"));
                 // The files stay as they are while it goes out.
                 attachments.set_locked(true);
+                w.sends.set(w.sends.get() + 1);
                 // Nor does the rest change, or go.
                 let held = [
                     fields.clone().upcast::<gtk::Widget>(),
@@ -1183,14 +1190,20 @@ impl Window {
                 glib::spawn_future_local(async move {
                     let unlock = || {
                         busy.set(false);
+                        w.sends.set(w.sends.get() - 1);
                         attachments.set_locked(false);
                         held.iter().for_each(|widget| widget.set_sensitive(true));
                         send.set_sensitive(true);
                         send_label.set_label(t("buttons.send"));
                     };
-                    if at.is_some()
-                        && draft.subject.trim().is_empty()
-                        && !w.sure_without_subject().await
+                    if !w
+                        .sure_of_recipients(&[&draft.to, &draft.cc, &draft.bcc])
+                        .await
+                    {
+                        return unlock();
+                    }
+                    if draft.subject.trim().is_empty()
+                        && !w.sure_without_subject(at.is_some()).await
                     {
                         return unlock();
                     }
@@ -1230,6 +1243,7 @@ impl Window {
                     };
                     match result {
                         Ok(result) => {
+                            w.sends.set(w.sends.get() - 1);
                             w.toasts.add_toast(adw::Toast::new(done));
                             w.warn_undelivered(&result);
                             let bubbles = w.bubbles_of(&keeper);

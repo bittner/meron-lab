@@ -3,7 +3,7 @@
 
 use super::i18n::{date, t};
 use super::panels::date_of;
-use super::task_editor::parse_time;
+use super::region::parse_time;
 use adw::prelude::*;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike};
 use gtk::glib;
@@ -65,8 +65,8 @@ impl When {
             .css_classes(["flat"])
             .build();
         let time = gtk::Entry::builder()
-            .width_chars(5)
-            .max_width_chars(5)
+            .width_chars(8)
+            .max_width_chars(8)
             .tooltip_text(t("scheduled.time"))
             .valign(gtk::Align::Center)
             .activates_default(true)
@@ -135,7 +135,7 @@ impl When {
         {
             self.0.calendar.select_day(&date);
         }
-        self.0.time.set_text(&at.format("%H:%M").to_string());
+        self.0.time.set_text(&super::region::time(at.time()));
         self.0.quiet.set(false);
         self.show_day();
     }
@@ -143,6 +143,19 @@ impl When {
     /// Whether it asks for the time too, or only the day.
     pub fn set_timed(&self, timed: bool) {
         self.0.time.set_visible(timed);
+    }
+
+    /// Another day, with the time as it is typed.
+    pub fn set_day(&self, day: NaiveDate) {
+        self.0.quiet.set(true);
+        self.0.day.set(day);
+        if let Ok(date) =
+            glib::DateTime::from_local(day.year(), day.month() as i32, day.day() as i32, 0, 0, 0.0)
+        {
+            self.0.calendar.select_day(&date);
+        }
+        self.0.quiet.set(false);
+        self.show_day();
     }
 
     pub fn connect_changed(&self, then: impl Fn() + 'static) {
