@@ -857,6 +857,23 @@ impl Window {
         }
     }
 
+    /// Add to the tooltips of the strip's items the keys that open them.
+    pub fn show_rail_keys(&self) {
+        let overrides = self.prefs.get(OVERRIDES);
+        let keys = SHORTCUTS
+            .iter()
+            .filter(|known| known.id.starts_with("view.rail"))
+            .map(|known| known.chord(&overrides).label());
+        let rows = (0..)
+            .map_while(|at| self.mailboxes.row_at_index(at))
+            // Its own: the strip may be out of sight itself.
+            .filter(|row| row.get_visible());
+        for (row, keys) in rows.zip(keys) {
+            let name = row.tooltip_text().unwrap_or_default();
+            row.set_tooltip_text(Some(&format!("{name} ({keys})")));
+        }
+    }
+
     /// Open the strip's item in `slot`, counted from 1 among those shown.
     fn go_to_rail(&self, slot: usize) {
         let mut at = 0;

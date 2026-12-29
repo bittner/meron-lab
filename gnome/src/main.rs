@@ -1855,6 +1855,7 @@ impl Window {
             row.set_visible(!self.prefs.hides(&str_of(account, "id")));
             self.mailboxes.append(&row);
         }
+        self.show_rail_keys();
         self.select_shown_mailbox();
         if let Some(row) = focused.and_then(|index| self.mailboxes.row_at_index(index)) {
             row.grab_focus();
@@ -2817,7 +2818,7 @@ impl Window {
             date: thread["date"].as_i64().unwrap_or(0),
             unread: unread > 0,
             lines,
-            tooltip: None,
+            tooltip: boards::one_line(&line),
         };
         let row = self.card_row(thread, card, mixed);
         // What the looks of the row say, for who can't see them.
@@ -2879,7 +2880,11 @@ impl Window {
             row_box.upcast()
         };
         let row = gtk::ListBoxRow::builder().child(&content).build();
-        row.set_tooltip_text(card.tooltip.as_deref());
+        row.set_tooltip_text(
+            Some(&card.tooltip)
+                .filter(|tip| !tip.is_empty())
+                .map(|tip| tip.as_str()),
+        );
         // A middle click opens the thread in a tab of its own, as in a browser.
         // (A double click keeps the following tab instead; see on_double_click.)
         let click = gtk::GestureClick::builder().button(2).build();
@@ -4212,15 +4217,10 @@ fn tile_row(tile: &gtk::Overlay, title: &str, unread: u64, group: &str) -> gtk::
         });
         tile.add_overlay(&badge);
     }
-    let tooltip = if unread > 0 {
-        format!("{title} ({unread})")
-    } else {
-        title.to_string()
-    };
     gtk::ListBoxRow::builder()
         .name(group)
         .child(&frame::rail_item(tile))
-        .tooltip_text(tooltip)
+        .tooltip_text(title)
         .build()
 }
 
@@ -4321,7 +4321,8 @@ pub struct Card {
     pub unread: bool,
     /// What is below the name.
     pub lines: Vec<gtk::Widget>,
-    pub tooltip: Option<String>,
+    /// The title in full, as the row may cut it short.
+    pub tooltip: String,
 }
 
 /// Whether a thread is a feed, or all of an account's feeds as one.

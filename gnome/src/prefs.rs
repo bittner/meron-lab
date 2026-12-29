@@ -452,7 +452,10 @@ impl Window {
             }
             WEEK_NUMBERS if self.on_calendar() => self.load_full_calendar(),
             crate::views::VIEWS => self.views_changed(),
-            crate::hotkeys::OVERRIDES => self.follow_hotkeys(),
+            crate::hotkeys::OVERRIDES => {
+                self.follow_hotkeys();
+                self.redraw_strip();
+            }
             // Those open show it at once.
             LAYOUT | LONG_WHOLE | LONG_SCROLLS => self.layout_watches.tell(),
             _ => {}

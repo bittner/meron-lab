@@ -762,13 +762,14 @@ impl Window {
         // Tells accounts apart, so one alone needs none.
         let account = self.chats.account(&str_of(chat, "account_id"));
         let account = account.filter(|_| self.chats.accounts.borrow().len() > 1);
-        let tooltip = account.map(|account| {
-            format!(
+        let tooltip = match account {
+            Some(account) => format!(
                 "{name}\n{} · {}",
                 chats::service_name(&str_of(&account, "service")),
                 str_of(&account, "name")
-            )
-        });
+            ),
+            None => name.clone(),
+        };
         Card {
             avatar: self.chat_avatar(&name, &str_of(chat, "avatar"), avatar),
             who: above,
@@ -799,7 +800,7 @@ impl Window {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         row.append(&card.avatar);
         row.append(&lines);
-        row.set_tooltip_text(card.tooltip.as_deref());
+        row.set_tooltip_text(Some(&card.tooltip));
         row
     }
 
