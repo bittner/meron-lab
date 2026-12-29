@@ -1432,6 +1432,11 @@ impl Window {
     pub fn say(&self, text: &str) {
         let toast = adw::Toast::new(text);
         toast.set_use_markup(false);
+        self.show_toast(toast);
+    }
+
+    /// Shows a notice in the window in front.
+    pub fn show_toast(&self, toast: adw::Toast) {
         match self.beside.front() {
             Some((_, toasts)) => toasts.add_toast(toast),
             None => self.toasts.add_toast(toast),

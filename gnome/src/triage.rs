@@ -940,7 +940,11 @@ impl Window {
                 "alarm-symbolic",
                 t("tasks.addOrRemind"),
                 move |menu| match w.upgrade() {
-                    Some(w) => w.task_page(menu, &of).upcast(),
+                    Some(w) => {
+                        let ids = ["account_id", "thread_id"].map(|key| str_of(&of, key));
+                        w.task_page(menu, &task_title(&of), &ids[0], &ids[1])
+                            .upcast()
+                    }
                     None => gtk::Box::default().upcast(),
                 },
             ));
@@ -1035,57 +1039,6 @@ impl Window {
             w.do_to(t, None, Deed::Delete)
         });
         vec![marks, open, places, vec![gone.danger()]]
-    }
-
-    /// The lists a conversation can be made a task of, and the times to be
-    /// reminded of it at.
-    fn task_page(self: &Rc<Self>, menu: &gtk::Popover, thread: &Value) -> gtk::Box {
-        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let lists = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let title = task_title(thread);
-        let (account, id) = (str_of(thread, "account_id"), str_of(thread, "thread_id"));
-        let heading = |text| {
-            let heading = label(text, &["caption-heading", "dim-label"]);
-            heading.set_margin_start(10);
-            heading.set_margin_top(4);
-            heading.set_margin_bottom(4);
-            heading
-        };
-        page.append(&heading(t("tasks.addFromMessage")));
-        page.append(&lists);
-        page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        page.append(&heading(t("tasks.remindMe")));
-        let reminders = self.reminder_items(&title, &account, &id);
-        page.append(&menus::list(menu, &vec![reminders]));
-        let (w, menu) = (self.clone(), menu.downgrade());
-        glib::spawn_future_local(async move {
-            let known = match w.core.call("tasks.lists", json!({})).await {
-                Ok(known) => known,
-                Err(err) => return w.say(&plain(&err)),
-            };
-            let Some(menu) = menu.upgrade() else { return };
-            let items = known["lists"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|list| list["read_only"] != true)
-                .map(|list| {
-                    let (w, title) = (Rc::downgrade(&w), title.clone());
-                    let (account, id, list_id) = (account.clone(), id.clone(), str_of(list, "id"));
-                    let name = super::task_lists::list_name(list);
-                    Item::new("object-select-symbolic", &name, move || {
-                        let Some(w) = w.upgrade() else { return };
-                        let (title, account) = (title.clone(), account.clone());
-                        let (id, list_id) = (id.clone(), list_id.clone());
-                        glib::spawn_future_local(async move {
-                            w.add_to_tasks(&title, &account, &id, Some(&list_id)).await;
-                        });
-                    })
-                })
-                .collect();
-            menus::fill(&lists, &menu, &vec![items]);
-        });
-        page
     }
 
     /// Do one thing to one conversation, from its menu or from the button

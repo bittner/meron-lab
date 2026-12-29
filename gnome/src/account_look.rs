@@ -78,6 +78,19 @@ impl Window {
         avatar
     }
 
+    /// The picture and name of the account `id`.
+    pub fn account_line(&self, id: &str) -> gtk::Box {
+        let account = self.account(id).unwrap_or_default();
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.append(&self.account_avatar(&account, 20));
+        let name = match str_of(&account, "display_name") {
+            name if name.trim().is_empty() => str_of(&account, "email"),
+            name => name,
+        };
+        line.append(&crate::label(&name, &[]));
+        line
+    }
+
     /// The accounts of a drop-down of their ids, each by its picture and name.
     /// The rows of `choice`, where given, mark the one chosen in it.
     pub fn account_lines(
@@ -91,15 +104,7 @@ impl Window {
                 return;
             };
             let id = item.item().and_downcast::<gtk::StringObject>();
-            let account = id.and_then(|id| w.account(&id.string()));
-            let account = account.unwrap_or_default();
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            line.append(&w.account_avatar(&account, 20));
-            let name = match str_of(&account, "display_name") {
-                name if name.trim().is_empty() => str_of(&account, "email"),
-                name => name,
-            };
-            line.append(&crate::label(&name, &[]));
+            let line = w.account_line(&id.map(|id| id.string()).unwrap_or_default());
             if let Some(choice) = choice.as_ref().and_then(|choice| choice.upgrade()) {
                 let mark = gtk::Image::from_icon_name("object-select-symbolic");
                 let at = item.position();

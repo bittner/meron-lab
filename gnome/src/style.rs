@@ -250,6 +250,9 @@ const CSS: &str = r#"
 .row-line {
   font-size: 0.85em;
 }
+.in-tasks {
+  color: var(--accent-color);
+}
 .star {
   color: #e5a50a;
 }
@@ -290,8 +293,7 @@ const CSS: &str = r#"
   padding: 6px 0;
 }
 /* On the pages, which are cut off at their edges. */
-.menu-list > contents > stack > box,
-.menu-list > contents > stack > scrolledwindow > viewport > box,
+.menu-list > contents > scrolledwindow > viewport > box,
 .menu-list > contents > box {
   padding: 0 6px;
 }
@@ -306,6 +308,10 @@ const CSS: &str = r#"
 }
 .menu-list button.flat.chat-emoji {
   padding: 2px 4px;
+}
+/* What it holds is open beside the menu. */
+.menu-list button.flat.opened {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
 }
 .menu-list button.flat.danger {
   color: var(--error-color);

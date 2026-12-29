@@ -143,6 +143,20 @@ impl Window {
         });
         // Room for names, before they are read.
         content.set_size_request(240, -1);
+        let account = content.first_child().and_downcast::<gtk::DropDown>();
+        if let Some(account) = account.filter(|account| account.is_visible()) {
+            let (w, of) = (Rc::downgrade(self), account.model());
+            let lines = self.account_lines(Some(&account));
+            let unfolding = super::menus::unfolds(&account, &lines, move |at| {
+                let id = of.as_ref().and_then(|of| of.item(at));
+                match (w.upgrade(), id.and_downcast::<gtk::StringObject>()) {
+                    (Some(w), Some(id)) => w.account_line(&id.string()).upcast(),
+                    _ => gtk::Box::default().upcast(),
+                }
+            });
+            account.set_visible(false);
+            content.prepend(&unfolding);
+        }
         fill();
         content.upcast()
     }

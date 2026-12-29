@@ -125,7 +125,10 @@ impl Window {
     }
 
     async fn remind_at(&self, title: &str, account: &str, thread: &str, at: i64) {
-        match self.set_reminder(title, account, thread, at).await {
+        let held = self.filing.hold(thread).await;
+        let set = self.set_reminder(title, account, thread, at).await;
+        drop(held);
+        match set {
             Ok(()) => self.say(&tf("tasks.reminderSet", &[("time", &long_date(at))])),
             Err(err) => self.say(&plain(&err)),
         }

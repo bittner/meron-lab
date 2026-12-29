@@ -1,10 +1,10 @@
 //! The menus of a right click, as in Meron: what can be done, in groups, each
-//! with its icon. What holds more slides in, as in GNOME's own menus, so one
-//! popover shows it all.
+//! with its icon. What holds more opens beside the menu, as the pointer rests on
+//! it, it is clicked, or the arrow key goes into it.
 
 use super::label;
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -54,7 +54,8 @@ impl Item {
         Item::of(icon, text, Act::Run(Rc::new(run)))
     }
 
-    /// One that shows more in its place.
+    /// One that shows more beside it. What that offers closes the whole menu,
+    /// which it is given.
     pub fn more(
         icon: &'static str,
         text: &str,
@@ -203,60 +204,247 @@ impl Item {
             Act::Show(_) => {}
             Act::Open(under) => {
                 line.append(&gtk::Image::from_icon_name("go-next-symbolic"));
-                let title = self.text.clone();
-                button.connect_clicked(move |button| {
-                    if let Some(menu) = menu.upgrade() {
-                        open(&menu, button, &title, &under(&menu));
-                    }
-                });
+                opens_beside(&button, &menu, under);
+                return button;
             }
         }
+        rests_on(&button, close_beside);
         button
     }
 }
 
-/// Slide `content` in, in place of the items `from` is among.
-fn open(menu: &gtk::Popover, from: &gtk::Button, title: &str, content: &gtk::Widget) {
-    let Some(pages) = menu.child().and_downcast::<gtk::Stack>() else {
-        return;
-    };
-    let Some(before) = pages.visible_child() else {
-        return;
-    };
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    line.append(&gtk::Image::from_icon_name("go-previous-symbolic"));
-    line.append(&label(title, &["heading"]));
-    let back = gtk::Button::builder()
-        .child(&line)
-        .css_classes(["flat"])
-        .build();
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    page.append(&back);
-    page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    page.append(content);
-    pages.add_child(&page);
-    pages.set_visible_child(&page);
-    let (pages, shown, from) = (pages.downgrade(), page.downgrade(), from.downgrade());
-    back.connect_clicked(move |_| {
-        let (Some(pages), Some(page)) = (pages.upgrade(), shown.upgrade()) else {
-            return;
-        };
-        pages.set_visible_child(&before);
-        if let Some(from) = from.upgrade() {
-            from.grab_focus();
-        }
-        // Once it has slid away.
-        let wait = std::time::Duration::from_millis(u64::from(pages.transition_duration()) + 50);
-        glib::timeout_add_local_once(wait, move || {
-            if page.parent().is_some() {
-                pages.remove(&page);
+/// How long the pointer rests on an item before what is beside the menu
+/// changes: on its way there it may cross others.
+const REST: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Have `then` run once the pointer rests on `button`.
+fn rests_on(button: &gtk::Button, then: impl Fn(&gtk::Button) + 'static) {
+    let then = Rc::new(then);
+    // Counts the times it came and went: only a wait none cut short is over.
+    let turn = Rc::new(Cell::new(0u32));
+    let motion = gtk::EventControllerMotion::new();
+    let (came, on) = (turn.clone(), button.downgrade());
+    motion.connect_enter(move |_, _, _| {
+        let now = came.get().wrapping_add(1);
+        came.set(now);
+        let (came, on, then) = (came.clone(), on.clone(), then.clone());
+        glib::timeout_add_local_once(REST, move || {
+            if let Some(button) = on.upgrade()
+                && came.get() == now
+                && button.is_mapped()
+            {
+                then(&button);
             }
         });
     });
-    // The keyboard goes on in it.
-    if !content.child_focus(gtk::DirectionType::TabForward) {
-        back.grab_focus();
+    motion.connect_leave(move |_| turn.set(turn.get().wrapping_add(1)));
+    button.add_controller(motion);
+}
+
+/// What is open beside the menu `button` is in.
+fn beside(button: &gtk::Button) -> Option<gtk::Popover> {
+    let mut child = button.parent()?.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Ok(side) = widget.downcast::<gtk::Popover>()
+            && side.is_visible()
+        {
+            return Some(side);
+        }
     }
+    None
+}
+
+fn close_beside(button: &gtk::Button) {
+    if let Some(side) = beside(button) {
+        side.popdown();
+    }
+}
+
+/// The keys that go into what is beside an item, and back out.
+fn arrows(widget: &impl IsA<gtk::Widget>) -> (gdk::Key, gdk::Key) {
+    if widget.direction() == gtk::TextDirection::Rtl {
+        (gdk::Key::Left, gdk::Key::Right)
+    } else {
+        (gdk::Key::Right, gdk::Key::Left)
+    }
+}
+
+/// Have `button` open what is `under` it beside `menu`.
+fn opens_beside(button: &gtk::Button, menu: &glib::WeakRef<gtk::Popover>, under: Under) {
+    let open = {
+        let menu = menu.clone();
+        Rc::new(move |button: &gtk::Button, focus: bool| {
+            let shown = beside(button).filter(|_| button.has_css_class("opened"));
+            let side = match (shown, menu.upgrade()) {
+                (Some(side), _) => side,
+                (None, Some(menu)) => {
+                    close_beside(button);
+                    match open(&menu, button, &under(&menu)) {
+                        Some(side) => side,
+                        None => return,
+                    }
+                }
+                (None, None) => return,
+            };
+            // The keyboard goes on in it, once what it holds is read, unless
+            // it went elsewhere meanwhile.
+            if focus && !side.child_focus(gtk::DirectionType::TabForward) {
+                let (side, button) = (side.downgrade(), button.downgrade());
+                glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
+                    match (side.upgrade(), button.upgrade()) {
+                        (Some(side), Some(button))
+                            if side.is_visible()
+                                && button.has_focus()
+                                && !side.child_focus(gtk::DirectionType::TabForward) =>
+                        {
+                            glib::ControlFlow::Continue
+                        }
+                        _ => glib::ControlFlow::Break,
+                    }
+                });
+            }
+        })
+    };
+    let hovered = open.clone();
+    rests_on(button, move |button| hovered(button, false));
+    let clicked = open.clone();
+    button.connect_clicked(move |button| clicked(button, true));
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |keys, key, _, _| {
+        match keys.widget().and_downcast::<gtk::Button>() {
+            Some(button) if key == arrows(&button).0 => {
+                open(&button, true);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    button.add_controller(keys);
+}
+
+/// Show `content` beside `menu`, next to `from`, until either is closed.
+fn open(menu: &gtk::Popover, from: &gtk::Button, content: &gtk::Widget) -> Option<gtk::Popover> {
+    // In what the item is in: within the button, its clicks would be the
+    // button's too.
+    let list = from.parent()?;
+    let bounds = from.compute_bounds(&list)?;
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.append(content);
+    let rtl = from.direction() == gtk::TextDirection::Rtl;
+    let side = gtk::Popover::builder()
+        .child(&page)
+        .has_arrow(false)
+        // The menu's own closes both.
+        .autohide(false)
+        .position(if rtl {
+            gtk::PositionType::Left
+        } else {
+            gtk::PositionType::Right
+        })
+        .valign(gtk::Align::Start)
+        .css_classes(["menu-list"])
+        .build();
+    side.set_parent(&list);
+    side.set_pointing_to(Some(&gdk::Rectangle::new(
+        bounds.x() as i32,
+        bounds.y() as i32,
+        bounds.width() as i32,
+        bounds.height() as i32,
+    )));
+    // Its first item level with this one.
+    side.set_offset(if rtl { -4 } else { 4 }, -7);
+    from.add_css_class("opened");
+
+    let keys = gtk::EventControllerKey::new();
+    let (closing, back) = (side.downgrade(), from.downgrade());
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let (Some(side), Some(from)) = (closing.upgrade(), back.upgrade()) else {
+            return glib::Propagation::Proceed;
+        };
+        if key != gdk::Key::Escape && key != arrows(&from).1 {
+            return glib::Propagation::Proceed;
+        }
+        from.grab_focus();
+        side.popdown();
+        glib::Propagation::Stop
+    });
+    page.add_controller(keys);
+
+    let with_menu = side.downgrade();
+    let following = Cell::new(Some(menu.connect_closed(move |_| {
+        if let Some(side) = with_menu.upgrade() {
+            side.popdown();
+        }
+    })));
+    let (menu, from) = (menu.downgrade(), from.downgrade());
+    side.connect_closed(move |side| {
+        if let (Some(menu), Some(id)) = (menu.upgrade(), following.take()) {
+            menu.disconnect(id);
+        }
+        if let Some(from) = from.upgrade() {
+            from.remove_css_class("opened");
+        }
+        let side = side.clone();
+        // What was picked in it still has to run.
+        glib::idle_add_local_once(move || side.unparent());
+    });
+    side.popup();
+    Some(side)
+}
+
+/// What stands for `picker` in a menu: its choices unfold under it, drawn by
+/// `lines`, where a popover of its own would close the menu as it is clicked.
+/// `shown` draws the one chosen.
+pub fn unfolds(
+    picker: &gtk::DropDown,
+    lines: &gtk::SignalListItemFactory,
+    shown: impl Fn(u32) -> gtk::Widget + 'static,
+) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let chosen = adw::Bin::builder().hexpand(true).build();
+    chosen.set_child(Some(&shown(picker.selected())));
+    line.append(&chosen);
+    line.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+    let button = gtk::ToggleButton::builder()
+        .child(&line)
+        .css_classes(["flat"])
+        .build();
+    button.set_tooltip_text(picker.tooltip_text().as_deref());
+    let list = gtk::ListView::builder()
+        .model(&gtk::NoSelection::new(picker.model()))
+        .factory(lines)
+        .single_click_activate(true)
+        .build();
+    let choices = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(200)
+        .child(&list)
+        .build();
+    button
+        .bind_property("active", &choices, "visible")
+        .sync_create()
+        .build();
+    let (picking, folding) = (picker.downgrade(), button.downgrade());
+    list.connect_activate(move |_, at| {
+        if let (Some(picker), Some(button)) = (picking.upgrade(), folding.upgrade()) {
+            // Before its row goes, with the keyboard on it.
+            button.grab_focus();
+            button.set_active(false);
+            picker.set_selected(at);
+        }
+    });
+    let chosen = chosen.downgrade();
+    picker.connect_selected_notify(move |picker| {
+        if let Some(chosen) = chosen.upgrade() {
+            chosen.set_child(Some(&shown(picker.selected())));
+        }
+    });
+    let all = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    all.append(&button);
+    all.append(&choices);
+    all
 }
 
 /// Put `groups` in `list`, in place of what was there, a line between them.
@@ -283,14 +471,7 @@ pub fn list(menu: &gtk::Popover, groups: &Groups) -> gtk::Box {
 
 /// A menu of `groups`, to be shown somewhere.
 pub fn popover(groups: &Groups) -> gtk::Popover {
-    let pages = gtk::Stack::builder()
-        .hhomogeneous(false)
-        .vhomogeneous(false)
-        .interpolate_size(true)
-        .transition_type(gtk::StackTransitionType::SlideLeftRight)
-        .build();
     let menu = gtk::Popover::builder()
-        .child(&pages)
         .has_arrow(false)
         .css_classes(["menu-list"])
         .build();
@@ -301,7 +482,7 @@ pub fn popover(groups: &Groups) -> gtk::Popover {
         .propagate_natural_height(true)
         .child(&list(&menu, groups))
         .build();
-    pages.add_child(&scroll);
+    menu.set_child(Some(&scroll));
     menu
 }
 
@@ -322,9 +503,7 @@ pub fn made_as_it_opens(
 
 /// Put `above` at the top of a menu's items.
 pub fn put_above(menu: &gtk::Popover, above: &impl IsA<gtk::Widget>) {
-    let pages = menu.child().and_downcast::<gtk::Stack>();
-    let scroll = pages.and_then(|pages| pages.visible_child());
-    let view = scroll.and_then(|scroll| scroll.first_child());
+    let view = menu.child().and_then(|scroll| scroll.first_child());
     let items = view.and_then(|view| view.first_child());
     if let Some(items) = items.and_downcast::<gtk::Box>() {
         items.prepend(above);
@@ -332,7 +511,7 @@ pub fn put_above(menu: &gtk::Popover, above: &impl IsA<gtk::Widget>) {
 }
 
 /// The menu at a place in `over`, as a right click asks for.
-pub fn show_at(menu: &gtk::Popover, over: &gtk::Box, spot: &gtk::gdk::Rectangle) {
+pub fn show_at(menu: &gtk::Popover, over: &gtk::Box, spot: &gdk::Rectangle) {
     menu.set_halign(gtk::Align::Start);
     super::triage::show_over(over, spot, menu);
     menu.popup();
@@ -351,6 +530,6 @@ pub fn show_in(menu: &gtk::Popover, widget: &gtk::Widget, (x, y): (f64, f64)) {
     let Some(over) = over else { return };
     let point = gtk::graphene::Point::new(x as f32, y as f32);
     let point = widget.compute_point(&over, &point).unwrap_or(point);
-    let spot = gtk::gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
+    let spot = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
     show_at(menu, &over, &spot);
 }

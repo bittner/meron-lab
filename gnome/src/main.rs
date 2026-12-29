@@ -122,6 +122,7 @@ mod switch_folder;
 mod sync;
 mod sync_setup;
 mod tabs;
+mod task_button;
 mod task_editor;
 mod task_lists;
 mod task_notice;
@@ -337,6 +338,9 @@ struct Window {
     key_watches: keys::Watches,
     /// The conversations open, to draw anew as how they are laid out changes.
     layout_watches: keys::Watches,
+    /// The conversations' Tasks buttons, to look again as tasks change.
+    task_watches: keys::Watches,
+    filing: Rc<task_button::Filing>,
     mail_watches: refresh::Watches,
     syncing: sync::Syncing,
     here: here::Here,
@@ -1037,6 +1041,8 @@ impl Window {
             pictures: pictures::Pictures::default(),
             key_watches: keys::Watches::default(),
             layout_watches: keys::Watches::default(),
+            task_watches: keys::Watches::default(),
+            filing: Rc::default(),
             mail_watches: refresh::Watches::default(),
             syncing: sync::Syncing::default(),
             here,

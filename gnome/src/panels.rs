@@ -749,8 +749,9 @@ impl Window {
     }
 
     /// Tasks changed, here or elsewhere: the side panel shows them anew
-    /// when it shows them at all.
+    /// when it shows them at all, and conversations whether they have one.
     pub fn tasks_changed(self: &Rc<Self>) {
+        self.task_watches.tell();
         if self.panel() == "tasks" {
             self.clone().load_tasks();
         }
@@ -1070,6 +1071,8 @@ impl Window {
     fn task_summary(self: &Rc<Self>, task: &Value, done: bool) -> gtk::Box {
         let title = label(&str_of(task, "title"), &[]);
         title.set_wrap(true);
+        // A long address breaks anywhere, so the panel keeps its width.
+        title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         title.set_ellipsize(gtk::pango::EllipsizeMode::None);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
         text.set_valign(gtk::Align::Center);
@@ -1079,6 +1082,7 @@ impl Window {
         if !notes.is_empty() {
             let notes = label(&notes, &["caption", "dim-label"]);
             notes.set_wrap(true);
+            notes.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             notes.set_lines(4);
             notes.set_ellipsize(gtk::pango::EllipsizeMode::End);
             text.append(&notes);
@@ -1330,20 +1334,25 @@ impl Window {
         delete.connect_clicked({
             let w = self.clone();
             let params = json!({ "task_id": task_id });
+            let thread = str_of(task, "thread_id");
             move |_| {
-                let w = w.clone();
+                let (w, thread) = (w.clone(), thread.clone());
                 let params = params.clone();
                 // Deleted, the core's "tasks.changed" redraws the list.
                 glib::spawn_future_local(async move {
                     match w.core.call("tasks.delete", params).await {
-                        Ok(answer) => w.notify(task_notice::after_delete(&answer)),
+                        Ok(answer) => {
+                            w.filing.withdraw(&thread);
+                            w.notify(task_notice::after_delete(&answer));
+                        }
                         Err(err) => w.task_error(&err),
                     }
                 });
             }
         });
+        let thread = str_of(task, "thread_id");
         check.connect_toggled(move |check| {
-            let w = self.clone();
+            let (w, thread) = (self.clone(), thread.clone());
             let done = check.is_active();
             // Ticked, the task closes, saving what was typed, rather than
             // staying open under Completed.
@@ -1364,6 +1373,9 @@ impl Window {
                 // done, the redraw puts the box back as it was.
                 match w.core.call("tasks.setDone", params).await {
                     Ok(_) => {
+                        if done {
+                            w.filing.withdraw(&thread);
+                        }
                         if let Some(notice) = task_notice::after_tick(&task_id, done) {
                             w.notify(notice);
                         }

@@ -950,26 +950,8 @@ impl Window {
 
         // Adding to Tasks is real: the task links back to this conversation.
         let task = round_button("checkbox-checked-symbolic", t("tasks.addFromMessage"));
-        let w = self.clone();
-        let (account, thread, title_text) = (
-            ids.account.clone(),
-            thread_id.to_string(),
-            subject.to_string(),
-        );
-        // A second press while the first is still filing is dropped.
-        let filing = Rc::new(Cell::new(false));
-        task.connect_clicked(move |_| {
-            if filing.replace(true) {
-                return;
-            }
-            let (w, filing) = (w.clone(), filing.clone());
-            let (title, account, thread) = (title_text.clone(), account.clone(), thread.clone());
-            glib::spawn_future_local(async move {
-                w.add_to_tasks(&title, &account, &thread, None).await;
-                filing.set(false);
-            });
-        });
         if self.prefs.tasks() {
+            self.follow_task(&task, subject, &ids.account, thread_id);
             tools.push(("tasks", task));
         }
 
@@ -2216,31 +2198,6 @@ pub fn in_empty_reply(widget: &gtk::Widget) -> bool {
 }
 
 impl Window {
-    /// File a task that links back to a conversation. One with a task still
-    /// open is only pointed out, as in Meron; one whose task is done can be
-    /// added again, as a new follow-up. It goes to `list`, or the first one.
-    pub async fn add_to_tasks(&self, title: &str, account: &str, thread: &str, list: Option<&str>) {
-        let open = self
-            .core
-            .call("tasks.forThread", json!({ "thread_id": thread }))
-            .await
-            .is_ok_and(|result| {
-                let tasks = result["tasks"].as_array();
-                tasks.is_some_and(|tasks| tasks.iter().any(|task| task["done"] != true))
-            });
-        if open {
-            return self.say(t("tasks.alreadyInTasks"));
-        }
-        let mut params = json!({ "title": title, "account": account, "thread_id": thread });
-        if let Some(list) = list {
-            params["list_id"] = json!(list);
-        }
-        match self.core.call("tasks.create", params).await {
-            Ok(_) => self.say(t("tasks.addedFromMessage")),
-            Err(err) => self.say(&plain(&err)),
-        }
-    }
-
     /// Archive, move or delete the conversation `from` is in.
     pub fn remove_thread(
         self: Rc<Self>,
