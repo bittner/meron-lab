@@ -658,6 +658,26 @@ tabbar tabbox.single-tab tab:selected:hover {
 entry.with-options {
   padding-right: 30px;
 }
+/* The column the board's search is limited to. */
+.search-chip {
+  margin: 0 6px 0 2px;
+  padding: 0 2px 0 4px;
+  min-height: 22px;
+  border-radius: 6px;
+  font-size: 0.9em;
+  font-weight: 600;
+  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 12%, transparent);
+}
+.search-chip avatar {
+  font-size: 7px;
+}
+.title-bar .search-chip > button.flat {
+  -gtk-icon-size: 12px;
+  min-width: 18px;
+  min-height: 18px;
+  border-radius: 4px;
+}
 .search-options-button {
   margin-right: 2px;
   min-width: 26px;
@@ -1546,6 +1566,10 @@ button.event-chip.event-block.filled:hover {
 entry.with-options:dir(rtl) {
   padding-right: 9px;
   padding-left: 30px;
+}
+.search-chip:dir(rtl) {
+  margin: 0 2px 0 6px;
+  padding: 0 4px 0 2px;
 }
 .search-options-button:dir(rtl) {
   margin-right: 0;

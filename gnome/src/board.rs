@@ -16,7 +16,7 @@ use super::{
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -42,6 +42,8 @@ pub struct Column {
     menu: gtk::MenuButton,
     threads: RefCell<Vec<Value>>,
     minimized: Rc<Cell<bool>>,
+    /// Minimizes it, or widens it again.
+    turn: OnceCell<Rc<dyn Fn(bool)>>,
     /// Loads started, and the latest one shown, so a slow load doesn't put
     /// older mail back over newer.
     loads_started: Cell<u64>,
@@ -53,6 +55,15 @@ pub struct Column {
     live: Cell<bool>,
     /// Asked of the server once, when it was never fetched.
     fetched: Cell<bool>,
+}
+
+impl Column {
+    /// Widen it if it is minimized: what a search finds in it would be hidden.
+    fn widen(&self) {
+        if let Some(turn) = self.turn.get().filter(|_| self.minimized.get()) {
+            turn(false);
+        }
+    }
 }
 
 impl Filter {
@@ -238,6 +249,7 @@ pub struct Board {
     /// any ("Search in" among the options).
     pub search_field: super::search::SearchField,
     search_column: RefCell<Option<Rc<Column>>>,
+    search_chip: super::search::Chip,
     scope_choice: gtk::DropDown,
     columns_box: gtk::Box,
     name: gtk::Label,
@@ -497,6 +509,7 @@ impl Board {
         let search_field = super::search::search_field(t("kanban.searchBoardAction"));
         let search = search_field.entry.clone();
         search_field.options.save.set_visible(true);
+        let search_chip = super::search::Chip::new(&search, t("kanban.searchScope.allColumns"));
 
         // Title row: the board's tile and name, then the filters.
         let plain = gtk::Image::from_icon_name("meron-board-symbolic");
@@ -636,6 +649,7 @@ impl Board {
             search,
             search_field,
             search_column: RefCell::default(),
+            search_chip,
             scope_choice: gtk::DropDown::from_strings(&[t("kanban.searchScope.allColumns")]),
             columns_box,
             name,
@@ -807,7 +821,12 @@ impl Window {
                     .save_sensitive(column.as_ref().map(|column| &column.spec).is_some_and(
                         |spec| spec.query.is_none() && !spec.starred() && !spec.of_chats(),
                     ));
-                w.limit_search(column);
+                w.limit_search(column.clone());
+                if let Some(column) = column.filter(|c| changed && c.minimized.get()) {
+                    column.widen();
+                    // Widening it took the focus out of the options.
+                    choice.grab_focus();
+                }
                 if changed && !w.board.search.text().is_empty() {
                     w.clone().load_board();
                 }
@@ -843,6 +862,17 @@ impl Window {
                 follow(choice);
             });
         self.board.save_sensitive(false);
+
+        let w = self.clone();
+        self.board
+            .search_chip
+            .connect_remove(&field.entry, move || {
+                w.limit_search(None);
+                w.board.search.grab_focus();
+                if !w.board.search.text().is_empty() {
+                    w.clone().load_board();
+                }
+            });
 
         // A saved search lives in one column's account and folder, as in Meron.
         let w = self.clone();
@@ -905,22 +935,28 @@ impl Window {
         self.clone().load_column(column, Load::Quiet);
     }
 
-    /// Limit the board's search to one column, which the search then names,
+    /// Limit the board's search to one column, which a chip in it then names,
     /// or to none.
     fn limit_search(&self, column: Option<Rc<Column>>) {
+        let chip = &self.board.search_chip;
         let hint = match &column {
             Some(column) => {
-                // No avatar here to tell the service of chats.
+                let place = self.column_place(&column.spec);
+                // The avatar doesn't tell the service of chats.
                 let name = if column.spec.of_chats() {
-                    self.column_place(&column.spec)
+                    place.clone()
                 } else {
                     self.column_title(&column.spec)
                 };
-                format!("{}: {name}", t("kanban.actions.searchColumn"))
+                chip.show(&column.avatar, &name, &place);
+                t("kanban.actions.searchColumn")
             }
-            None => t("kanban.searchBoardAction").to_string(),
+            None => {
+                chip.hide();
+                t("kanban.searchBoardAction")
+            }
         };
-        self.board.search.set_placeholder_text(Some(&hint));
+        self.board.search.set_placeholder_text(Some(hint));
         self.board.search_column.replace(column);
     }
 
@@ -1796,6 +1832,7 @@ impl Window {
             menu: menu.clone(),
             threads: RefCell::default(),
             minimized: Rc::default(),
+            turn: OnceCell::new(),
             loads_started: Cell::new(0),
             load_shown: Cell::new(0),
             fetch_started: Cell::new(0),
@@ -1845,7 +1882,7 @@ impl Window {
             }
         };
         let w = Rc::downgrade(self);
-        super::column_fold::foldable(
+        let turn = super::column_fold::foldable(
             &column.widget,
             &head,
             &minimize,
@@ -1860,6 +1897,7 @@ impl Window {
             },
             saved,
         );
+        let _ = column.turn.set(turn);
         column
     }
 
@@ -1989,6 +2027,7 @@ impl Window {
             t("kanban.actions.search"),
             |w, c| {
                 w.limit_search(Some(c.clone()));
+                c.widen();
                 w.board
                     .save_sensitive(c.spec.query.is_none() && !c.spec.starred());
                 w.board.search.grab_focus();

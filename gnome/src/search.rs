@@ -18,6 +18,101 @@ pub struct SearchField {
     pub options: Options,
 }
 
+/// What a search is limited to, inside the field before what is typed, with a
+/// button to search everything again.
+pub struct Chip {
+    root: gtk::Box,
+    label: gtk::Label,
+    close: gtk::Button,
+}
+
+impl Chip {
+    /// A chip in `entry`, hidden until it has something to show. `everything`
+    /// says what its button goes back to searching.
+    pub fn new(entry: &gtk::SearchEntry, everything: &str) -> Chip {
+        let label = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(18)
+            .build();
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text(everything)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let root = gtk::Box::builder()
+            .spacing(4)
+            .valign(gtk::Align::Center)
+            .css_classes(["search-chip"])
+            .visible(false)
+            .build();
+        root.append(&label);
+        root.append(&close);
+        // By itself the entry gives room only to the children it made, and lets
+        // go only of them.
+        entry.set_layout_manager(Some(gtk::BoxLayout::new(gtk::Orientation::Horizontal)));
+        if let Some(text) = entry.delegate().and_downcast::<gtk::Text>() {
+            text.set_hexpand(true);
+        }
+        // After the magnifier.
+        root.insert_after(entry, entry.first_child().as_ref());
+        let chip = root.downgrade();
+        entry.connect_destroy(move |_| {
+            if let Some(chip) = chip.upgrade() {
+                chip.unparent();
+            }
+        });
+        Chip { root, label, close }
+    }
+
+    /// Show `name` after a small copy of `avatar`, with `place` as the tooltip.
+    pub fn show(&self, avatar: &adw::Avatar, name: &str, place: &str) {
+        self.drop_avatar();
+        let small = crate::avatar::new(16, None, true);
+        // Its picture may still be on its way.
+        for property in ["text", "show-initials", "icon-name", "custom-image"] {
+            avatar
+                .bind_property(property, &small, property)
+                .sync_create()
+                .build();
+        }
+        self.root.prepend(&small);
+        self.label.set_label(name);
+        self.label.set_tooltip_text(Some(place));
+        self.root.set_visible(true);
+    }
+
+    pub fn hide(&self) {
+        self.root.set_visible(false);
+        self.drop_avatar();
+    }
+
+    fn drop_avatar(&self) {
+        if let Some(old) = self.root.first_child().filter(|old| *old != self.label) {
+            self.root.remove(&old);
+        }
+    }
+
+    /// Call `remove` for its button, and for Backspace with nothing typed.
+    pub fn connect_remove(&self, entry: &gtk::SearchEntry, remove: impl Fn() + 'static) {
+        let remove = Rc::new(remove);
+        let removing = remove.clone();
+        self.close.connect_clicked(move |_| removing());
+        // Not from the key itself, which an input method may be using.
+        if let Some(text) = entry.delegate().and_downcast::<gtk::Text>() {
+            let chip = self.root.downgrade();
+            text.connect_backspace(move |text| {
+                let shown = chip.upgrade().is_some_and(|chip| chip.is_visible());
+                if shown && text.text().is_empty() {
+                    // GTK would beep, with nothing to delete.
+                    text.stop_signal_emission_by_name("backspace");
+                    remove();
+                }
+            });
+        }
+    }
+}
+
 /// The options form, filled from the field's text when it opens.
 #[derive(Clone)]
 pub struct Options {
