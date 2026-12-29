@@ -554,7 +554,8 @@ impl ThreadSearch {
                 // so the match is there to scroll to.
                 let zoom = web.zoom_level();
                 let (top, bottom, height) = (top * zoom, bottom * zoom, height * zoom);
-                web.set_size_request(-1, (height.ceil() as i32).clamp(40, 20_000));
+                let tallest = crate::reader::tallest(&web);
+                web.set_size_request(-1, (height.ceil() as i32).clamp(40, tallest));
                 let laid_out = web.downgrade();
                 crate::fold::after_layout(&web, move || {
                     let (Some(web), Some(bodies)) = (laid_out.upgrade(), bodies.upgrade()) else {
@@ -570,7 +571,7 @@ impl ThreadSearch {
 /// Lets the search read and mark a mail's page: before the page loads.
 pub fn searchable(content: &webkit::UserContentManager) {
     content.add_script(&webkit::UserScript::new(
-        PAGE_SEARCH_SCRIPT,
+        &PAGE_SEARCH_SCRIPT.replace("PAGE_HEIGHT", crate::reader::PAGE_HEIGHT_SCRIPT),
         webkit::UserContentInjectedFrames::TopFrame,
         webkit::UserScriptInjectionTime::End,
         &[],
@@ -597,7 +598,8 @@ fn mark_page(web: &webkit::WebView, text: &str, marks: &[(usize, usize, bool)]) 
 
 /// The search in a mail's page: its text, as the search reads it, and
 /// marking matches in it by UTF-16 offsets into that text. A match in the
-/// folded quote opens it, as its toggle would.
+/// folded quote opens it, as its toggle would, and one in a closed `<details>`
+/// opens that. PAGE_HEIGHT is the reader's PAGE_HEIGHT_SCRIPT.
 const PAGE_SEARCH_SCRIPT: &str = r#"
 (function () {
   var style = document.createElement('style');
@@ -654,16 +656,14 @@ const PAGE_SEARCH_SCRIPT: &str = r#"
       var toggle = document.querySelector('.meron-quote-toggle');
       if (toggle) toggle.click();
     }
-    var rect = mark.getBoundingClientRect();
-    // The page's height, as the reader's PAGE_HEIGHT_SCRIPT measures it.
-    var body = document.body, height = document.documentElement.scrollHeight;
-    if (body) {
-      var shown = document.createRange();
-      shown.selectNodeContents(body);
-      var style = getComputedStyle(body);
-      height = shown.getBoundingClientRect().bottom + window.scrollY
-        + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom);
+    // Its summary shows while it is closed.
+    for (var held = mark, part; (part = held.parentElement); held = part) {
+      if (part.localName === 'details' && held !== part.querySelector(':scope > summary')) {
+        part.open = true;
+      }
     }
+    var rect = mark.getBoundingClientRect();
+    var height = PAGE_HEIGHT;
     return [rect.top + window.scrollY, rect.bottom + window.scrollY, height];
   };
 })();

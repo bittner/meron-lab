@@ -2800,6 +2800,21 @@ impl Window {
                     fit_page_height(&page);
                 }
             });
+            run_in_page(&content, TOGGLE_SCRIPT);
+            content.register_script_message_handler("meronToggle", None);
+            let (weak, page) = (fold.downgrade(), web.downgrade());
+            content.connect_script_message_received(Some("meronToggle"), move |_, value| {
+                if let Some(fold) = weak.upgrade() {
+                    match value.to_str().as_str() {
+                        "opened" => fold.part_opened(),
+                        "closed" => fold.hold(),
+                        _ => {}
+                    }
+                }
+                if let Some(page) = page.upgrade() {
+                    fit_page(&page);
+                }
+            });
         }
         if self.prefs.dark_bodies()
             && adw::StyleManager::default().is_dark()
@@ -2868,6 +2883,8 @@ impl Window {
                 fit_page(web);
             }
         });
+        // On another screen it may be another height at most.
+        web.connect_scale_factor_notify(fit_page_height);
         fold.set_wanted(None);
         let closing = web.downgrade();
         fold.set_content(&web, move || {
@@ -3550,14 +3567,22 @@ fn round_button(icon: &str, tooltip: &str) -> gtk::Button {
 /// The least an HTML body of only text is wide, as in Meron.
 const LEAST_WIDTH: i32 = 232;
 
-/// How tall a mail's web view gets at most.
-const TALLEST: i32 = 20_000;
+/// How tall a mail's web view gets at most: one of more of the screen's own
+/// pixels than graphics drivers have pictures for stays blank.
+pub fn tallest(web: &webkit::WebView) -> i32 {
+    const PIXELS: i32 = 16_384;
+    PIXELS / web.scale_factor().max(1)
+}
 
 /// The view is as tall as its page, so the page has no scrollbar of its own
 /// beside its text, as in Meron: what it measures short is only a margin.
+/// Long lines in a `<details>` stay within it: its bubble would grow wide as
+/// it is opened (see make_room).
 const WHOLE_PAGE_CSS: &str = "
 html:not(.meron-tall) { overflow-y: hidden !important; }
 html:not(.meron-tall) body { height: auto !important; max-height: none !important; }
+details { overflow-wrap: anywhere; }
+details pre { overflow-x: auto !important; max-width: 100% !important; box-sizing: border-box; }
 ";
 
 /// Sizes a mail's web view to its page, which it doesn't grow with by itself.
@@ -3575,17 +3600,20 @@ fn fit_page_height(web: &webkit::WebView) {
         move |height| {
             let height = height.map(|value| value.to_int32()).unwrap_or(480);
             let height = (f64::from(height) * sized.zoom_level()).ceil() as i32;
-            sized.set_size_request(-1, height.clamp(40, TALLEST));
-            if height > TALLEST {
-                // The rest is reached by scrolling the page itself.
-                sized.evaluate_javascript(
-                    "document.documentElement.classList.add('meron-tall')",
-                    None,
-                    None,
-                    None::<&gio::Cancellable>,
-                    |_| {},
-                );
-            }
+            let tallest = tallest(&sized);
+            sized.set_size_request(-1, height.clamp(40, tallest));
+            // The rest is reached by scrolling the page itself, which is back
+            // at its top once it all fits.
+            sized.evaluate_javascript(
+                &format!(
+                    "document.documentElement.classList.toggle('meron-tall', {}) || scrollTo(0, 0)",
+                    height > tallest
+                ),
+                None,
+                None,
+                None::<&gio::Cancellable>,
+                |_| {},
+            );
         },
     );
 }
@@ -3702,6 +3730,7 @@ const FIT_WIDE_SCRIPT: &str = r#"(() => {
   fit();
   window.addEventListener('load', fit);
   window.addEventListener('resize', fit);
+  document.addEventListener('toggle', fit, true);
 })()"#;
 
 /// How wide a page of only text would be with each paragraph on one line, as
@@ -3747,28 +3776,57 @@ const TEXT_WIDTH_SCRIPT: &str = r#"(() => {
   return Math.ceil(text / (1 - share));
 })()"#;
 
-const PAGE_HEIGHT_SCRIPT: &str = r#"(() => {
+/// How far down what a page shows reaches. What a closed `<details>` holds is
+/// not shown, but WebKit tells its place as if it were.
+pub const PAGE_HEIGHT_SCRIPT: &str = r#"(() => {
   const body = document.body;
   if (!body) return document.documentElement.scrollHeight;
-  const shown = document.createRange();
-  shown.selectNodeContents(body);
-  const style = getComputedStyle(body);
-  const end = shown.getBoundingClientRect().bottom
-    + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom);
+  const text = document.createRange();
   // A part may stick out below the one it is in, as a floated picture does,
   // unless that one cuts it off.
   const lowest = (parent) => {
-    let low = 0;
-    for (const part of parent.children) {
+    const closed = parent.localName === 'details' && !parent.open;
+    const summary = closed && parent.querySelector(':scope > summary');
+    let low = -Infinity;
+    for (const part of closed ? (summary ? [summary] : []) : parent.childNodes) {
+      if (part.nodeType === Node.TEXT_NODE) {
+        text.selectNodeContents(part);
+        const box = text.getBoundingClientRect();
+        if (box.height > 0) low = Math.max(low, box.bottom);
+        continue;
+      }
+      if (part.nodeType !== Node.ELEMENT_NODE) continue;
       const look = getComputedStyle(part);
       if (look.display === 'none' || look.position === 'fixed') continue;
       const box = part.getBoundingClientRect();
-      if (box.width > 0 && box.height > 0) low = Math.max(low, box.bottom);
+      if (box.height > 0) low = Math.max(low, box.bottom);
       if (look.overflowY === 'visible') low = Math.max(low, lowest(part));
     }
     return low;
   };
-  return Math.ceil(Math.max(end, lowest(body)) + window.scrollY);
+  const style = getComputedStyle(body);
+  const end = Math.max(lowest(body), body.getBoundingClientRect().top)
+    + (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.marginBottom) || 0);
+  return Math.ceil(end + window.scrollY);
+})()"#;
+
+/// Tells when a `<details>` opens or closes, and the page is as tall as what
+/// it shows then; and whether the reader did that, not the mail as it loads or
+/// the search.
+const TOGGLE_SCRIPT: &str = r#"(() => {
+  let clicked = null;
+  document.addEventListener('click', (event) => {
+    const part = event.target;
+    const summary = part.closest && part.closest('summary');
+    // One without a summary has WebKit's own, a click on which is on itself.
+    clicked = summary ? summary.parentElement : part.localName === 'details' ? part : null;
+  }, true);
+  document.addEventListener('toggle', (event) => {
+    const part = event.target;
+    const how = part !== clicked ? '' : part.open ? 'opened' : 'closed';
+    if (part === clicked) clicked = null;
+    window.webkit.messageHandlers.meronToggle.postMessage(how);
+  }, true);
 })()"#;
 
 /// Folds the quoted tail the core marked in a mail's page behind a "•••"

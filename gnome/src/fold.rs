@@ -805,6 +805,14 @@ impl FoldBox {
         self.refresh();
     }
 
+    /// The reader opened a part of the content that was closed: the body opens
+    /// too, to show it.
+    pub fn part_opened(&self) {
+        self.hold();
+        self.fold().more();
+        self.refresh();
+    }
+
     /// Something in the body took keyboard focus, its bottom edge this far
     /// down the body.
     pub fn focused_at(&self, bottom: f64) {
