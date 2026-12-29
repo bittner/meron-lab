@@ -447,7 +447,7 @@ impl Composer {
                 this.files_changed();
             }
         });
-        files.accept_drops(&card, &w.toasts);
+        files.accept_own_drops(&card, &w.toasts);
         files.accept_images(&text, w.core.profile.chat_files(), &w.toasts);
         let weak_this = Rc::downgrade(&this);
         attach.connect_clicked(move |_| {
@@ -497,6 +497,10 @@ impl Composer {
 
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    pub fn files(&self) -> &Attachments {
+        &self.files
     }
 
     /// Have the keyboard write here, unless something else is being typed.

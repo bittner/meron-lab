@@ -8,7 +8,7 @@ use super::marks::Mark;
 use super::stack::Stack;
 use super::{READABLE_WIDTH, Target, Window, label, scrolled, str_of};
 use crate::attachments::Attached;
-use crate::attachments::Attachments;
+use crate::attachments::{Attachments, Drags, WeakAttachments, drop_area};
 use crate::compose::{Draft, Opening};
 use crate::core::Core;
 use crate::drafts::{Keeper, Saved, Writing, Written};
@@ -508,10 +508,11 @@ impl Window {
         // themselves, so an answer is written in the full editor.
         let reply = (ids.account != "local")
             .then(|| self.reply_box(&ids.account, subject, &messages, &changed, sent))
-            .map(|(place, action)| {
+            .map(|(place, action, files)| {
                 conversation.insert_action_group("reply", Some(&action));
-                place
+                (place, files)
             });
+        let (reply, reply_files) = reply.unzip();
         // The box, or the buttons in its place. With neither, the box comes
         // when it is asked for by its key.
         let footer = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -543,6 +544,9 @@ impl Window {
         more.prepend(&thread_search::search_field(&search));
         floating::toolbar(&conversation, &actions, &more);
         floating::footer(&conversation, &scroll, &footer, &end, READABLE_WIDTH);
+        if let Some(files) = reply_files {
+            drop_area(&conversation, Drags::FromOutside, &self.toasts, files);
+        }
         // The box itself, not the veil around it, which still shows through.
         bodies.set_covers(floating::TOOLBAR_COVER, &footer);
 
@@ -694,8 +698,9 @@ impl Window {
             .unwrap_or_default()
     }
 
-    /// The quick reply's place, and the action by which a message's menu has it
-    /// answer that message rather than the conversation.
+    /// The quick reply's place, the action by which a message's menu has it
+    /// answer that message rather than the conversation, and what gives its
+    /// attachments while it is shown.
     fn reply_box(
         self: &Rc<Self>,
         account: &str,
@@ -703,7 +708,11 @@ impl Window {
         messages: &Rc<RefCell<Vec<Value>>>,
         changed: &RefCell<Vec<Redraw>>,
         sent: Rc<dyn Fn(Value)>,
-    ) -> (gtk::Box, gio::SimpleActionGroup) {
+    ) -> (
+        gtk::Box,
+        gio::SimpleActionGroup,
+        impl Fn() -> Option<Attachments> + 'static,
+    ) {
         let place = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let replying = {
             let (w, place) = (Rc::downgrade(self), place.downgrade());
@@ -720,6 +729,7 @@ impl Window {
             Rc::new(ReplyBox {
                 place: place.clone(),
                 take: RefCell::default(),
+                files: RefCell::default(),
                 chosen: RefCell::default(),
                 answers: RefCell::default(),
                 now: Box::new(now),
@@ -761,6 +771,18 @@ impl Window {
             }
         }));
 
+        let answering = Rc::downgrade(&replying);
+        let files = move || {
+            let replying = answering.upgrade()?;
+            // Not to one the user doesn't see.
+            replying
+                .place
+                .upgrade()
+                .filter(|place| place.is_visible())?;
+            let files = replying.files.borrow();
+            files.as_ref().and_then(WeakAttachments::upgrade)
+        };
+
         let action = gio::SimpleAction::new("choose", Some(glib::VariantTy::STRING));
         let (messages, at) = (Rc::downgrade(messages), place.downgrade());
         action.connect_activate(move |_, id| {
@@ -782,7 +804,7 @@ impl Window {
         });
         let group = gio::SimpleActionGroup::new();
         group.add_action(&action);
-        (place, group)
+        (place, group, files)
     }
 
     /// A reply to one message of a conversation, quoting it whatever the
@@ -2004,7 +2026,8 @@ impl Window {
         card.append(&scroll);
         card.append(lock.notes());
         card.append(&bar);
-        attachments.accept_drops(&card, &self.toasts);
+        attachments.accept_own_drops(&card, &self.toasts);
+        place.files.replace(Some(attachments.downgrade()));
         // Now that all that follows it is there.
         buffer.set_text(&begun.text);
         can_send();
@@ -2043,6 +2066,8 @@ type MakeReply = Box<dyn Fn(&Rc<ReplyBox>, Option<&Value>, Begun)>;
 struct ReplyBox {
     place: glib::WeakRef<gtk::Box>,
     take: RefCell<Option<Take>>,
+    /// The attachments of the reply there now.
+    files: RefCell<Option<WeakAttachments>>,
     /// Whether the user chose whom to copy in, or whether to encrypt.
     chosen: RefCell<Option<Box<dyn Fn() -> bool>>>,
     /// What it answers the conversation with, whom Reply All would add to it

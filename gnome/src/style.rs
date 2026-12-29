@@ -1381,6 +1381,18 @@ button.event-chip.event-block.filled:hover {
   margin-bottom: 8px;
 }
 
+/* Where files being dragged can be dropped, over all that is there. */
+.drop-area:drop(active) {
+  box-shadow: none;
+}
+.drop-frame {
+  margin: 8px;
+  border: 2px dashed var(--accent-color);
+  border-radius: 16px;
+  background-color: color-mix(in srgb, var(--window-bg-color) 85%, transparent);
+  color: var(--accent-color);
+  font-weight: bold;
+}
 /* Files going out with a message, each a chip to take out again. */
 .attaching {
   margin: 0 4px;

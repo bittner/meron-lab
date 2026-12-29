@@ -1,7 +1,7 @@
 //! What a new message, a reply or a forward starts with, picked from a
 //! conversation the way Meron picks it, and what the core's `send` takes.
 
-use super::attachments::{Attached, Attachments};
+use super::attachments::{Attached, Attachments, Drags, drop_area};
 use super::chips::{Chips, Fields};
 use super::drafts::{Keeper, Saved, Writing, Written};
 use super::i18n::{because, plain, send_with, t, tf};
@@ -1006,23 +1006,27 @@ impl Window {
         // The cursor goes above a forwarded message, not below it.
         body.buffer().place_cursor(&body.buffer().start_iter());
 
-        let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        view.append(&self.tab_head(t("composer.actions.newMessage")));
+        let sheet = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        sheet.append(&self.tab_head(t("composer.actions.newMessage")));
         let formatted = adw::Banner::builder()
             .title(t("gnome.compose.textOnly"))
             .revealed(opening.formatted)
             .build();
-        view.append(&formatted);
-        view.append(&form);
+        sheet.append(&formatted);
+        sheet.append(&form);
         lock.notes().add_css_class("lock-notes");
-        view.append(lock.notes());
-        view.append(&actions);
+        sheet.append(lock.notes());
+        sheet.append(&actions);
+        let area = gtk::Overlay::builder().child(&sheet).build();
+        let files = attachments.downgrade();
+        drop_area(&area, Drags::Any, &self.toasts, move || files.upgrade());
+        let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        view.append(&area);
         let page = self.open_tab(
             &view,
             t("composer.actions.newMessage"),
             "document-edit-symbolic",
         );
-        attachments.accept_drops(&view, &self.toasts);
 
         for field in [&to, &cc, &bcc] {
             let (from, senders) = (from.downgrade(), senders.clone());

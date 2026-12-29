@@ -265,21 +265,33 @@ impl Attachments {
         });
     }
 
-    /// Take files dropped on `target` as attachments.
-    pub fn accept_drops(&self, target: &impl IsA<gtk::Widget>, toasts: &adw::ToastOverlay) {
-        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    /// Take what is dropped: whether it is attached.
+    fn take_dropped(&self, value: &glib::Value, toasts: &adw::ToastOverlay) -> bool {
+        let Ok(list) = value.get::<gdk::FileList>() else {
+            return false;
+        };
+        if self.0.locked.get() {
+            return false;
+        }
+        self.add(list.files(), toasts.clone());
+        true
+    }
+
+    /// Take files dragged from elsewhere in the app onto `card`, the box a
+    /// reply is written in. Those from other apps go to its `drop_area`.
+    pub fn accept_own_drops(&self, card: &impl IsA<gtk::Widget>, toasts: &adw::ToastOverlay) {
+        let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        // Before the text, which would take them as their paths.
+        target.set_propagation_phase(gtk::PropagationPhase::Capture);
+        target.connect_accept(|_, drop| is_own(drop) && carries_files(drop));
+        let this = self.downgrade();
+        answer_drags(&target, move || this.upgrade());
         let (this, toasts) = (self.downgrade(), toasts.clone());
-        drop.connect_drop(move |_, value, _, _| {
-            let (Ok(list), Some(this)) = (value.get::<gdk::FileList>(), this.upgrade()) else {
-                return false;
-            };
-            if this.0.locked.get() {
-                return false;
-            }
-            this.add(list.files(), toasts.clone());
-            true
+        target.connect_drop(move |_, value, _, _| {
+            this.upgrade()
+                .is_some_and(|this| this.take_dropped(value, &toasts))
         });
-        target.add_controller(drop);
+        card.add_controller(target);
     }
 
     // feature: compose.paste-images
@@ -428,6 +440,117 @@ impl Attachments {
     }
 }
 
+/// Whether a drag began in this app.
+fn is_own(drop: &gdk::Drop) -> bool {
+    drop.drag().is_some()
+}
+
+/// Whether a drag may carry files to copy. One from another app may turn out to be of
+/// links, which come as the same type; the app's own say what they are.
+fn carries_files(drop: &gdk::Drop) -> bool {
+    if !drop.actions().contains(gdk::DragAction::COPY) {
+        return false;
+    }
+    let formats = drop.formats();
+    let formats = if is_own(drop) {
+        formats
+    } else {
+        formats.union_deserialize_types()
+    };
+    formats.contains_type(gdk::FileList::static_type())
+}
+
+/// Have `target` say whether the message `into` gives takes files now. While
+/// it doesn't, the drag is refused but not let go of, or the text beneath
+/// would take the files as their paths.
+fn answer_drags(target: &gtk::DropTarget, into: impl Fn() -> Option<Attachments> + 'static) {
+    let answer = Rc::new(move || match into() {
+        Some(files) if !files.0.locked.get() => gdk::DragAction::COPY,
+        _ => gdk::DragAction::empty(),
+    });
+    let entered = answer.clone();
+    target.connect_enter(move |_, _, _| entered());
+    target.connect_motion(move |_, _, _| answer());
+}
+
+/// Whether what is dragged is an address, as from a browser, not a file.
+fn is_link(file: &gio::File) -> bool {
+    ["http", "https", "mailto", "tel"]
+        .iter()
+        .any(|scheme| file.has_uri_scheme(scheme))
+}
+
+/// Which drags of files a `drop_area` takes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Drags {
+    /// Also from elsewhere in the app, such as a message in another window.
+    Any,
+    /// Only from other apps: the area has files of its own to drag out.
+    FromOutside,
+}
+
+/// Have files dropped anywhere on `area` go to the message `into` gives, if
+/// any. While they are over it a frame says so, as in Meron. To call once all
+/// else floats over `area`, which the frame covers.
+pub fn drop_area(
+    area: &gtk::Overlay,
+    drags: Drags,
+    toasts: &adw::ToastOverlay,
+    into: impl Fn() -> Option<Attachments> + 'static,
+) {
+    let says = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    says.set_halign(gtk::Align::Center);
+    says.set_valign(gtk::Align::Center);
+    says.set_hexpand(true);
+    says.append(&gtk::Image::from_icon_name("mail-attachment-symbolic"));
+    says.append(&gtk::Label::new(Some(t("chat.dropToAttach"))));
+    // It takes the pointer, so nothing beneath it, a web page included,
+    // answers the drag.
+    let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    frame.add_css_class("drop-frame");
+    frame.append(&says);
+    frame.set_visible(false);
+    area.add_css_class("drop-area");
+    area.add_overlay(&frame);
+
+    let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    // Before the text, which would take files as their paths.
+    target.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // Read as they come over the area, to tell files from links.
+    target.set_preload(true);
+    let into = Rc::new(into);
+    let onto = into.clone();
+    target.connect_accept(move |_, drop| {
+        (drags == Drags::Any || !is_own(drop)) && carries_files(drop) && onto().is_some()
+    });
+    let onto = into.clone();
+    answer_drags(&target, move || onto());
+    // There from when the files are known until they leave or are dropped.
+    let (onto, shown) = (into.clone(), frame.downgrade());
+    target.connect_value_notify(move |target| {
+        let Some(frame) = shown.upgrade() else { return };
+        let list = target
+            .value()
+            .and_then(|value| value.get::<gdk::FileList>().ok());
+        let Some(list) = list else {
+            return frame.set_visible(false);
+        };
+        if list.files().iter().all(is_link) {
+            // Left to the text, which takes them as they are.
+            return target.reject();
+        }
+        // Unseen while the message takes none, yet still over its text.
+        let takes = onto().is_some_and(|files| !files.0.locked.get());
+        frame.set_opacity(if takes { 1.0 } else { 0.0 });
+        frame.set_visible(true);
+    });
+    let toasts = toasts.clone();
+    target.connect_drop(move |_, value, _, _| {
+        into().is_some_and(|files| files.take_dropped(value, &toasts))
+    });
+    area.add_controller(target);
+}
+
 /// Write a pasted picture under `root`, in a folder only the user can read,
 /// named by when it was pasted.
 fn keep_picture(picture: &gdk::Texture, root: &Path) -> std::io::Result<PathBuf> {
@@ -513,6 +636,15 @@ mod tests {
             [true, false, true]
         );
         assert!(within_limits(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn tells_links_from_files() {
+        let link = |uri: &str| is_link(&gio::File::for_uri(uri));
+        assert!(link("https://example.org/plan.pdf"));
+        assert!(link("mailto:a@example.org"));
+        assert!(!link("file:///home/me/plan.pdf"));
+        assert!(!link("sftp://example.org/plan.pdf"));
     }
 
     #[test]

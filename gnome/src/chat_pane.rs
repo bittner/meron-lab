@@ -2,6 +2,7 @@
 //! box to write in. It stays at the newest message while that is in view,
 //! and reads the chat as it is seen there.
 
+use super::attachments::{Drags, drop_area};
 use super::chat_compose::Composer;
 use super::chat_media::MediaView;
 use super::chat_search::ChatSearch;
@@ -295,6 +296,12 @@ impl Pane {
         actions.append(&others);
         let searching = pane.search.widget();
         searching.connect_visible_notify(move |search| others.set_visible(!search.get_visible()));
+        let this = Rc::downgrade(&pane);
+        drop_area(&messages, Drags::FromOutside, &w.toasts, move || {
+            let this = this.upgrade()?;
+            let composer = this.composer.borrow();
+            composer.as_ref().map(|composer| composer.files().clone())
+        });
         root.append(&messages);
         let search = Rc::downgrade(&pane.search);
         find.connect_clicked(move |_| {
