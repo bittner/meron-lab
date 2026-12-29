@@ -570,15 +570,38 @@ impl Window {
         self.picture(&avatar, address);
         let names = gtk::Box::new(gtk::Orientation::Vertical, 6);
         names.append(&avatar);
+        // The address is a click away from being copied, also where it is all
+        // the name there is.
+        let copy = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text(t("chat.copyEmailAddress"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular", "copy-address"])
+            .build();
+        let (w, copied) = (Rc::downgrade(self), address.to_string());
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&copied);
+            if let Some(w) = w.upgrade() {
+                w.say(t("common.copied"));
+            }
+        });
+        let line = gtk::Box::builder()
+            .spacing(2)
+            .halign(gtk::Align::Center)
+            .build();
         let title = label(name, &["title-2"]);
         title.set_xalign(0.5);
-        names.append(&title);
-        if name != address {
+        if name == address {
+            line.append(&title);
+        } else {
+            names.append(&title);
             let below = label(address, &["dim-label"]);
             below.set_xalign(0.5);
             below.set_selectable(true);
-            names.append(&below);
+            line.append(&below);
         }
+        line.append(&copy);
+        names.append(&line);
         // One under the other where they are too long for the panel.
         let buttons = adw::WrapBox::builder()
             .child_spacing(6)

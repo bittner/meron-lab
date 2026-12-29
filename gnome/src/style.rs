@@ -1117,6 +1117,16 @@ button.event-chip.event-block.filled:hover {
 .address:focus-visible image {
   opacity: 0.75;
 }
+.address-contact {
+  -gtk-icon-size: 12px;
+}
+.address-contact image {
+  opacity: 0.55;
+}
+.address-contact:hover image,
+.address-contact:focus-visible image {
+  opacity: 1;
+}
 .stacked-head {
   margin: 0 -14px 4px;
   padding: 0 14px 8px;
@@ -1212,11 +1222,14 @@ button.event-chip.event-block.filled:hover {
 .person-row .on-hover:focus-visible {
   opacity: 1;
 }
-.person-row .copy-address {
+.copy-address {
   min-height: 0;
   min-width: 0;
-  padding: 0 4px;
+  padding: 4px;
   -gtk-icon-size: 12px;
+}
+.person-row .copy-address {
+  padding: 0 4px;
 }
 .you-badge {
   padding: 0 6px;

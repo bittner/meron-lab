@@ -3,13 +3,14 @@
 
 use std::rc::Rc;
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 use serde_json::Value;
 
 use super::i18n::{t, tf};
+use super::menus::{self, Item};
 use super::{Window, label, str_of};
-use crate::compose::{address_name, bare_address, split_addresses};
+use crate::compose::{address_as_written, address_name, bare_address, split_addresses};
 
 /// How many of a list's addresses show before the rest is asked for.
 const SHOWN: usize = 6;
@@ -131,8 +132,9 @@ impl Window {
         popover
     }
 
-    /// One address: a click copies it, and the button after it opens its
-    /// contact.
+    /// One address: a click copies it without its name, and the button after
+    /// it opens its contact. A right click on either offers these, and to copy
+    /// the name too.
     fn address(self: &Rc<Self>, entry: &str, popover: &gtk::Popover) -> gtk::Box {
         let whole = entry.trim().to_string();
         let name = label(&address_name(entry), &["caption"]);
@@ -142,17 +144,28 @@ impl Window {
         let inside = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         inside.append(&name);
         inside.append(&done);
+        let copies = if bare_address(entry).contains('@') {
+            t("chat.copyEmailAddress")
+        } else {
+            t("chat.copyFullAddress")
+        };
         let copy = gtk::Button::builder()
             .child(&inside)
-            .tooltip_text(&whole)
+            .tooltip_text(format!("{copies}\n{whole}"))
             .css_classes(["address"])
             .build();
         copy.update_property(&[gtk::accessible::Property::Label(&format!(
-            "{}: {whole}",
-            t("chat.copyFullAddress")
+            "{copies}: {whole}"
         ))]);
+        let address = bare_address(entry);
+        // A feed's sender has no address to copy alone.
+        let copied = if address.contains('@') {
+            address_as_written(entry).to_string()
+        } else {
+            whole.clone()
+        };
         copy.connect_clicked(move |copy| {
-            copy.clipboard().set_text(&whole);
+            copy.clipboard().set_text(&copied);
             done.set_icon_name(Some("object-select-symbolic"));
             let done = done.downgrade();
             glib::timeout_add_seconds_local_once(2, move || {
@@ -163,26 +176,104 @@ impl Window {
         });
         let both = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         both.append(&copy);
-        let address = bare_address(entry);
         if address.contains('@') {
+            self.offer_address(&both, entry, popover);
             let open = gtk::Button::builder()
                 .icon_name("avatar-default-symbolic")
                 .tooltip_text(t("contacts.open"))
-                .css_classes(["flat", "circular", "addressed"])
+                .css_classes(["flat", "circular", "addressed", "address-contact"])
                 .valign(gtk::Align::Center)
                 .build();
             let (w, popover) = (Rc::downgrade(self), popover.downgrade());
+            let entry = entry.to_string();
             open.connect_clicked(move |_| {
                 if let Some(popover) = popover.upgrade() {
                     popover.popdown();
                 }
                 if let Some(w) = w.upgrade() {
-                    w.show_contact(&address);
+                    w.show_contact(address_as_written(&entry));
                 }
             });
             both.append(&open);
         }
         both
+    }
+
+    /// The menu of an address, by a right click, a long press or the menu
+    /// key on `part`.
+    fn offer_address(self: &Rc<Self>, part: &gtk::Box, entry: &str, popover: &gtk::Popover) {
+        let (w, popover, entry) = (
+            Rc::downgrade(self),
+            popover.downgrade(),
+            entry.trim().to_string(),
+        );
+        let offer = move |part: Option<gtk::Widget>, x: f64, y: f64| {
+            let Some(part) = part.and_downcast::<gtk::Box>() else {
+                return;
+            };
+            let address = bare_address(&entry);
+            let copy = |text: &str, copied: &str| {
+                let (clipboard, copied) = (part.clipboard(), copied.to_string());
+                Item::new("edit-copy-symbolic", text, move || {
+                    clipboard.set_text(&copied);
+                })
+            };
+            let mut copies = vec![copy(t("chat.copyEmailAddress"), address_as_written(&entry))];
+            if address_name(&entry) != address {
+                copies.push(copy(t("chat.copyFullAddress"), &entry));
+            }
+            let (w, popover, entry) = (w.clone(), popover.clone(), entry.clone());
+            let open = Item::new("avatar-default-symbolic", t("contacts.open"), move || {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                if let Some(w) = w.upgrade() {
+                    w.show_contact(address_as_written(&entry));
+                }
+            });
+            let menu = menus::popover(&vec![copies, vec![open]]);
+            let spot = gdk::Rectangle::new(x as i32, y as i32, 1, 1);
+            menus::show_at(&menu, &part, &spot);
+        };
+        let offer = Rc::new(offer);
+        // Before the buttons in it take the press.
+        let click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let offered = offer.clone();
+        click.connect_pressed(move |click, _, x, y| {
+            click.set_state(gtk::EventSequenceState::Claimed);
+            offered(click.widget(), x, y);
+        });
+        part.add_controller(click);
+        let offered = offer.clone();
+        let press = gtk::GestureLongPress::builder()
+            .touch_only(true)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        press.connect_pressed(move |press, x, y| {
+            press.set_state(gtk::EventSequenceState::Claimed);
+            offered(press.widget(), x, y);
+        });
+        part.add_controller(press);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |keys, key, _, held| {
+            let asks = key == gdk::Key::Menu
+                || (key == gdk::Key::F10 && held.contains(gdk::ModifierType::SHIFT_MASK));
+            // In the menu itself, it is open already.
+            let on_it = keys
+                .widget()
+                .and_then(|part| Some((part.root()?.focus()?, part)))
+                .is_some_and(|(focus, part)| focus.parent().is_some_and(|parent| parent == part));
+            if !asks || !on_it {
+                return glib::Propagation::Proceed;
+            }
+            let below = keys.widget().map_or(0, |part| part.height());
+            offer(keys.widget(), 0.0, f64::from(below));
+            glib::Propagation::Stop
+        });
+        part.add_controller(keys);
     }
 }
 
@@ -212,6 +303,13 @@ fn the_rest(entries: &adw::WrapBox, more: usize) -> gtk::ToggleButton {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_address_keeps_its_capitals_to_be_copied() {
+        assert_eq!(address_as_written("Ann <Ann@a.test>"), "Ann@a.test");
+        assert_eq!(address_as_written(" Bo@b.test "), "Bo@b.test");
+        assert_eq!(bare_address("Ann <Ann@a.test>"), "ann@a.test");
+    }
 
     #[test]
     fn names_each_recipient_once() {

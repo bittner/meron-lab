@@ -415,11 +415,16 @@ pub fn named_address(name: &str, address: &str) -> String {
 /// The address alone, lowercased: what tells two entries for the same
 /// person apart from two people.
 pub fn bare_address(entry: &str) -> String {
+    address_as_written(entry).to_lowercase()
+}
+
+/// The same with its capitals, which some mail servers tell apart.
+pub fn address_as_written(entry: &str) -> &str {
     let inner = match (entry.rfind('<'), entry.rfind('>')) {
         (Some(open), Some(close)) if open < close => &entry[open + 1..close],
         _ => entry,
     };
-    inner.trim().to_lowercase()
+    inner.trim()
 }
 
 /// The name an entry gives, else its address.
