@@ -2,17 +2,16 @@
 //! account), threads as cards, and the conversation opening beside the board
 //! in the same tabbed reading pane the mail view uses.
 
-use super::boards::{Card, ColumnSpec, Dropped, columns, dropped, one_line};
+use super::board_column::refused;
+use super::board_search::OwnFilter;
+use super::boards::{Card, ColumnSpec, columns};
 use super::chat_sources::{Source, space_of};
-use super::i18n::{because, plain, t};
+use super::i18n::{because, t};
 use super::marks::{Mark, Marks, Stored};
 use super::menus::{self, Item};
 use super::more::Pager;
 use super::web_columns::Placed;
-use super::{
-    FOLDER_FILTER_FROM, FOLDERS, Load, Target, Window, ask, folders, is_feeds, label, str_of,
-    unified_title,
-};
+use super::{FOLDER_FILTER_FROM, FOLDERS, Load, Window, folders, is_feeds, label, str_of};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
@@ -21,45 +20,45 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 pub struct Column {
-    spec: ColumnSpec,
-    widget: gtk::Box,
-    avatar: adw::Avatar,
+    pub(super) spec: ColumnSpec,
+    pub(super) widget: gtk::Box,
+    pub(super) avatar: adw::Avatar,
     /// Which service the chats of a column of them are on.
-    service: gtk::Image,
+    pub(super) service: gtk::Image,
     pub title: gtk::Label,
     /// The button its name is in, for the account's other folders.
     pub switch: Option<gtk::MenuButton>,
-    list: gtk::ListBox,
-    count: gtk::Label,
+    pub(super) list: gtk::ListBox,
+    pub(super) count: gtk::Label,
     /// The unread mail of its folder by account, as stored, and when that was
     /// asked for. None where it doesn't show all of a folder.
-    counted: RefCell<Option<BTreeMap<String, (u64, u64)>>>,
+    pub(super) counted: RefCell<Option<BTreeMap<String, (u64, u64)>>>,
     /// `threads` without what is being marked.
-    stored: RefCell<Stored>,
-    pager: Rc<Pager>,
+    pub(super) stored: RefCell<Stored>,
+    pub(super) pager: Rc<Pager>,
     /// The search, filter and "Has Attachment" it was last read with.
-    asked: RefCell<Option<(String, Filter, bool)>>,
-    menu: gtk::MenuButton,
-    threads: RefCell<Vec<Value>>,
-    minimized: Rc<Cell<bool>>,
+    pub(super) asked: RefCell<Option<(String, Filter, bool)>>,
+    pub(super) menu: gtk::MenuButton,
+    pub(super) threads: RefCell<Vec<Value>>,
+    pub(super) minimized: Rc<Cell<bool>>,
     /// Minimizes it, or widens it again.
-    turn: OnceCell<Rc<dyn Fn(bool)>>,
+    pub(super) turn: OnceCell<Rc<dyn Fn(bool)>>,
     /// Loads started, and the latest one shown, so a slow load doesn't put
     /// older mail back over newer.
-    loads_started: Cell<u64>,
-    load_shown: Cell<u64>,
+    pub(super) loads_started: Cell<u64>,
+    pub(super) load_shown: Cell<u64>,
     /// The last that asked the servers.
-    fetch_started: Cell<u64>,
+    pub(super) fetch_started: Cell<u64>,
     /// It shows what the servers found of the words typed, which may not be
     /// stored.
-    live: Cell<bool>,
+    pub(super) live: Cell<bool>,
     /// Asked of the server once, when it was never fetched.
-    fetched: Cell<bool>,
+    pub(super) fetched: Cell<bool>,
 }
 
 impl Column {
     /// Widen it if it is minimized: what a search finds in it would be hidden.
-    fn widen(&self) {
+    pub(super) fn widen(&self) {
         if let Some(turn) = self.turn.get().filter(|_| self.minimized.get()) {
             turn(false);
         }
@@ -94,85 +93,15 @@ impl Filter {
     }
 }
 
-/// A saved search narrowed by what is typed. The core reads each side of a
-/// line starting with AND as a search of its own, so nothing left open in the
-/// saved one reaches into the other.
-fn narrowed(saved: Option<&str>, typed: &str) -> String {
-    let typed = typed.trim();
-    let Some(saved) = saved else {
-        return typed.to_string();
-    };
-    // A leading OR would be a stray word there.
-    let mut extra = typed;
-    while let Some(rest) = extra.strip_prefix("OR") {
-        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
-            break;
-        }
-        extra = rest.trim_start();
-    }
-    if extra.is_empty() {
-        saved.to_string()
-    } else {
-        format!("{saved}\nAND {extra}")
-    }
-}
-
-/// The call that reads a column, and its parameters.
-fn reading(
-    spec: &ColumnSpec,
-    query: &str,
-    filter: &str,
-    attachments: bool,
-) -> (&'static str, Value) {
-    let mut params = json!({
-        "limit": super::more::PAGE,
-        "query": query,
-        "filter": filter,
-        "attachments": attachments,
-    });
-    if spec.starred() {
-        return ("mail.starredItems", params);
-    }
-    if spec.unified() {
-        params["folder_role"] = json!(spec.folder.to_lowercase());
-        return ("messages.unifiedRecent", params);
-    }
-    params["account"] = json!(spec.account);
-    params["folder"] = json!(spec.folder);
-    params["group"] = json!(true);
-    ("messages.recent", params)
-}
-
-/// Whether a column `carried` wide, held at `x` over another `width` wide,
-/// has gone far enough to change places with it. `onward` when it comes from
-/// before that one. Of unlike widths, the pointer may still be over the other
-/// one then, but not where it would send them back.
-fn passes(onward: bool, x: f64, width: f64, carried: f64) -> bool {
-    if onward {
-        x >= (width - carried).min(width / 2.0)
-    } else {
-        x <= carried.max(width / 2.0)
-    }
-}
-
 /// All of an account's feeds as one count nothing: its feeds do.
-fn unread_in(threads: &[Value]) -> u64 {
+pub(super) fn unread_in(threads: &[Value]) -> u64 {
     let each = threads.iter().filter(|thread| thread["all_feeds"] != true);
     each.filter_map(|thread| thread["unread_count"].as_u64())
         .sum()
 }
 
-/// The accounts whose mail was to be marked read and wasn't, and why: one may
-/// fail while the rest go on.
-fn refused(result: &Value) -> Vec<(String, String)> {
-    let failures = result["failures"].as_array().into_iter().flatten();
-    failures
-        .map(|one| (str_of(one, "account_id"), str_of(one, "message")))
-        .collect()
-}
-
 /// What a column says when it lists nothing.
-fn nothing_here(says: &str) -> gtk::Label {
+pub(super) fn nothing_here(says: &str) -> gtk::Label {
     let empty = label(says, &["dim-label"]);
     empty.set_xalign(0.5);
     empty.set_justify(gtk::Justification::Center);
@@ -201,7 +130,7 @@ pub enum Filter {
 
 impl Column {
     /// Whether it was last read with something that leaves out unread mail.
-    fn is_narrowed(&self) -> bool {
+    pub(super) fn is_narrowed(&self) -> bool {
         self.asked
             .borrow()
             .as_ref()
@@ -209,30 +138,6 @@ impl Column {
                 !query.is_empty() || *filter == Filter::Starred || *attachments
             })
     }
-}
-
-/// What a column's own menu has it show, over the board's filters.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct OwnFilter {
-    filter: Option<Filter>,
-    attachments: Option<bool>,
-}
-
-/// The filters after columns moved, each given as it was and as it is now. One
-/// it was before may be on another board still.
-fn moved_filters(
-    own: &HashMap<ColumnSpec, OwnFilter>,
-    moved: &[(ColumnSpec, ColumnSpec)],
-) -> HashMap<ColumnSpec, OwnFilter> {
-    let mut now = own.clone();
-    for (from, to) in moved {
-        match own.get(from) {
-            Some(filter) => now.insert(to.clone(), *filter),
-            // Left from when a column was here before.
-            None => now.remove(to),
-        };
-    }
-    now
 }
 
 pub struct Board {
@@ -248,10 +153,10 @@ pub struct Board {
     /// The search with its options, and the one column it is limited to, if
     /// any ("Search in" among the options).
     pub search_field: super::search::SearchField,
-    search_column: RefCell<Option<Rc<Column>>>,
-    search_chip: super::search::Chip,
-    scope_choice: gtk::DropDown,
-    columns_box: gtk::Box,
+    pub(super) search_column: RefCell<Option<Rc<Column>>>,
+    pub(super) search_chip: super::search::Chip,
+    pub(super) scope_choice: gtk::DropDown,
+    pub(super) columns_box: gtk::Box,
     name: gtk::Label,
     tile: gtk::Stack,
     picture: adw::Avatar,
@@ -280,14 +185,14 @@ pub struct Board {
     /// What is being marked, shown so before the servers agree.
     pub marks: Marks,
     /// Whether to search again once no mail is on its way out of a folder.
-    search_stale: Cell<bool>,
+    pub(super) search_stale: Cell<bool>,
     /// The card being dragged and the column it is from, and whether the
     /// columns wait for it to land before they are drawn again.
-    carried: RefCell<Option<(Rc<Column>, Card)>>,
+    pub(super) carried: RefCell<Option<(Rc<Column>, Card)>>,
     /// The column being dragged, and the board's columns as they were before.
-    moving: RefCell<Option<(gtk::Box, Vec<gtk::Box>)>>,
-    redraw: Cell<bool>,
-    lock_scroll: Cell<bool>,
+    pub(super) moving: RefCell<Option<(gtk::Box, Vec<gtk::Box>)>>,
+    pub(super) redraw: Cell<bool>,
+    pub(super) lock_scroll: Cell<bool>,
     lock_action: gio::SimpleAction,
     /// Whether the columns share the window's width, all as wide.
     fitted: Cell<bool>,
@@ -307,14 +212,14 @@ pub struct Board {
     /// What each row of `add_list` adds; None for section headings.
     add_choices: RefCell<Vec<Option<ColumnSpec>>>,
     pub filters: [gtk::ToggleButton; 3],
-    columns: RefCell<Vec<Rc<Column>>>,
+    pub(super) columns: RefCell<Vec<Rc<Column>>>,
     pub web: super::web_columns::WebColumns,
-    filter: Cell<Filter>,
+    pub(super) filter: Cell<Filter>,
     /// The columns' own, kept as they are drawn anew or on another board.
-    own_filters: RefCell<HashMap<ColumnSpec, OwnFilter>>,
+    pub(super) own_filters: RefCell<HashMap<ColumnSpec, OwnFilter>>,
     /// The board menu's settings: only threads with attachments, and the
     /// columns' width with the stepper that changes it.
-    attachments_only: Cell<bool>,
+    pub(super) attachments_only: Cell<bool>,
     pub column_width: Cell<i32>,
     width_line: gtk::Box,
     width_label: gtk::Label,
@@ -371,7 +276,7 @@ fn filter_names() -> [&'static str; 3] {
 }
 
 impl Board {
-    fn save_sensitive(&self, column: bool) {
+    pub(super) fn save_sensitive(&self, column: bool) {
         let save = &self.search_field.options.save;
         save.set_sensitive(column);
         save.set_tooltip_text(Some(if column {
@@ -484,7 +389,7 @@ impl Board {
     }
 
     /// The columns as they stand, those of web pages among them.
-    fn columns_drawn(&self) -> Vec<gtk::Box> {
+    pub(super) fn columns_drawn(&self) -> Vec<gtk::Box> {
         let mut columns = Vec::new();
         let mut child = self.columns_box.first_child();
         while let Some(widget) = child {
@@ -788,207 +693,6 @@ impl Window {
             w.board.add_popover.popdown();
             w.add_web_page();
         });
-    }
-
-    /// The board search's options, plus Meron's "Search in" (every column or
-    /// one) and "Save Search as Column".
-    fn wire_board_search(self: &Rc<Self>) {
-        let field = &self.board.search_field;
-        self.wire_search_options(field);
-        let label = gtk::Label::builder()
-            .label(t("search.searchIn"))
-            .hexpand(true)
-            .xalign(0.0)
-            .build();
-        field.options.scope.append(&label);
-        field.options.scope.append(&self.board.scope_choice);
-
-        // While the columns are listed, the choice jumps to the first and back.
-        let listing = Rc::new(Cell::new(false));
-        let w = self.clone();
-        let filling = listing.clone();
-        let follow =
-            Rc::new(move |choice: &gtk::DropDown| {
-                if filling.get() {
-                    return;
-                }
-                let column = match choice.selected() {
-                    0 | gtk::INVALID_LIST_POSITION => None,
-                    at => w.board.columns.borrow().get(at as usize - 1).cloned(),
-                };
-                let changed = match (w.board.search_column.borrow().as_ref(), column.as_ref()) {
-                    (Some(a), Some(b)) => !Rc::ptr_eq(a, b),
-                    (a, b) => a.is_some() != b.is_some(),
-                };
-                w.board
-                    .save_sensitive(column.as_ref().map(|column| &column.spec).is_some_and(
-                        |spec| spec.query.is_none() && !spec.starred() && !spec.of_chats(),
-                    ));
-                w.limit_search(column.clone());
-                if let Some(column) = column.filter(|c| changed && c.minimized.get()) {
-                    column.widen();
-                    // Widening it took the focus out of the options.
-                    choice.grab_focus();
-                }
-                if changed && !w.board.search.text().is_empty() {
-                    w.clone().load_board();
-                }
-            });
-        let chosen = follow.clone();
-        self.board
-            .scope_choice
-            .connect_selected_notify(move |choice| chosen(choice));
-
-        // The choice lists the columns there are when the options open.
-        let w = self.clone();
-        field
-            .options
-            .button
-            .popover()
-            .expect("options have a popover")
-            .connect_show(move |_| {
-                let columns = w.board.columns.borrow();
-                let mut names = vec![t("kanban.searchScope.allColumns").to_string()];
-                names.extend(columns.iter().map(|column| w.column_place(&column.spec)));
-                let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                let chosen = w.board.search_column.borrow().as_ref().and_then(|column| {
-                    columns
-                        .iter()
-                        .position(|c| Rc::ptr_eq(c, column))
-                        .map(|at| at as u32 + 1)
-                });
-                let choice = &w.board.scope_choice;
-                listing.set(true);
-                choice.set_model(Some(&gtk::StringList::new(&names)));
-                choice.set_selected(chosen.unwrap_or(0));
-                listing.set(false);
-                follow(choice);
-            });
-        self.board.save_sensitive(false);
-
-        let w = self.clone();
-        self.board
-            .search_chip
-            .connect_remove(&field.entry, move || {
-                w.limit_search(None);
-                w.board.search.grab_focus();
-                if !w.board.search.text().is_empty() {
-                    w.clone().load_board();
-                }
-            });
-
-        // A saved search lives in one column's account and folder, as in Meron.
-        let w = self.clone();
-        field.options.save.connect_clicked(move |_| {
-            let column = w.board.search_column.borrow().clone();
-            let Some(column) = column else { return };
-            let w = w.clone();
-            glib::spawn_future_local(async move {
-                // What the form says, which may not be searched for yet.
-                if let Some(query) = w.built_query(&w.board.search_field).await {
-                    w.save_search(&column.spec, &query);
-                }
-            });
-        });
-    }
-
-    /// Filter the board by one of its buttons: every column, those with a
-    /// filter of their own too.
-    pub(super) fn filter_board(self: &Rc<Self>, at: usize) {
-        self.board.filters[at].set_active(true);
-        self.board
-            .filter
-            .set([Filter::All, Filter::Unread, Filter::Starred][at]);
-        self.clear_own_filters(|own| own.filter = None);
-        self.clone().load_board();
-    }
-
-    fn clear_own_filters(&self, clear: impl Fn(&mut OwnFilter)) {
-        self.board
-            .own_filters
-            .borrow_mut()
-            .values_mut()
-            .for_each(clear);
-        for column in self.board.columns.borrow().iter() {
-            self.show_column_filter(column);
-        }
-    }
-
-    fn own_filter(&self, spec: &ColumnSpec) -> OwnFilter {
-        let own = self.board.own_filters.borrow();
-        own.get(spec).copied().unwrap_or_default()
-    }
-
-    /// Columns that are of something else now keep their own filters.
-    pub(super) fn move_own_filters(&self, moved: &[(ColumnSpec, ColumnSpec)]) {
-        let now = moved_filters(&self.board.own_filters.borrow(), moved);
-        self.board.own_filters.replace(now);
-    }
-
-    /// Change what a column shows by its own menu.
-    fn filter_column(self: &Rc<Self>, column: Rc<Column>, change: impl FnOnce(&mut OwnFilter)) {
-        change(
-            self.board
-                .own_filters
-                .borrow_mut()
-                .entry(column.spec.clone())
-                .or_default(),
-        );
-        self.show_column_filter(&column);
-        self.clone().load_column(column, Load::Quiet);
-    }
-
-    /// Limit the board's search to one column, which a chip in it then names,
-    /// or to none.
-    fn limit_search(&self, column: Option<Rc<Column>>) {
-        let chip = &self.board.search_chip;
-        let hint = match &column {
-            Some(column) => {
-                let place = self.column_place(&column.spec);
-                // The avatar doesn't tell the service of chats.
-                let name = if column.spec.of_chats() {
-                    place.clone()
-                } else {
-                    self.column_title(&column.spec)
-                };
-                chip.show(&column.avatar, &name, &place);
-                t("kanban.actions.searchColumn")
-            }
-            None => {
-                chip.hide();
-                t("kanban.searchBoardAction")
-            }
-        };
-        self.board.search.set_placeholder_text(Some(hint));
-        self.board.search_column.replace(column);
-    }
-
-    /// Keep the search for `query` as a column of its own, beside the one of
-    /// `of`, which it searches.
-    fn save_search(self: &Rc<Self>, of: &ColumnSpec, query: &str) {
-        let query = one_line(query);
-        if query.is_empty() {
-            return;
-        }
-        if let Some(popover) = self.board.search_field.options.button.popover() {
-            popover.popdown();
-        }
-        let mut spec = of.clone();
-        spec.query = Some(query);
-        if self.columns_shown().contains(&spec) {
-            return;
-        }
-        // One of the whole board stays, as in Meron.
-        let limited = self.board.search_column.borrow().is_some();
-        if limited {
-            self.limit_search(None);
-            self.board.search.set_text("");
-        }
-        self.change_columns(|columns| {
-            let at = columns.iter().position(|other| other == of);
-            columns.insert(at.map_or(columns.len(), |at| at + 1), spec);
-        });
-        self.redraw_columns();
     }
 
     /// The board menu's actions, as in Meron's: filter by attachments, mark
@@ -1353,32 +1057,6 @@ impl Window {
         self.clone().mail_changed();
     }
 
-    /// Mail that a search found may be elsewhere now, or no longer match: have
-    /// it searched again as `marks_ended` is told of the last on its way. With
-    /// `moved`, only where other folders are searched too.
-    pub(super) fn search_is_stale(&self, moved: bool) {
-        let starred = *self.folder.borrow() == super::Shown::Starred;
-        if !moved || self.on_board() || self.search_all.get() || starred {
-            self.board.search_stale.set(true);
-        }
-    }
-
-    /// The servers are asked, as the store may not have all that was found.
-    fn search_again(self: &Rc<Self>) {
-        if self.on_board() {
-            let columns = self.board.columns.borrow().clone();
-            for column in columns.into_iter().filter(|column| column.live.get()) {
-                self.clone().load_column(column, Load::Fetch);
-            }
-        } else if self.people_shown().is_none() && !self.search.text().trim().is_empty() {
-            let account = self.show_title().1.unwrap_or_default();
-            let starred = *self.folder.borrow() == super::Shown::Starred;
-            let there = !starred && self.searches_server(&account);
-            self.clone()
-                .load_threads(if there { Load::Fetch } else { Load::Quiet });
-        }
-    }
-
     /// Take off the columns that aren't read again what their filters let
     /// through no more.
     fn drop_unfit_cards(self: &Rc<Self>) {
@@ -1416,29 +1094,7 @@ impl Window {
         marks.shown_again(shown, stored, &self.accounts.borrow())
     }
 
-    /// The unread mail of a column's folder, or of the `threads` it shows where
-    /// that isn't all.
-    fn show_column_count(&self, column: &Column, threads: &[Value]) {
-        let (spec, accounts) = (&column.spec, self.accounts.borrow());
-        let counted = column.counted.borrow();
-        let unread = counted.as_ref().map(|counted| {
-            let role = spec.role().map(|role| role.role);
-            let each = counted.iter().map(|(account, (unread, since))| {
-                let folder = json!({
-                    "account_id": account,
-                    "folder_id": spec.folder,
-                    "folder_role": role,
-                });
-                self.board.marks.count(&folder, *unread, *since, &accounts)
-            });
-            each.sum()
-        });
-        let unread = unread.unwrap_or_else(|| unread_in(threads));
-        column.count.set_label(&unread.to_string());
-        column.count.set_visible(unread > 0);
-    }
-
-    fn marking_read(&self, spec: &ColumnSpec) -> Option<(&'static str, Value)> {
+    pub(super) fn marking_read(&self, spec: &ColumnSpec) -> Option<(&'static str, Value)> {
         if spec.query.is_some() || spec.starred() || spec.of_chats() {
             return None;
         }
@@ -1455,46 +1111,8 @@ impl Window {
         Some(("messages.markAllRead", params))
     }
 
-    fn column_of_feeds(&self, spec: &ColumnSpec) -> bool {
-        self.account(&spec.account)
-            .is_some_and(|account| is_feeds(&account))
-    }
-
-    /// What a column is called: its search, or its folder.
-    fn column_title(&self, spec: &ColumnSpec) -> String {
-        if let Some(query) = &spec.query {
-            return query.clone();
-        }
-        if spec.of_chats() {
-            return self.chat_source_title(&spec.source());
-        }
-        if spec.starred() {
-            return t("kanban.columns.unifiedStarred").to_string();
-        }
-        if spec.unified() {
-            return match spec.role() {
-                Some(role) => unified_title(role).to_string(),
-                None => spec.folder.clone(),
-            };
-        }
-        if spec.inbox() {
-            return match self.account(&spec.account) {
-                Some(account) if is_feeds(&account) => str_of(&account, "display_name"),
-                _ => FOLDERS[0].label.to_string(),
-            };
-        }
-        let listed = self.board.listed.borrow();
-        let row = listed.get(&spec.account).and_then(|listed| {
-            folders::tree(listed).into_iter().find(|row| {
-                let folder = row.folder.as_ref();
-                folder.is_some_and(|folder| str_of(folder, "name") == spec.folder)
-            })
-        });
-        row.map_or_else(|| spec.folder.clone(), |row| row.leaf)
-    }
-
     /// The same, with whose folder it is.
-    fn column_place(&self, spec: &ColumnSpec) -> String {
+    pub(super) fn column_place(&self, spec: &ColumnSpec) -> String {
         let title = self.column_title(spec);
         if let Some(account) = self.source_account(&spec.account) {
             let whose = self.chat_account_label(&account);
@@ -1626,7 +1244,7 @@ impl Window {
     }
 
     /// Fit the columns shown to those wanted, keeping what is the same.
-    fn draw_columns(self: &Rc<Self>, wanted: &[ColumnSpec]) {
+    pub(super) fn draw_columns(self: &Rc<Self>, wanted: &[ColumnSpec]) {
         let old = self.board.columns.take();
         let mut kept: Vec<Rc<Column>> = Vec::new();
         for spec in wanted.iter().filter(|spec| self.is_here(spec)) {
@@ -1815,631 +1433,6 @@ impl Window {
         });
     }
 
-    fn new_column(self: &Rc<Self>, spec: ColumnSpec) -> Rc<Column> {
-        let service = super::frame::service_mark(14);
-        service.set_visible(false);
-        let avatar = match self.account(&spec.account) {
-            Some(account) => self.account_avatar(&account, 28),
-            None if spec.of_chats() => {
-                let account = self.source_account(&spec.account).unwrap_or_default();
-                let picture = str_of(&account, "avatar");
-                self.chat_avatar(&str_of(&account, "name"), &picture, 28)
-            }
-            None => crate::avatar::new(28, Some(t("accounts.unified")), true),
-        };
-        let title = label(&self.column_title(&spec), &["heading", "column-name"]);
-        title.set_tooltip_text(Some(&self.column_place(&spec)));
-        let (switch, name): (Option<gtk::MenuButton>, gtk::Widget) = if spec.of_chats() {
-            title.set_hexpand(true);
-            // A long name is cut short: it would make the column wider than
-            // others.
-            title.set_max_width_chars(1);
-            (None, title.clone().upcast())
-        } else {
-            let (button, place) = self.folder_switch(&spec, &title);
-            (Some(button), place.upcast())
-        };
-        let count = gtk::Label::new(None);
-        count.add_css_class("count-badge");
-        count.set_valign(gtk::Align::Center);
-        count.set_halign(gtk::Align::Center);
-        count.set_visible(false);
-        let minimize = super::column_fold::button();
-        let menu = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text(t("kanban.actions.columnActions"))
-            .valign(gtk::Align::Center)
-            .css_classes(["flat", "circular"])
-            .build();
-        let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        head.add_css_class("kanban-head");
-        let tile = gtk::Overlay::builder()
-            .child(&avatar)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .build();
-        tile.add_overlay(&service);
-        head.append(&tile);
-        head.append(&name);
-        head.append(&count);
-        head.append(&minimize);
-        head.append(&menu);
-
-        let list = gtk::ListBox::new();
-        list.add_css_class("kanban-list");
-        let list_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&list)
-            .build();
-        let pager = Pager::new(list_scroll);
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        widget.add_css_class("kanban-column");
-        widget.append(&head);
-        widget.append(&pager.widget);
-
-        let column = Rc::new(Column {
-            spec,
-            widget,
-            avatar,
-            service,
-            title: title.clone(),
-            switch,
-            list,
-            count,
-            counted: RefCell::default(),
-            stored: RefCell::default(),
-            pager,
-            asked: RefCell::default(),
-            menu: menu.clone(),
-            threads: RefCell::default(),
-            minimized: Rc::default(),
-            turn: OnceCell::new(),
-            loads_started: Cell::new(0),
-            load_shown: Cell::new(0),
-            fetch_started: Cell::new(0),
-            live: Cell::new(false),
-            fetched: Cell::new(false),
-        });
-        self.wire_column_menu(&column, &head);
-        self.show_column_filter(&column);
-        super::switch_folder::offer(&column, self.can_switch(&column.spec));
-        self.make_draggable(&column.widget, &head);
-        self.take_cards(&column);
-        self.wire_triage(&column.list);
-
-        // The column holds its widgets, so what they do holds it weakly: one
-        // taken off the board would stay in memory.
-        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
-        column.pager.connect(move || {
-            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
-                w.load_column(c, Load::More);
-            }
-        });
-        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
-        column.list.connect_row_activated(move |_, row| {
-            let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) else {
-                return;
-            };
-            let thread = c.threads.borrow().get(row.index() as usize).cloned();
-            if let Some(thread) = thread {
-                w.open_thread(thread, Target::Current);
-            }
-        });
-        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
-        super::on_double_click(&column.list, move |index| {
-            let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) else {
-                return;
-            };
-            let thread = c.threads.borrow().get(index).cloned();
-            if let Some(thread) = thread {
-                w.keep_thread(&str_of(&thread, "thread_id"));
-            }
-        });
-
-        let (w, c) = (Rc::downgrade(self), Rc::downgrade(&column));
-        let saved = move |minimized: bool| {
-            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
-                w.save_minimized(&c.spec, minimized);
-            }
-        };
-        let w = Rc::downgrade(self);
-        let turn = super::column_fold::foldable(
-            &column.widget,
-            &head,
-            &minimize,
-            &title,
-            &[name, menu.upcast(), column.pager.widget.clone().upcast()],
-            &column.minimized,
-            self.is_minimized(&column.spec),
-            move |widget, minimized| {
-                if let Some(w) = w.upgrade() {
-                    w.board.fit(widget, minimized);
-                }
-            },
-            saved,
-        );
-        let _ = column.turn.set(turn);
-        column
-    }
-
-    /// The column's menu, from its button and from a right click on its head,
-    /// which is all there is of it while minimized.
-    fn wire_column_menu(self: &Rc<Self>, column: &Rc<Column>, head: &gtk::Box) {
-        let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
-        column.menu.set_create_popup_func(move |button| {
-            if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
-                let items = w.with_moves(&c.widget, w.column_items(&c));
-                button.set_popover(Some(&menus::popover(&items)));
-            }
-        });
-        let click = gtk::GestureClick::builder().button(3).build();
-        let (w, c, over) = (Rc::downgrade(self), Rc::downgrade(column), head.downgrade());
-        click.connect_pressed(move |click, _, x, y| {
-            let (Some(w), Some(c), Some(over)) = (w.upgrade(), c.upgrade(), over.upgrade()) else {
-                return;
-            };
-            click.set_state(gtk::EventSequenceState::Claimed);
-            let menu = menus::popover(&w.with_moves(&c.widget, w.column_items(&c)));
-            menu.set_halign(gtk::Align::Start);
-            w.popup_over(over.upcast_ref(), (x, y), &menu);
-        });
-        head.add_controller(click);
-    }
-
-    /// Whether a column is filtered by its own menu, on its button.
-    fn show_column_filter(&self, column: &Column) {
-        let own = self.own_filter(&column.spec);
-        let on = own.filter.is_some_and(|own| own != Filter::All) || own.attachments == Some(true);
-        if on {
-            column.menu.add_css_class("filter-on");
-        } else {
-            column.menu.remove_css_class("filter-on");
-        }
-    }
-
-    /// What can be done with a column, in groups, as in Meron.
-    fn column_items(self: &Rc<Self>, column: &Rc<Column>) -> menus::Groups {
-        let spec = &column.spec;
-        let item = |icon, text: &str, run: fn(&Rc<Window>, Rc<Column>)| {
-            let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
-            Item::new(icon, text, move || {
-                if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
-                    run(&w, c);
-                }
-            })
-        };
-        let read = item(
-            "meron-mail-read-symbolic",
-            t("threads.actions.markAllAsRead"),
-            |w, c| w.mark_read(vec![c.spec.clone()]),
-        )
-        // Its badge shows whenever there is something to read, but may count
-        // only what is shown, where this marks the whole folder.
-        .enabled(column.count.get_visible() || column.is_narrowed());
-        let hide = item(
-            "view-conceal-symbolic",
-            t("kanban.actions.hideColumn"),
-            |w, c| {
-                w.change_columns(|columns| columns.retain(|other| *other != c.spec));
-                w.redraw_columns();
-            },
-        );
-        let (held, moved) = (spec.clone(), spec.clone());
-        let elsewhere = self.move_to_board_item(
-            move |board| columns(board).contains(&held),
-            move |w, board| w.move_column_to(&moved, board),
-        );
-        if spec.of_chats() {
-            return vec![vec![read], elsewhere.into_iter().chain([hide]).collect()];
-        }
-
-        let mut filters = Vec::new();
-        if !column.minimized.get() {
-            let (now, only) = self.column_filter(column);
-            for (icon, text, filter) in [
-                ("meron-inbox-symbolic", t("filters.all"), Filter::All),
-                ("mail-unread-symbolic", t("filters.unread"), Filter::Unread),
-                ("starred-symbolic", t("filters.starred"), Filter::Starred),
-            ] {
-                let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
-                let filtered = Item::new(icon, text, move || {
-                    if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
-                        w.filter_column(c, |own| own.filter = Some(filter));
-                    }
-                });
-                filters.push(filtered.on(now == filter));
-            }
-            let (w, c) = (Rc::downgrade(self), Rc::downgrade(column));
-            let attached = Item::new(
-                "mail-attachment-symbolic",
-                t("filters.hasAttachment"),
-                move || {
-                    if let (Some(w), Some(c)) = (w.upgrade(), c.upgrade()) {
-                        w.filter_column(c, |own| own.attachments = Some(!only));
-                    }
-                },
-            );
-            filters.push(attached.on(only));
-        }
-
-        let folder = self.column_folder(spec);
-        let role = folder.as_ref().map(|folder| str_of(folder, "role"));
-        let role = role.unwrap_or_default();
-        let feeds = self.column_of_feeds(spec);
-        let mut acts = Vec::new();
-        if self.marking_read(spec).is_some() {
-            acts.push(read);
-        }
-        let empties = match role.as_str() {
-            "trash" => Some(t("threads.actions.emptyTrash")),
-            "junk" => Some(t("threads.actions.emptyJunk")),
-            _ => None,
-        };
-        if let Some(text) = empties {
-            let empty = item("edit-clear-all-symbolic", text, |w, c| {
-                if let Some(folder) = w.column_folder(&c.spec) {
-                    w.empty_folder(&c.spec.account, &folder);
-                }
-            });
-            acts.push(empty.danger());
-        }
-        acts.push(item(
-            "edit-find-symbolic",
-            t("kanban.actions.search"),
-            |w, c| {
-                w.limit_search(Some(c.clone()));
-                c.widen();
-                w.board
-                    .save_sensitive(c.spec.query.is_none() && !c.spec.starred());
-                w.board.search.grab_focus();
-                if !w.board.search.text().is_empty() {
-                    w.clone().load_board();
-                }
-            },
-        ));
-        let searching = !self.board.search.text().trim().is_empty()
-            && match self.board.search_column.borrow().as_ref() {
-                Some(searched) => Rc::ptr_eq(searched, column),
-                None => true,
-            };
-        if searching && spec.query.is_none() && !spec.starred() {
-            acts.push(item(
-                "bookmark-new-symbolic",
-                t("kanban.actions.saveSearchAsColumn"),
-                |w, c| w.save_search(&c.spec, &w.board.search.text()),
-            ));
-        }
-        if spec.query.is_some() {
-            acts.push(item(
-                "document-edit-symbolic",
-                t("kanban.actions.editSearch"),
-                |w, c| w.edit_search(&c.spec),
-            ));
-        }
-
-        let mut whole = vec![item(
-            "view-refresh-symbolic",
-            if feeds {
-                t("feeds.actions.syncFeeds")
-            } else {
-                t("threads.actions.syncMailbox")
-            },
-            |w, c| w.clone().load_column(c, Load::Fetch),
-        )];
-        if folder.is_some() && !feeds && self.core.offers("messages.exportUids") {
-            whole.push(item(
-                "document-save-symbolic",
-                t("folders.exportEml"),
-                |w, c| {
-                    let title = w.column_title(&c.spec);
-                    w.export_folder(&c.spec.account, &c.spec.folder, &title);
-                },
-            ));
-        }
-        whole.extend(elsewhere);
-        whole.push(hide);
-
-        let mut own = Vec::new();
-        if !spec.unified() {
-            own.push(item(
-                "folder-new-symbolic",
-                t("folders.newFolderOrLabel"),
-                |w, c| {
-                    let listed = w.folders_listed(&c.spec.account);
-                    let from = c.spec.clone();
-                    w.make_folder(&from.account.clone(), &listed, move |w, folder| {
-                        // The column goes on to it, as in Meron.
-                        let mut to = from.clone();
-                        to.folder = folder.to_string();
-                        w.switch_column(&from, to);
-                    });
-                },
-            ));
-        }
-        // The server's special folders stay, and so do those with one in
-        // them.
-        if let Some(folder) = folder.filter(|_| role == "folder") {
-            own.push(item(
-                "document-edit-symbolic",
-                t("folders.rename.action"),
-                |w, c| {
-                    if let Some(folder) = w.column_folder(&c.spec) {
-                        w.rename_folder(&c.spec.account, &folder);
-                    }
-                },
-            ));
-            let listed = self.folders_listed(&spec.account);
-            if !super::folder_actions::holds_special(&listed, &folder) {
-                let delete = item("user-trash-symbolic", t("folders.delete.action"), |w, c| {
-                    if let Some(folder) = w.column_folder(&c.spec) {
-                        let listed = w.folders_listed(&c.spec.account);
-                        w.delete_folder(&c.spec.account, &listed, &folder);
-                    }
-                });
-                own.push(delete.danger());
-            }
-        }
-        vec![filters, acts, whole, own]
-    }
-
-    fn folders_listed(&self, account: &str) -> Vec<Value> {
-        let listed = self.board.listed.borrow();
-        listed.get(account).cloned().unwrap_or_default()
-    }
-
-    /// The folder a column shows, where it is one of an account: not of all
-    /// of them, nor a search in it.
-    fn column_folder(&self, spec: &ColumnSpec) -> Option<Value> {
-        if spec.unified() || spec.of_chats() || spec.query.is_some() {
-            return None;
-        }
-        self.folders_listed(&spec.account)
-            .into_iter()
-            .find(|folder| {
-                super::folder_actions::same_folder(&str_of(folder, "name"), &spec.folder)
-            })
-    }
-
-    /// Change what a saved search looks for.
-    fn edit_search(self: &Rc<Self>, spec: &ColumnSpec) {
-        let (w, spec) = (self.clone(), spec.clone());
-        glib::spawn_future_local(async move {
-            let typed = ask::text(
-                &w.window,
-                t("kanban.actions.editSearch"),
-                "",
-                t("kanban.actions.search"),
-                spec.query.as_deref().unwrap_or_default(),
-                t("buttons.save"),
-            )
-            .await;
-            let Some(typed) = typed.map(|typed| one_line(&typed)) else {
-                return;
-            };
-            let mut changed = spec.clone();
-            changed.query = Some(typed);
-            let columns = w.columns_shown();
-            if columns.contains(&changed) || !columns.contains(&spec) {
-                return;
-            }
-            w.change_columns(|columns| {
-                if let Some(at) = columns.iter().position(|other| *other == spec) {
-                    columns[at] = changed.clone();
-                }
-            });
-            w.move_own_filters(&[(spec.clone(), changed.clone())]);
-            w.redraw_switched(&spec, &changed);
-        });
-    }
-
-    /// While a card or a column is held at the board's edge, the board
-    /// scrolls that way, unless the user locked it.
-    fn scroll_while_dragging(self: &Rc<Self>) {
-        const EDGE: f64 = 60.0;
-        const STEP: f64 = 14.0;
-        let Some(scroll) = self
-            .board
-            .columns_box
-            .ancestor(gtk::ScrolledWindow::static_type())
-            .and_downcast::<gtk::ScrolledWindow>()
-        else {
-            return;
-        };
-        let at: Rc<Cell<Option<f64>>> = Rc::default();
-        let over = gtk::DropControllerMotion::new();
-        let (w, seen, scrolled) = (Rc::downgrade(self), at.clone(), scroll.downgrade());
-        over.connect_enter(move |_, x, _| {
-            if seen.replace(Some(x)).is_some() {
-                return;
-            }
-            let Some(scroll) = scrolled.upgrade() else {
-                return;
-            };
-            let (w, at) = (w.clone(), seen.clone());
-            scroll.add_tick_callback(move |scroll, _| {
-                let (Some(x), Some(w)) = (at.get(), w.upgrade()) else {
-                    return glib::ControlFlow::Break;
-                };
-                if !w.board.lock_scroll.get() {
-                    let moving = scroll.hadjustment();
-                    if x < EDGE {
-                        moving.set_value(moving.value() - STEP);
-                    } else if x > scroll.width() as f64 - EDGE {
-                        moving.set_value(moving.value() + STEP);
-                    }
-                }
-                glib::ControlFlow::Continue
-            });
-        });
-        let seen = at.clone();
-        over.connect_motion(move |_, x, _| seen.set(Some(x)));
-        over.connect_leave(move |_| at.set(None));
-        scroll.add_controller(over);
-    }
-
-    /// Let the column's cards be dragged to another.
-    fn carry_cards(self: &Rc<Self>, column: &Rc<Column>, made: &[usize]) {
-        let threads = column.threads.borrow();
-        for at in made {
-            let (Some(row), Some(card)) = (
-                column.list.row_at_index(*at as i32),
-                threads.get(*at).and_then(Card::of),
-            ) else {
-                continue;
-            };
-            let source = gtk::DragSource::new();
-            source.set_actions(gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY);
-            // Of this app alone: which card it is, the board knows.
-            source.connect_prepare(|_, _, _| {
-                let held = glib::BoxedAnyObject::new(());
-                Some(gtk::gdk::ContentProvider::for_value(&held.to_value()))
-            });
-            let (w, from, held) = (Rc::downgrade(self), Rc::downgrade(column), row.downgrade());
-            source.connect_drag_begin(move |source, _| {
-                let (Some(w), Some(from), Some(row)) =
-                    (w.upgrade(), from.upgrade(), held.upgrade())
-                else {
-                    return;
-                };
-                // As it looks now, before it dims.
-                let picture = gtk::WidgetPaintable::new(Some(&row)).current_image();
-                source.set_icon(Some(&picture), 24, 24);
-                row.add_css_class("dragging");
-                w.board.carried.replace(Some((from, card.clone())));
-            });
-            let (w, held) = (Rc::downgrade(self), row.downgrade());
-            source.connect_drag_end(move |_, _, _| {
-                if let Some(row) = held.upgrade() {
-                    row.remove_css_class("dragging");
-                }
-                if let Some(w) = w.upgrade() {
-                    w.board.carried.replace(None);
-                    if w.board.redraw.replace(false) {
-                        w.load_board();
-                    }
-                }
-            });
-            row.add_controller(source);
-        }
-    }
-
-    /// Let cards of other columns be dropped on this one: moved to its
-    /// folder, or copied with Ctrl held, as in Meron.
-    fn take_cards(self: &Rc<Self>, column: &Rc<Column>) {
-        use gtk::gdk::DragAction;
-        let target = gtk::DropTarget::new(
-            glib::BoxedAnyObject::static_type(),
-            DragAction::MOVE | DragAction::COPY,
-        );
-        // With Ctrl held, copying is the one action left.
-        let copies = |target: &gtk::DropTarget| {
-            target
-                .current_drop()
-                .is_some_and(|drop| !drop.actions().contains(DragAction::MOVE))
-        };
-        let (w, to) = (Rc::downgrade(self), Rc::downgrade(column));
-        let outcome = Rc::new(move |copy: bool| {
-            let (w, to) = (w.upgrade()?, to.upgrade()?);
-            let (from, card) = w.board.carried.borrow().clone()?;
-            let what = dropped(&from.spec, &to.spec, &card, &w.accounts.borrow(), copy);
-            Some((w, to, card, what))
-        });
-        let shown = outcome.clone();
-        let mark = Rc::new(move |target: &gtk::DropTarget| {
-            let copy = copies(target);
-            if let Some((_, to, _, what)) = shown(copy) {
-                if matches!(what, Dropped::Nothing | Dropped::Refused(_)) {
-                    to.widget.remove_css_class("drop-here");
-                } else {
-                    to.widget.add_css_class("drop-here");
-                }
-            }
-            if copy {
-                DragAction::COPY
-            } else {
-                DragAction::MOVE
-            }
-        });
-        let marking = mark.clone();
-        target.connect_enter(move |target, _, _| marking(target));
-        target.connect_motion(move |target, _, _| mark(target));
-        let left = Rc::downgrade(column);
-        target.connect_leave(move |_| {
-            if let Some(column) = left.upgrade() {
-                column.widget.remove_css_class("drop-here");
-            }
-        });
-        target.connect_drop(move |target, _, _, _| {
-            let Some((w, to, card, what)) = outcome(copies(target)) else {
-                return false;
-            };
-            to.widget.remove_css_class("drop-here");
-            match what {
-                Dropped::Nothing => false,
-                Dropped::Refused(why) => {
-                    w.say(why);
-                    false
-                }
-                what => {
-                    let name = w.column_place(&to.spec);
-                    glib::spawn_future_local(w.drop_card(card, to.spec.clone(), name, what));
-                    true
-                }
-            }
-        });
-        column.widget.add_controller(target);
-    }
-
-    /// Columns are reordered by dragging them by their header, as in Meron.
-    /// The column dims while it is carried, and goes along as it does (see
-    /// `move_columns_live`).
-    pub(super) fn make_draggable(self: &Rc<Self>, column: &gtk::Box, head: &gtk::Box) {
-        let source = gtk::DragSource::new();
-        source.set_actions(gtk::gdk::DragAction::MOVE);
-        // Of this app alone: which column it is, the board knows.
-        source.connect_prepare(|_, _, _| {
-            Some(gtk::gdk::ContentProvider::for_value(&0u64.to_value()))
-        });
-        let (w, carried) = (Rc::downgrade(self), column.downgrade());
-        source.connect_drag_begin(move |source, _| {
-            let (Some(w), Some(carried)) = (w.upgrade(), carried.upgrade()) else {
-                return;
-            };
-            let picture = gtk::WidgetPaintable::new(Some(&carried)).current_image();
-            source.set_icon(Some(&picture), 24, 24);
-            carried.add_css_class("dragging");
-            let before = w.board.columns_drawn();
-            w.board.moving.replace(Some((carried, before)));
-        });
-        let (w, carried) = (Rc::downgrade(self), column.downgrade());
-        source.connect_drag_end(move |_, _, _| {
-            if let Some(carried) = carried.upgrade() {
-                carried.remove_css_class("dragging");
-            }
-            // Let go of elsewhere, or given up: back where it was.
-            if let Some(w) = w.upgrade()
-                && w.board.moving.take().is_some()
-            {
-                w.place_web_columns();
-            }
-        });
-        // By its name too, which is a button.
-        source.set_propagation_phase(gtk::PropagationPhase::Capture);
-        head.add_controller(source);
-
-        // One partly out of view comes into it by a click there, as in Meron.
-        let click = gtk::GestureClick::new();
-        click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let (w, clicked) = (Rc::downgrade(self), column.downgrade());
-        click.connect_released(move |_, _, _, _| {
-            if let (Some(w), Some(column)) = (w.upgrade(), clicked.upgrade()) {
-                w.bring_into_view(&column);
-            }
-        });
-        head.add_controller(click);
-    }
-
     /// The column the focus goes to comes into view, also as one of its menus
     /// opens, its name's among them.
     fn follow_focus(self: &Rc<Self>) {
@@ -2470,196 +1463,6 @@ impl Window {
                 w.board.show_column(&shown);
             }
         });
-    }
-
-    /// While a column is dragged over the board, the others make room for it
-    /// where it would land, as in Meron. It stays there once let go.
-    fn move_columns_live(self: &Rc<Self>) {
-        let target = gtk::DropTarget::new(u64::static_type(), gtk::gdk::DragAction::MOVE);
-        let w = Rc::downgrade(self);
-        // The frame it last moved in: until the next one, the columns are
-        // still where they were.
-        let moved_in = Cell::new(-1);
-        let follow = Rc::new(move |x: f64| {
-            let action = gtk::gdk::DragAction::MOVE;
-            let Some(w) = w.upgrade() else { return action };
-            let Some((carried, _)) = w.board.moving.borrow().clone() else {
-                return action;
-            };
-            let columns = &w.board.columns_box;
-            let frame = columns
-                .frame_clock()
-                .map_or(0, |clock| clock.frame_counter());
-            let drawn = w.board.columns_drawn();
-            let over = drawn.iter().position(|column| {
-                column
-                    .compute_bounds(columns)
-                    .is_some_and(|at| f64::from(at.x()) <= x && x < f64::from(at.x() + at.width()))
-            });
-            let from = drawn.iter().position(|column| *column == carried);
-            let (Some(over), Some(from)) = (over, from) else {
-                return action;
-            };
-            if over == from || moved_in.get() == frame {
-                return action;
-            }
-            let landing = &drawn[over];
-            let Some(at) = landing.compute_bounds(columns) else {
-                return action;
-            };
-            let width = f64::from(at.width());
-            // From the side a line begins on.
-            let within = match columns.direction() {
-                gtk::TextDirection::Rtl => f64::from(at.x()) + width - x,
-                _ => x - f64::from(at.x()),
-            };
-            if passes(from < over, within, width, f64::from(carried.width())) {
-                moved_in.set(frame);
-                let before = if from < over {
-                    Some(landing.clone())
-                } else {
-                    over.checked_sub(1).map(|at| drawn[at].clone())
-                };
-                columns.reorder_child_after(&carried, before.as_ref());
-            }
-            action
-        });
-        // Where the pointer was last, and how far the board was scrolled then:
-        // held at an edge, it stays while the columns go by under it.
-        let scrolled = self
-            .board
-            .columns_box
-            .ancestor(gtk::ScrolledWindow::static_type())
-            .and_downcast::<gtk::ScrolledWindow>()
-            .map(|scroll| scroll.hadjustment());
-        let last = Rc::new(Cell::new((0.0, 0.0)));
-        let follow = {
-            let (last, scrolled) = (last.clone(), scrolled.clone());
-            Rc::new(move |x: f64| {
-                last.set((
-                    x,
-                    scrolled.as_ref().map_or(0.0, |scrolled| scrolled.value()),
-                ));
-                follow(x)
-            })
-        };
-        if let Some(scrolled) = &scrolled {
-            let follow = Rc::downgrade(&follow);
-            scrolled.connect_value_changed(move |scrolled| {
-                let (x, from) = last.get();
-                if let Some(follow) = follow.upgrade() {
-                    follow(x + scrolled.value() - from);
-                }
-            });
-        }
-        let (entered, dropped) = (follow.clone(), follow.clone());
-        target.connect_enter(move |_, x, _| entered(x));
-        target.connect_motion(move |_, x, _| follow(x));
-        let w = Rc::downgrade(self);
-        target.connect_drop(move |_, _, x, _| {
-            dropped(x);
-            let Some(w) = w.upgrade() else { return false };
-            let Some((carried, before)) = w.board.moving.take() else {
-                return false;
-            };
-            let now = w.board.columns_drawn();
-            let Some(at) = now.iter().position(|column| *column == carried) else {
-                return false;
-            };
-            // Beside the same one it is beside now: columns of accounts not
-            // here, which aren't drawn, keep their places.
-            now == before
-                || match at.checked_sub(1) {
-                    Some(earlier) => w.move_column(&carried, &now[earlier], true),
-                    None => now
-                        .get(1)
-                        .is_some_and(|next| w.move_column(&carried, next, false)),
-                }
-        });
-        // Before a web page takes what is dragged over it for its own.
-        target.set_propagation_phase(gtk::PropagationPhase::Capture);
-        self.board.columns_box.add_controller(target);
-    }
-
-    /// `items`, and before the last of them to move `column` a place to
-    /// either side, which dragging it needs a pointer for.
-    pub(super) fn with_moves(
-        self: &Rc<Self>,
-        column: &gtk::Box,
-        mut items: menus::Groups,
-    ) -> menus::Groups {
-        let mirrored = column.direction() == gtk::TextDirection::Rtl;
-        let beside = move |w: &Window, column: &gtk::Box, right: bool| {
-            let drawn = w.board.columns_drawn();
-            let at = drawn.iter().position(|other| other == column)?;
-            let to = match right != mirrored {
-                true => at + 1,
-                false => at.checked_sub(1)?,
-            };
-            drawn.get(to).cloned()
-        };
-        let mut moves = Vec::new();
-        for (icon, text, right) in [
-            (
-                "go-previous-symbolic",
-                t("kanban.actions.moveColumnLeft"),
-                false,
-            ),
-            (
-                "go-next-symbolic",
-                t("kanban.actions.moveColumnRight"),
-                true,
-            ),
-        ] {
-            if beside(self, column, right).is_none() {
-                continue;
-            }
-            let (w, column) = (Rc::downgrade(self), column.downgrade());
-            moves.push(Item::new(icon, text, move || {
-                if let (Some(w), Some(column)) = (w.upgrade(), column.upgrade())
-                    && let Some(landing) = beside(&w, &column, right)
-                {
-                    w.move_column(&column, &landing, right != mirrored);
-                }
-            }));
-        }
-        if !moves.is_empty() {
-            items.insert(items.len().saturating_sub(1), moves);
-        }
-        items
-    }
-
-    /// Put a column before or after another, as the board and the web columns
-    /// are then kept.
-    fn move_column(self: &Rc<Self>, moved: &gtk::Box, landing: &gtk::Box, after: bool) -> bool {
-        let mut order = self.arranged();
-        let at = |order: &[Placed], widget: &gtk::Box| {
-            order
-                .iter()
-                .position(|placed| self.widget_of(placed).as_ref() == Some(widget))
-        };
-        let Some(from) = at(&order, moved).filter(|_| moved != landing) else {
-            return false;
-        };
-        let placed = order.remove(from);
-        let Some(to) = at(&order, landing) else {
-            return false;
-        };
-        order.insert(to + usize::from(after), placed);
-        let mail: Vec<ColumnSpec> = order
-            .iter()
-            .filter_map(|placed| match placed {
-                Placed::Mail(spec) => Some(spec.clone()),
-                Placed::Web(_) => None,
-            })
-            .collect();
-        if mail != self.columns_shown() {
-            let mail = mail.clone();
-            self.change_columns(|columns| *columns = mail);
-        }
-        self.keep_web_order(&order);
-        self.draw_columns(&mail);
-        true
     }
 
     /// The widget of a column, unless its account isn't here.
@@ -2720,282 +1523,6 @@ impl Window {
             self.clone().load_column(column, Load::Fetch);
         }
     }
-
-    /// Show the chats as they are known now in the columns of them.
-    pub(super) fn load_chat_columns(self: &Rc<Self>) {
-        let columns = self.board.columns.borrow().clone();
-        for column in columns.iter().filter(|column| column.spec.of_chats()) {
-            self.load_chat_column(column);
-        }
-    }
-
-    fn load_chat_column(self: &Rc<Self>, column: &Rc<Column>) {
-        let (board, spec) = (&self.board, &column.spec);
-        // Drawn again, the column would drop the card being dragged.
-        if board.carried.borrow().is_some() {
-            return board.redraw.set(true);
-        }
-        let account = self.source_account(&spec.account).unwrap_or_default();
-        column.avatar.set_text(Some(&str_of(&account, "name")));
-        self.show_chat_picture(&column.avatar, &str_of(&account, "avatar"));
-        let service = str_of(&account, "service");
-        column.service.set_visible(!service.is_empty());
-        column
-            .service
-            .set_icon_name(Some(super::accounts::service_icon(&service)));
-        // The title leaves the service to this mark, which so has to say it.
-        column
-            .service
-            .update_property(&[gtk::accessible::Property::Label(
-                super::chats::service_name(&service),
-            )]);
-        column.title.set_label(&self.column_title(spec));
-        column
-            .title
-            .set_tooltip_text(Some(&self.column_place(spec)));
-        let all = self.chats_of(&[spec.source()]);
-        let unread = Window::news_among(&all);
-        column.count.set_label(&unread.to_string());
-        column.count.set_visible(unread > 0);
-
-        let searched = board.search_column.borrow().clone();
-        let searched = searched.is_none_or(|at| Rc::ptr_eq(&at, column));
-        let typed = board.search.text();
-        let words = if searched { typed.trim() } else { "" };
-        let says = if all.is_empty() {
-            self.no_chats_text(&spec.account)
-        } else if words.is_empty() {
-            t("empty.noChats").to_string()
-        } else {
-            t("chats.noResults").to_string()
-        };
-        // Chats have no stars: filtered by them, there are none to show.
-        let says = match board.filter.get() {
-            Filter::Starred if !all.is_empty() => t("empty.noStarredItems").to_string(),
-            Filter::Unread if !all.is_empty() && words.is_empty() => {
-                t("kanban.emptyUnreadColumn").to_string()
-            }
-            _ => says,
-        };
-        let chats = self.chats_passing(all, board.filter.get(), words);
-        let shown = column.threads.borrow().clone();
-        if shown != chats || chats.is_empty() {
-            self.clone().fill_list(&column.list, &shown, &chats);
-            column.list.set_placeholder(Some(&nothing_here(&says)));
-            column.threads.replace(chats);
-        }
-    }
-
-    /// What a column shows: by its own menu, or the board's filters.
-    fn column_filter(&self, column: &Column) -> (Filter, bool) {
-        let own = self.own_filter(&column.spec);
-        (
-            own.filter.unwrap_or(self.board.filter.get()),
-            own.attachments.unwrap_or(self.board.attachments_only.get()),
-        )
-    }
-
-    fn load_column(self: Rc<Self>, column: Rc<Column>, load: Load) {
-        if column.spec.of_chats() {
-            return self.load_chat_column(&column);
-        }
-        let typed = self.board.search.text().to_string();
-        let (filter, attachments) = self.column_filter(&column);
-        // The search applies to every column, or only the one it is limited to.
-        let searched = self
-            .board
-            .search_column
-            .borrow()
-            .as_ref()
-            .is_none_or(|c| Rc::ptr_eq(c, &column));
-        let query = narrowed(
-            column.spec.query.as_deref(),
-            if searched { &typed } else { "" },
-        );
-        // Another search or filter makes it another list.
-        let asked = Some((query.clone(), filter, attachments));
-        if *column.asked.borrow() != asked {
-            column.asked.replace(asked.clone());
-            column.live.set(false);
-            column.pager.restart();
-            if searched
-                && !typed.trim().is_empty()
-                && !column.spec.starred()
-                && load != Load::Fetch
-                && self.searches_server(&column.spec.account)
-            {
-                let (w, at) = (Rc::downgrade(&self), Rc::downgrade(&column));
-                column.pager.search(move || {
-                    if let (Some(w), Some(column)) = (w.upgrade(), at.upgrade()) {
-                        w.load_column(column, Load::Fetch);
-                    }
-                });
-            }
-        }
-        let more = match load {
-            Load::More => match column.pager.begin() {
-                Some(more) => Some(more),
-                None => return,
-            },
-            _ => None,
-        };
-        let limit = column.pager.limit();
-        let seq = column.loads_started.get() + 1;
-        column.loads_started.set(seq);
-        if load == Load::Fetch {
-            column.fetch_started.set(seq);
-            column.pager.asked();
-        }
-        let since = self.board.marks.now();
-        let was_live = column.live.get();
-        glib::spawn_future_local(async move {
-            let (method, mut params) = reading(&column.spec, &query, filter.name(), attachments);
-            params["refresh"] = json!(load == Load::Fetch);
-            match &more {
-                Some(more) => params["before_cursor"] = json!(more.cursor),
-                // Redrawn, it goes as far as it did.
-                None => params["limit"] = json!(limit),
-            }
-            let result = self.core.call(method, params).await;
-            let board = &self.board;
-            // The servers' answer to a search shows over a redraw of what is
-            // stored, which has less.
-            let live_search = load == Load::Fetch && !query.is_empty();
-            // Another search, filter or column to search makes it another
-            // list, which this says nothing of.
-            let current = board.search.text() == typed
-                && *column.asked.borrow() == asked
-                && self.column_filter(&column) == (filter, attachments);
-            // Asked again since, the servers' later answer is the one to show.
-            if live_search && seq < column.fetch_started.get() {
-                return;
-            }
-            if live_search && current {
-                column.pager.searched();
-            }
-            let result = match result {
-                Ok(result) => result,
-                Err(err) => {
-                    if let Some(more) = &more {
-                        column.pager.failed(more);
-                    }
-                    self.say(&plain(&err));
-                    // Nothing more comes: what is stored is all there is.
-                    if live_search && more.is_none() && current {
-                        self.load_column(column, Load::Quiet);
-                    }
-                    return;
-                }
-            };
-            if !current {
-                // Nothing if it is another list by now.
-                if let Some(more) = &more {
-                    column.pager.end(more);
-                }
-                return;
-            }
-            if let Some(more) = &more
-                && !column.pager.follows(more)
-            {
-                return;
-            }
-            // Never fetched, it isn't empty yet: what comes in is told.
-            if result["folder_synced"] == false
-                && load != Load::Fetch
-                && !column.fetched.replace(true)
-            {
-                self.clone().load_column(column.clone(), Load::Fetch);
-            }
-            if live_search && super::more::is_partial_search(&result) {
-                self.say(t("threads.searchServerUnavailable"));
-            }
-            // The servers answered while the store was read, which may have
-            // less.
-            let outdone = load == Load::Quiet && column.live.get() && !was_live;
-            if outdone || (seq < column.load_shown.get() && !live_search) {
-                if let Some(more) = &more {
-                    column.pager.end(more);
-                }
-                return;
-            }
-            // Drawn again, the column would drop the card being dragged.
-            if board.carried.borrow().is_some() {
-                board.redraw.set(true);
-                if let Some(more) = &more {
-                    column.pager.end(more);
-                }
-                return;
-            }
-            column.load_shown.set(seq.max(column.load_shown.get()));
-            if more.is_none() {
-                column
-                    .live
-                    .set(live_search && searched && !typed.trim().is_empty());
-            }
-            let page = &result[if column.spec.starred() {
-                "items"
-            } else {
-                "threads"
-            }];
-            let mut threads = page.as_array().cloned().unwrap_or_default();
-            let mut stored = column.stored.borrow_mut();
-            stored.keep(&threads, since, more.is_some());
-            drop(stored);
-            self.show_marked(&mut threads, since);
-            let shown = column.threads.borrow().clone();
-            let next = str_of(&result, "next_cursor");
-            let threads = match &more {
-                Some(more) => {
-                    let threads = super::more::joined(shown.clone(), threads);
-                    let count = threads.len() - shown.len();
-                    let partly = super::more::is_partial(&result);
-                    column.pager.grew(more, next, count, partly);
-                    threads
-                }
-                None => {
-                    column.pager.reread(next);
-                    threads
-                }
-            };
-            // The folder's own count, where the column shows all of it.
-            let counted = result["folder_unread"].as_u64();
-            let counted = counted.filter(|_| query.is_empty()).map(|unread| {
-                // A later page counts only the accounts it is from.
-                let mut all = match &more {
-                    Some(_) => column.counted.take().unwrap_or_default(),
-                    None => BTreeMap::new(),
-                };
-                let by_account = result["folder_unreads"].as_object();
-                match by_account.filter(|_| column.spec.unified()) {
-                    Some(by_account) => all.extend(by_account.iter().map(|(account, unread)| {
-                        (account.clone(), (unread.as_u64().unwrap_or(0), since))
-                    })),
-                    None => {
-                        all.insert(column.spec.account.clone(), (unread, since));
-                    }
-                }
-                all
-            });
-            column.counted.replace(counted);
-            self.show_column_count(&column, &threads);
-            let made = self.clone().fill_list(&column.list, &shown, &threads);
-            // Emptied, a list lets go of what it says when empty.
-            let says = if column.pager.is_searching() {
-                t("crypto.lookup.searching")
-            } else if !query.is_empty() || attachments {
-                t("empty.noMatchingMail")
-            } else {
-                match filter {
-                    Filter::Unread => t("kanban.emptyUnreadColumn"),
-                    Filter::Starred => t("kanban.emptyStarredColumn"),
-                    Filter::All => t("empty.nothingHereYet"),
-                }
-            };
-            column.list.set_placeholder(Some(&nothing_here(says)));
-            *column.threads.borrow_mut() = threads;
-            self.carry_cards(&column, &made);
-        });
-    }
 }
 
 /// The wheel with Shift held moves the board sideways, wherever the pointer
@@ -3026,83 +1553,4 @@ fn scroll_sideways_with_shift(scroll: &gtk::ScrolledWindow) {
         glib::Propagation::Stop
     });
     scroll.add_controller(wheel);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_column_of_something_else_keeps_its_own_filter() {
-        let spec = |folder| ColumnSpec::new("ann@example.com", folder);
-        let unread = OwnFilter {
-            filter: Some(Filter::Unread),
-            attachments: None,
-        };
-        let own = HashMap::from([(spec("A"), unread)]);
-        let now = moved_filters(&own, &[(spec("A"), spec("B")), (spec("B"), spec("A"))]);
-        assert_eq!(now, HashMap::from([(spec("B"), unread)]));
-        let now = moved_filters(&own, &[(spec("A"), spec("C"))]);
-        assert_eq!(now.get(&spec("C")), Some(&unread));
-        // One that had none doesn't take on what was left there.
-        assert!(moved_filters(&own, &[(spec("C"), spec("A"))]).is_empty());
-    }
-
-    #[test]
-    fn a_search_narrows_the_saved_one() {
-        assert_eq!(narrowed(None, " bob "), "bob");
-        assert_eq!(narrowed(Some("from:ann"), " "), "from:ann");
-        assert_eq!(narrowed(Some("a OR b"), "bob"), "a OR b\nAND bob");
-        assert_eq!(narrowed(Some("a"), "OR OR bob"), "a\nAND bob");
-        assert_eq!(narrowed(Some("a"), "ORDER"), "a\nAND ORDER");
-        assert_eq!(narrowed(Some("a"), "OR"), "a");
-    }
-
-    #[test]
-    fn a_column_is_read_from_where_it_shows() {
-        let (method, params) = reading(&ColumnSpec::everywhere("sent"), "", "unread", false);
-        assert_eq!(method, "messages.unifiedRecent");
-        assert_eq!(params["folder_role"], "sent");
-        let some =
-            json!({ "ok": false, "failures": [{ "account_id": "a", "message": "Offline" }] });
-        assert_eq!(refused(&some), [("a".to_string(), "Offline".to_string())]);
-        assert!(refused(&json!({ "ok": true, "failures": [] })).is_empty());
-        assert!(refused(&json!({ "ok": true })).is_empty());
-        assert_eq!(params["filter"], "unread");
-        let (method, params) = reading(&ColumnSpec::new("a", "Work"), "x", "", true);
-        assert_eq!(method, "messages.recent");
-        assert_eq!(params["folder"], "Work");
-        assert_eq!(params["attachments"], true);
-        let starred = ColumnSpec::everywhere("starred");
-        assert_eq!(reading(&starred, "", "", false).0, "mail.starredItems");
-    }
-
-    #[test]
-    fn a_carried_column_changes_places_once() {
-        // As wide as the other, wide over narrow, and narrow over wide.
-        for (width, carried) in [(360.0, 360.0), (48.0, 360.0), (360.0, 48.0)] {
-            let mut x = 0.0;
-            while x < width {
-                // Where the pointer is over the other one after it moved, if
-                // it still is, doesn't send them back.
-                let after = x + carried + 8.0;
-                if passes(true, x, width, carried) && after < width {
-                    assert!(
-                        !passes(false, after, width, carried),
-                        "{width} {carried} {x}"
-                    );
-                }
-                let after = x - carried - 8.0;
-                if passes(false, x, width, carried) && after >= 0.0 {
-                    assert!(
-                        !passes(true, after, width, carried),
-                        "{width} {carried} {x}"
-                    );
-                }
-                x += 1.0;
-            }
-            assert!(passes(true, width - 1.0, width, carried));
-            assert!(passes(false, 0.0, width, carried));
-        }
-    }
 }

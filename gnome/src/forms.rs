@@ -372,7 +372,7 @@ mod tests {
     /// Where each of the spec's forms is here.
     const FORMS: &[(&str, &str)] = &[
         ("new mail", "compose.rs"),
-        ("quick reply", "reader.rs"),
+        ("quick reply", "quick_reply.rs"),
         ("task details", "task_editor.rs"),
         ("rule import", "rules.rs"),
         ("calendar event", "events.rs"),

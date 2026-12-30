@@ -499,7 +499,7 @@ impl Window {
     }
 
     fn print(self: &Rc<Self>, page: String, account: &str) {
-        super::reader::serve_media(&self.core);
+        super::mail_web::serve_media(&self.core);
         let web = webkit::WebView::builder()
             .network_session(&self.mail_session(account))
             .build();
@@ -537,7 +537,7 @@ impl Window {
                 done();
             }
         });
-        web.load_html(&page, Some(super::reader::MAIL_BASE));
+        web.load_html(&page, Some(super::mail_web::MAIL_BASE));
     }
 
     /// Have the user pick an .eml file, and show it.

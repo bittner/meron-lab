@@ -1,0 +1,1017 @@
+//! The reply box under a conversation.
+
+use super::i18n::{because, send_with, t};
+use super::lock::{Lock, Route, Secrecy};
+use super::reader::{Redraw, recipients_line, round_button, sender_name};
+use super::{Window, label, str_of};
+use crate::attachments::{Attached, Attachments, WeakAttachments};
+use crate::compose::{Draft, Opening};
+use crate::drafts::{Keeper, Saved, Writing, Written};
+use crate::{fold, hotkeys};
+use adw::prelude::*;
+use chrono::Local;
+use gtk::{gio, glib};
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// What is written in a quick reply, on its way to another box.
+#[derive(Default)]
+struct Begun {
+    text: String,
+    files: Vec<Attached>,
+    /// Keeps its draft already.
+    keeper: Option<Rc<Keeper>>,
+    /// It was to go out encrypted.
+    locked: bool,
+    /// It was to go out without the signature.
+    unsigned: bool,
+}
+
+impl Begun {
+    fn is_blank(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty()
+    }
+}
+
+/// Takes what is written out of a quick reply. None while it is on its way, or
+/// waits for a file.
+type Take = Box<dyn Fn() -> Option<Begun>>;
+
+/// Puts a quick reply to a message, or to the conversation, in its place.
+type MakeReply = Box<dyn Fn(&Rc<ReplyBox>, Option<&Value>, Begun)>;
+
+/// Where a conversation's quick reply is written, made anew for each message
+/// it is to answer.
+struct ReplyBox {
+    place: glib::WeakRef<gtk::Box>,
+    take: RefCell<Option<Take>>,
+    /// The attachments of the reply there now.
+    files: RefCell<Option<WeakAttachments>>,
+    /// Whether the user chose whom to copy in, or whether to encrypt.
+    chosen: RefCell<Option<Box<dyn Fn() -> bool>>>,
+    /// What it answers the conversation with, whom Reply All would add to it
+    /// included. None while it answers a message chosen.
+    answers: RefCell<Option<Answers>>,
+    /// The same for the conversation as it is now.
+    now: Box<dyn Fn() -> Option<Answers>>,
+    make: MakeReply,
+}
+
+type Answers = (Draft, Vec<String>);
+
+impl ReplyBox {
+    /// Answer `chosen`, or the conversation, with what is written already.
+    /// Whether that can be changed now.
+    fn answer(self: &Rc<Self>, chosen: Option<&Value>) -> bool {
+        let begun = self.take.borrow().as_ref().and_then(|take| take());
+        let Some(begun) = begun else { return false };
+        (self.make)(self, chosen, begun);
+        true
+    }
+
+    /// The conversation changed: answer its newest message, unless something
+    /// is written to another already.
+    fn catch_up(self: &Rc<Self>) {
+        let Some(place) = self.place.upgrade() else {
+            return;
+        };
+        if self.answers.borrow().is_none() || has_unsent_reply(place.upcast_ref()) {
+            return;
+        }
+        // That is about those it goes to now.
+        if self.chosen.borrow().as_ref().is_some_and(|chosen| chosen()) {
+            return;
+        }
+        let now = (self.now)();
+        if now.is_none() || now == *self.answers.borrow() {
+            return;
+        }
+        let text = || hotkeys::named(place.upcast_ref(), hotkeys::QUICK_REPLY);
+        let writing = text().is_some_and(|text| text.has_focus());
+        // What is typed next goes on into the box made in its place.
+        if self.answer(None)
+            && writing
+            && let Some(text) = text()
+        {
+            text.grab_focus();
+        }
+    }
+}
+
+/// Marks a quick reply with words or files in it.
+const UNSENT: &str = "unsent";
+
+impl Window {
+    /// A reply to a conversation as it is now, and whom Reply All would add.
+    pub(super) fn answer_conversation(
+        &self,
+        account: &str,
+        messages: &[Value],
+        subject: &str,
+    ) -> (Draft, Vec<String>) {
+        // A reply shown before its copy came says nothing of whom to answer.
+        let known: Vec<Value> = messages
+            .iter()
+            .filter(|message| !fold::is_stand_in(&str_of(message, "id")))
+            .cloned()
+            .collect();
+        let mut draft = Draft::reply(account, &known, subject);
+        if self.prefs.quotes() {
+            draft.quote = crate::compose::reply_quote(&known);
+        }
+        draft.from = self.alias_answering(account, messages);
+        (draft, crate::compose::reply_all_extras(&known))
+    }
+
+    /// The address of `account` an answer to `messages` goes out from.
+    pub fn alias_answering(&self, account: &str, messages: &[Value]) -> String {
+        self.account(account)
+            .map(|account| crate::compose::answering_alias(&account, messages))
+            .unwrap_or_default()
+    }
+
+    /// The quick reply's place, the action by which a message's menu has it
+    /// answer that message rather than the conversation, and what gives its
+    /// attachments while it is shown.
+    pub(super) fn reply_box(
+        self: &Rc<Self>,
+        account: &str,
+        subject: &str,
+        messages: &Rc<RefCell<Vec<Value>>>,
+        changed: &RefCell<Vec<Redraw>>,
+        sent: Rc<dyn Fn(Value)>,
+    ) -> (
+        gtk::Box,
+        gio::SimpleActionGroup,
+        impl Fn() -> Option<Attachments> + 'static,
+    ) {
+        let place = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let replying = {
+            let (w, place) = (Rc::downgrade(self), place.downgrade());
+            let (account, subject) = (account.to_string(), subject.to_string());
+            let now = {
+                let (w, messages) = (w.clone(), Rc::downgrade(messages));
+                let (account, subject) = (account.clone(), subject.clone());
+                move || {
+                    let (w, messages) = (w.upgrade()?, messages.upgrade()?);
+                    let messages = messages.borrow();
+                    Some(w.answer_conversation(&account, &messages, &subject))
+                }
+            };
+            Rc::new(ReplyBox {
+                place: place.clone(),
+                take: RefCell::default(),
+                files: RefCell::default(),
+                chosen: RefCell::default(),
+                answers: RefCell::default(),
+                now: Box::new(now),
+                make: Box::new(move |this, chosen, begun| {
+                    let (Some(w), Some(place)) = (w.upgrade(), place.upgrade()) else {
+                        return;
+                    };
+                    let answers = match chosen {
+                        Some(_) => None,
+                        None => (this.now)(),
+                    };
+                    this.answers.replace(answers.clone());
+                    let (mut draft, extras) = match (chosen, answers) {
+                        (Some(message), _) => w.answer_to(&account, message, &subject),
+                        (None, Some(answers)) => answers,
+                        (None, None) => return,
+                    };
+                    // Locked for what it answered before, or by hand: it says
+                    // so until the keys have been looked at again.
+                    draft.secrecy.on |= begun.locked;
+                    place.set_visible(
+                        chosen.is_some()
+                            || !begun.is_blank()
+                            || !matches!(w.prefs.footer(), "actions" | "none"),
+                    );
+                    let card = w.quick_reply(&draft, extras, begun, chosen, this, sent.clone());
+                    while let Some(old) = place.first_child() {
+                        place.remove(&old);
+                    }
+                    place.append(&card);
+                }),
+            })
+        };
+        (replying.make)(&replying, None, Begun::default());
+        let following = Rc::downgrade(&replying);
+        changed.borrow_mut().push(Rc::new(move || {
+            if let Some(replying) = following.upgrade() {
+                replying.catch_up();
+            }
+        }));
+
+        let answering = Rc::downgrade(&replying);
+        let files = move || {
+            let replying = answering.upgrade()?;
+            // Not to one the user doesn't see.
+            replying
+                .place
+                .upgrade()
+                .filter(|place| place.is_visible())?;
+            let files = replying.files.borrow();
+            files.as_ref().and_then(WeakAttachments::upgrade)
+        };
+
+        let action = gio::SimpleAction::new("choose", Some(glib::VariantTy::STRING));
+        let (messages, at) = (Rc::downgrade(messages), place.downgrade());
+        action.connect_activate(move |_, id| {
+            let id = id.and_then(|id| id.get::<String>()).unwrap_or_default();
+            let chosen = messages.upgrade().and_then(|messages| {
+                let messages = messages.borrow();
+                let mut all = messages.iter();
+                all.find(|one| str_of(one, "id") == id).cloned()
+            });
+            if let (Some(chosen), Some(place)) = (chosen, at.upgrade())
+                && replying.answer(Some(&chosen))
+                && let Some(text) = hotkeys::named(place.upcast_ref(), hotkeys::QUICK_REPLY)
+            {
+                // After the menu, which gives the focus back as it closes.
+                glib::idle_add_local_once(move || {
+                    text.grab_focus();
+                });
+            }
+        });
+        let group = gio::SimpleActionGroup::new();
+        group.add_action(&action);
+        (place, group, files)
+    }
+
+    /// A reply to one message of a conversation, quoting it whatever the
+    /// setting says, and whom Reply All would add.
+    fn answer_to(&self, account: &str, message: &Value, subject: &str) -> (Draft, Vec<String>) {
+        let messages = std::slice::from_ref(message);
+        let mut draft = Draft::reply(account, messages, subject);
+        draft.quote = crate::compose::reply_quote(&[crate::compose::without_quoted_tail(message)]);
+        draft.from = self
+            .account(account)
+            .map(|account| crate::compose::answering_alias(&account, messages))
+            .unwrap_or_default();
+        (draft, crate::compose::reply_all_extras(messages))
+    }
+
+    /// Meron's quick reply: write below the conversation and send, with the
+    /// full editor a click away. `chosen` is the message it answers, if not the
+    /// conversation, and `begun` what is written already.
+    #[allow(clippy::too_many_arguments)]
+    fn quick_reply(
+        self: &Rc<Self>,
+        reply: &Draft,
+        extras: Vec<String>,
+        begun: Begun,
+        chosen: Option<&Value>,
+        place: &Rc<ReplyBox>,
+        sent: Rc<dyn Fn(Value)>,
+    ) -> gtk::Box {
+        let text = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .top_margin(4)
+            .bottom_margin(4)
+            .left_margin(6)
+            .right_margin(14)
+            .accepts_tab(false)
+            .build();
+        // A text view has no placeholder of its own. This one sits where the
+        // first line, and the cursor, are.
+        // Whom it goes to is said below.
+        let hint = label(t("composer.placeholders.quickMessage"), &["dim-label"]);
+        hint.set_margin_start(6);
+        hint.set_margin_top(4);
+        hint.set_valign(gtk::Align::Start);
+        hint.set_can_target(false);
+        let overlay = gtk::Overlay::builder().child(&text).build();
+        overlay.add_overlay(&hint);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(254)
+            .hexpand(true)
+            .child(&overlay)
+            .build();
+        scroll.add_css_class("reply-text");
+
+        // feature: compose.attachments
+        let attachments = Attachments::new(begun.files);
+        let attach = round_button(
+            "mail-attachment-symbolic",
+            t("composer.actions.attachFiles"),
+        );
+        let (picking, w) = (attachments.clone(), self.clone());
+        attach.connect_clicked(move |_| picking.pick(&w.window, &w.toasts));
+        attachments.accept_images(&text, self.core.profile.draft_files(""), &self.toasts);
+        // In the menu beside it, with sending later.
+        let choice = |icon: &str, text: &str| {
+            gtk::Button::builder()
+                .child(
+                    &adw::ButtonContent::builder()
+                        .icon_name(icon)
+                        .label(text)
+                        .halign(gtk::Align::Start)
+                        .build(),
+                )
+                .css_classes(["flat"])
+                .build()
+        };
+        let full = choice(
+            "view-fullscreen-symbolic",
+            t("composer.actions.openFullEditor"),
+        );
+        full.set_widget_name(hotkeys::FULL_EDITOR);
+        text.set_widget_name(hotkeys::QUICK_REPLY);
+        let send = gtk::Button::from_icon_name("meron-send-symbolic");
+        send.set_tooltip_text(Some(&send_with(if self.prefs.enter_sends() {
+            "Enter"
+        } else {
+            "Ctrl+Enter"
+        })));
+        send.add_css_class("circular");
+        send.add_css_class("suggested-action");
+        send.set_sensitive(false);
+        for button in [&attach, &send] {
+            button.set_valign(gtk::Align::Center);
+        }
+        // Whom Reply all would add, copied in from the recipients' line.
+        let added: Rc<RefCell<Vec<String>>> = Rc::default();
+
+        // The files sit in the reply's card, above what is written.
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        card.add_css_class("quick-reply");
+        // Around the text and between the buttons, a press is for the text.
+        let press = gtk::GestureClick::new();
+        let into = text.downgrade();
+        press.connect_pressed(move |_, _, _, _| {
+            if let Some(text) = into.upgrade() {
+                text.grab_focus();
+            }
+        });
+        card.add_controller(press);
+
+        let buffer = text.buffer();
+        // Something to send: words, or files alone. The card says so, for
+        // whatever would close it.
+        // The attachments, the text and the lock keep this, so it holds what
+        // it looks at weakly: a closed conversation would stay in memory.
+        let slot = Rc::new(RefCell::new(Keeper::new(&self.core)));
+        let can_send = {
+            let keeper = Rc::downgrade(&slot);
+            let (buffer, attachments, ready, unsent) = (
+                buffer.downgrade(),
+                attachments.downgrade(),
+                send.downgrade(),
+                card.downgrade(),
+            );
+            move || {
+                let (Some(buffer), Some(ready)) = (buffer.upgrade(), ready.upgrade()) else {
+                    return;
+                };
+                let words = !buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .trim()
+                    .is_empty();
+                let (files, pending) =
+                    attachments.upgrade().map_or((false, false), |attachments| {
+                        (!attachments.is_empty(), attachments.is_pending())
+                    });
+                ready.set_sensitive((words || files) && !pending);
+                if let Some(slot) = keeper.upgrade() {
+                    let keeper = slot.borrow().clone();
+                    keeper.changed();
+                }
+                if let Some(card) = unsent.upgrade() {
+                    if words || files || pending {
+                        card.add_css_class(UNSENT);
+                    } else {
+                        card.remove_css_class(UNSENT);
+                    }
+                }
+            }
+        };
+        let shown = hint.clone();
+        let on_text = can_send.clone();
+        buffer.connect_changed(move |buffer| {
+            shown.set_visible(buffer.char_count() == 0);
+            on_text();
+        });
+        attachments.connect_changed(can_send.clone());
+
+        // Encrypted when what it answers was, or everyone has a key.
+        let lock = {
+            let (reply, added) = (reply.clone(), added.clone());
+            Lock::new(self, reply.secrecy.clone(), move || Route {
+                account: reply.account.clone(),
+                from: reply.from.clone(),
+                to: vec![
+                    reply.to.clone(),
+                    crate::compose::cc_with(&reply.cc, &added.borrow()),
+                    reply.bcc.clone(),
+                ],
+                in_reply_to: reply.in_reply_to.clone(),
+            })
+        };
+
+        // The reply as it goes out, signed below what is written, unless this
+        // one isn't to be.
+        let signature = self.signature_of(&reply.account);
+        let signs = gtk::ToggleButton::builder()
+            .icon_name("document-edit-symbolic")
+            .active(!begun.unsigned)
+            .valign(gtk::Align::Center)
+            .visible(!signature.is_empty())
+            .css_classes(["flat", "circular"])
+            .build();
+        {
+            let (signature, on_sign) = (signature.clone(), can_send.clone());
+            let say = move |signs: &gtk::ToggleButton| {
+                signs.set_tooltip_text(Some(&if signs.is_active() {
+                    format!("{}\n\n{signature}", t("composer.signature.on"))
+                } else {
+                    t("composer.signature.off").to_string()
+                }));
+            };
+            say(&signs);
+            signs.connect_toggled(move |signs| {
+                say(signs);
+                on_sign();
+            });
+        }
+        let written = {
+            let (buffer, files) = (buffer.clone(), attachments.clone());
+            let lock = lock.clone();
+            let (reply, added) = (reply.clone(), added.clone());
+            let signs = signs.downgrade();
+            move || {
+                let signed = signs.upgrade().is_none_or(|signs| signs.is_active());
+                let signature = if signed { signature.as_str() } else { "" };
+                let text = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string();
+                let files = files.files();
+                let blank = text.trim().is_empty() && files.is_empty();
+                let draft = Draft {
+                    body: if blank {
+                        String::new()
+                    } else {
+                        crate::compose::with_quote(
+                            &crate::signature::sign_reply(&text, signature),
+                            &reply.quote,
+                        )
+                    },
+                    quote: String::new(),
+                    attachments: files,
+                    cc: crate::compose::cc_with(&reply.cc, &added.borrow()),
+                    secrecy: if blank {
+                        Secrecy::default()
+                    } else {
+                        lock.secrecy()
+                    },
+                    ..reply.clone()
+                };
+                Written { draft, blank }
+            }
+        };
+        // That it can't be saved is said once, not at every pause.
+        let told = {
+            let w = Rc::downgrade(self);
+            move || {
+                let (w, failed) = (w.clone(), Cell::new(false));
+                move |saved: Saved| match saved {
+                    Saved::Failed(err) => {
+                        if !failed.replace(true)
+                            && let Some(w) = w.upgrade()
+                        {
+                            w.say(&because(t("mobile.status.draftSaveFailed"), &err));
+                        }
+                    }
+                    _ => failed.set(false),
+                }
+            }
+        };
+        let new_keeper = {
+            let (core, written, told) = (self.core.clone(), written.clone(), told.clone());
+            Rc::new(move || {
+                let keeper = Keeper::new(&core);
+                keeper.follow(written.clone(), told());
+                keeper
+            })
+        };
+        // Written already, it goes on in the draft it was kept in.
+        *slot.borrow_mut() = match begun.keeper {
+            Some(keeper) => {
+                keeper.follow(written.clone(), told());
+                keeper
+            }
+            None => new_keeper(),
+        };
+        let changed = can_send.clone();
+        lock.connect_changed(move |_| changed());
+        let adding = attachments.downgrade();
+        let looked_after = Writing {
+            place: card.clone().upcast::<gtk::Widget>().downgrade(),
+            keeper: slot.clone(),
+            pending: Rc::new(move || adding.upgrade().is_some_and(|files| files.is_pending())),
+        };
+        self.look_after(looked_after.clone());
+
+        let (recipients, plain_again) =
+            recipients_line(reply, extras, added.clone(), full.clone(), &lock).unzip();
+
+        // The next reply answers the conversation again.
+        let done_with = chosen.is_some().then(|| place.clone());
+        let moved_on = done_with.clone();
+        let replying = Rc::downgrade(place);
+        let moved_from = replying.clone();
+
+        // The draft moves to a tab of its own, as Meron's full editor does.
+        let (w, draft) = (self.clone(), reply.clone());
+        let (moving, moving_files) = (buffer.clone(), attachments.clone());
+        let moving_added = added.clone();
+        let moved_plain = plain_again.clone();
+        let (moving_slot, starting) = (slot.clone(), new_keeper.clone());
+        let moving_lock = lock.clone();
+        let moving_signs = signs.downgrade();
+        full.connect_clicked(move |_| {
+            let body = moving
+                .text(&moving.start_iter(), &moving.end_iter(), false)
+                .to_string();
+            if moving_files.wait_for_pending(&w.toasts) {
+                return;
+            }
+            // Taken out of the box only once the editor has them, with the
+            // draft kept of them.
+            let keeper = moving_slot.borrow().clone();
+            w.come_forward();
+            let signs = moving_signs.upgrade();
+            let opened = w.compose_from(
+                Draft {
+                    body,
+                    attachments: moving_files.files(),
+                    cc: crate::compose::cc_with(&draft.cc, &moving_added.borrow()),
+                    secrecy: moving_lock.secrecy(),
+                    ..draft.clone()
+                },
+                Opening {
+                    keeper: Some(keeper),
+                    // Taken off here, it stays off there.
+                    signed: signs.as_ref().is_some_and(|signs| !signs.is_active()),
+                    ..Opening::default()
+                },
+            );
+            if opened {
+                // Emptying the box is no change to either draft: the next one
+                // is followed from when it is empty.
+                moving_slot.replace(Keeper::new(&w.core));
+                moving.set_text("");
+                if let Some(signs) = &signs {
+                    signs.set_active(true);
+                }
+                moving_files.clear();
+                // Whom it copied in went with it: the next reply starts plain.
+                if let Some(plain_again) = &moved_plain {
+                    plain_again();
+                }
+                moving_lock.restart(draft.secrecy.clone());
+                let fresh = starting();
+                moving_slot.replace(fresh);
+                if let Some(place) = &moved_on {
+                    place.answer(None);
+                } else if let Some(place) = moved_from.upgrade() {
+                    place.catch_up();
+                }
+            }
+        });
+
+        // feature: compose.send
+        let (w, draft) = (self.clone(), reply.clone());
+        let (sending_slot, starting) = (slot.clone(), new_keeper.clone());
+        let plain_again = plain_again.clone();
+        // The button keeps this, which mustn't keep the button.
+        let (sending, button) = (buffer.clone(), send.downgrade());
+        let (writing, to_full) = (text.downgrade(), full.clone());
+        let (files, attaching) = (attachments.clone(), attach.clone());
+        // Whom it goes to opens the full editor, or changes the Cc: not while
+        // the reply goes out.
+        let addressing = recipients.clone();
+        let sending_lock = lock.clone();
+        let sending_signs = signs.downgrade();
+        let (reply_secrecy, quoted) = (reply.secrecy.clone(), reply.quote.clone());
+        let busy = Rc::new(Cell::new(false));
+        // What is written moves to the box made in place of this one.
+        let take: Take = {
+            let (w, busy, slot) = (Rc::downgrade(self), busy.clone(), slot.clone());
+            let (buffer, files, lock) = (buffer.clone(), attachments.clone(), lock.clone());
+            let signs = signs.downgrade();
+            Box::new(move || {
+                let w = w.upgrade()?;
+                if busy.get() || files.wait_for_pending(&w.toasts) {
+                    return None;
+                }
+                let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+                let mut begun = Begun {
+                    text: text.to_string(),
+                    files: files.files(),
+                    ..Begun::default()
+                };
+                let keeper = slot.replace(Keeper::new(&w.core));
+                // One with a copy in Drafts has yet to take it out of there.
+                if !begun.is_blank() || keeper.has_copy() {
+                    begun.keeper = Some(keeper);
+                } else {
+                    keeper.close();
+                }
+                begun.locked = !begun.is_blank() && lock.secrecy().on;
+                begun.unsigned = signs.upgrade().is_some_and(|signs| !signs.is_active());
+                w.forget(std::slice::from_ref(&looked_after));
+                Some(begun)
+            })
+        };
+        place.take.replace(Some(take));
+        let (copied, locked) = (added.clone(), Rc::downgrade(&lock));
+        place.chosen.replace(Some(Box::new(move || {
+            !copied.borrow().is_empty() || locked.upgrade().is_some_and(|lock| lock.is_chosen())
+        })));
+        let do_send = move |at: Option<i64>| {
+            let (Some(button), Some(writing)) = (button.upgrade(), writing.upgrade()) else {
+                return;
+            };
+            let body = sending
+                .text(&sending.start_iter(), &sending.end_iter(), false)
+                .to_string();
+            // Files still being looked at come first, so a reply of only
+            // a file says why it waits.
+            if busy.get()
+                || files.wait_for_pending(&w.toasts)
+                || (body.trim().is_empty() && files.is_empty())
+            {
+                return;
+            }
+            // Nobody to answer, as in a thread of only one's own mail: the
+            // full editor takes the reply, where someone can be added.
+            if draft.to.trim().is_empty() {
+                w.toasts.add_toast(adw::Toast::new(t(
+                    "composer.status.addRecipientBeforeSending",
+                )));
+                to_full.emit_clicked();
+                return;
+            }
+            // While it goes out, the reply can't be changed or moved.
+            busy.set(true);
+            w.sends.set(w.sends.get() + 1);
+            button.set_sensitive(false);
+            writing.set_sensitive(false);
+            to_full.set_sensitive(false);
+            attaching.set_sensitive(false);
+            if let Some(addressing) = &addressing {
+                addressing.set_sensitive(false);
+            }
+            files.set_locked(true);
+            let mut draft = written().draft;
+            let addressing = addressing.clone();
+            let (lock, usual) = (sending_lock.clone(), reply_secrecy.clone());
+            let signs = sending_signs.clone();
+            let quote = quoted.clone();
+            let (w, sending, button, writing, to_full, attaching, files, busy, sent) = (
+                w.clone(),
+                sending.clone(),
+                button,
+                writing,
+                to_full.clone(),
+                attaching.clone(),
+                files.clone(),
+                busy.clone(),
+                sent.clone(),
+            );
+            let plain_again = plain_again.clone();
+            let (done_with, replying) = (done_with.clone(), replying.clone());
+            let (slot, starting) = (sending_slot.clone(), starting.clone());
+            glib::spawn_future_local(async move {
+                // A save under way comes first, and none crosses the send.
+                let keeper = slot.borrow().clone();
+                let ready = match w.sure_to_send_again(&keeper).await {
+                    true => lock.ready().await,
+                    false => Err(String::new()),
+                };
+                let turn = keeper.turn().await;
+                // The files as they are now, read again: one may have
+                // changed since it was attached.
+                let checked = match ready {
+                    Ok(secrecy) => {
+                        draft.secrecy = secrecy;
+                        files.checked().await
+                    }
+                    Err(err) => Err(err),
+                };
+                let (draft, result) = match checked {
+                    Ok(checked) => {
+                        let draft = Draft {
+                            attachments: checked,
+                            ..draft
+                        };
+                        let result = match at {
+                            Some(at) => w
+                                .schedule(draft.clone(), at)
+                                .await
+                                .map(|()| json!({}))
+                                .map_err(|err| because(t("compose.toast.sendFailed"), &err)),
+                            None => w
+                                .core
+                                .call("send", draft.send_params())
+                                .await
+                                .map_err(|err| {
+                                    keeper.failed_to_go(&err);
+                                    crate::compose::send_failed(&err)
+                                }),
+                        };
+                        (draft, result)
+                    }
+                    // Nothing to say when the user thought better of it.
+                    Err(err) if err.is_empty() => (draft, Err(err)),
+                    Err(err) => (draft, Err(because(t("compose.toast.sendFailed"), &err))),
+                };
+                busy.set(false);
+                w.sends.set(w.sends.get() - 1);
+                if result.is_err() {
+                    w.sends_kept.set(w.sends_kept.get() + 1);
+                }
+                writing.set_sensitive(true);
+                to_full.set_sensitive(true);
+                attaching.set_sensitive(true);
+                if let Some(addressing) = &addressing {
+                    addressing.set_sensitive(true);
+                }
+                files.set_locked(false);
+                match result {
+                    Ok(result) => {
+                        // What is written next is another reply.
+                        let ending = {
+                            let (w, keeper) = (w.clone(), keeper.clone());
+                            keeper.close();
+                            // It is still to leave Drafts, which quitting
+                            // waits for as well.
+                            w.sends.set(w.sends.get() + 1);
+                            async move {
+                                if let Err(err) = keeper.end(&turn).await {
+                                    let done = if at.is_some() {
+                                        t("scheduled.title")
+                                    } else {
+                                        t("folders.roles.sent")
+                                    };
+                                    w.say(&because(
+                                        &format!("{}. {}", done, t("composer.draftStillThere")),
+                                        &err,
+                                    ));
+                                }
+                                w.sends.set(w.sends.get() - 1);
+                            }
+                        };
+                        sending.set_text("");
+                        files.clear();
+                        if let Some(signs) = signs.upgrade() {
+                            signs.set_active(true);
+                        }
+                        // The next reply starts as a plain one, as in Meron.
+                        if let Some(plain_again) = &plain_again {
+                            plain_again();
+                        }
+                        lock.restart(usual);
+                        slot.replace(starting());
+                        if let Some(place) = &done_with {
+                            place.answer(None);
+                        } else if let Some(place) = replying.upgrade() {
+                            place.catch_up();
+                        }
+                        // Listed under Scheduled until it goes, not here.
+                        if at.is_some() {
+                            w.say(t("scheduled.saved"));
+                            w.outbox_changed();
+                            ending.await;
+                            return w.reload_quiet();
+                        }
+                        // Shown as sent until the conversation reads the
+                        // copy from the server.
+                        let attachments: Vec<Value> = draft
+                            .attachments
+                            .iter()
+                            .map(|file| json!({ "filename": file.name, "size": file.size, "sent": true }))
+                            .collect();
+                        let now = Local::now().timestamp();
+                        // Folded in the conversation, as in the others.
+                        let quote_start = draft
+                            .body
+                            .strip_suffix(&quote)
+                            .filter(|_| !quote.is_empty())
+                            .map(|own| own.encode_utf16().count());
+                        let (from_name, from_addr) = w.own_name(&draft.account, &draft.from);
+                        sent(json!({
+                            "id": fold::stand_in(&draft.body, now),
+                            "outgoing": true,
+                            "from_name": from_name,
+                            "from_addr": from_addr,
+                            "to": draft.to,
+                            "body": draft.body,
+                            "body_quote_start": quote_start,
+                            "attachments": attachments,
+                            "date": now,
+                            "crypto": draft.secrecy.on.then(|| json!({
+                                "encrypted": true,
+                                "signed": true,
+                                "trust": "verified",
+                                "own": true,
+                            })),
+                        }));
+                        w.warn_undelivered(&result);
+                        ending.await;
+                        w.reload_quiet();
+                    }
+                    Err(err) => {
+                        // The reply stays in the box, to send again.
+                        button.set_sensitive(true);
+                        if !err.is_empty() {
+                            w.say(&err);
+                        }
+                    }
+                }
+            });
+        };
+        let (on_click, on_time) = (do_send.clone(), do_send);
+        send.connect_clicked(move |_| on_click(None));
+        // As in Meron, one menu for sending later and the full editor. The
+        // times to send at take the place of its choices.
+        let popover = gtk::Popover::builder()
+            .has_arrow(false)
+            .css_classes(["menu-list"])
+            .build();
+        let times = crate::outbox::send_times(self, &popover, move |at| on_time(Some(at)));
+        let later = choice("alarm-symbolic", t("scheduled.sendLater"));
+        later.set_visible(crate::outbox::can_send_later(self));
+        send.bind_property("sensitive", &later, "sensitive")
+            .sync_create()
+            .build();
+        let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        choices.append(&later);
+        choices.append(&full);
+        let views = gtk::Stack::builder()
+            .vhomogeneous(false)
+            .hhomogeneous(false)
+            .build();
+        views.add_named(&choices, Some("choices"));
+        views.add_named(&times, Some("times"));
+        popover.set_child(Some(&views));
+        let shown = views.downgrade();
+        popover.connect_show(move |_| {
+            if let Some(views) = shown.upgrade() {
+                views.set_visible_child_name("choices");
+            }
+        });
+        let shown = views.downgrade();
+        later.connect_clicked(move |_| {
+            if let Some(views) = shown.upgrade() {
+                views.set_visible_child_name("times");
+            }
+        });
+        let closing = popover.downgrade();
+        full.connect_clicked(move |_| {
+            if let Some(popover) = closing.upgrade() {
+                popover.popdown();
+            }
+        });
+        let actions = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text(t("chat.moreActions"))
+            .valign(gtk::Align::Center)
+            .direction(gtk::ArrowType::Up)
+            .popover(&popover)
+            .css_classes(["flat", "circular"])
+            .build();
+        let w = Rc::downgrade(self);
+        crate::forms::submit_on_enter(&card, &send, move || {
+            w.upgrade().is_some_and(|w| w.prefs.enter_sends())
+        });
+
+        // As in Meron: the text has the box's whole width, and the buttons a
+        // line of their own below it, with whom the reply goes to against
+        // the send button.
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        bar.append(&attach);
+        bar.append(&actions);
+        let [sign, padlock] = lock.buttons();
+        bar.append(padlock);
+        bar.append(sign);
+        bar.append(&signs);
+        let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        gap.set_hexpand(true);
+        bar.append(&gap);
+        if let Some(recipients) = &recipients {
+            bar.append(recipients);
+        }
+        bar.append(&send);
+        if let Some(message) = chosen {
+            card.append(&chosen_strip(message, place));
+        }
+        card.append(attachments.widget());
+        card.append(&scroll);
+        card.append(lock.notes());
+        card.append(&bar);
+        attachments.accept_own_drops(&card, &self.toasts);
+        place.files.replace(Some(attachments.downgrade()));
+        // Now that all that follows it is there.
+        buffer.set_text(&begun.text);
+        can_send();
+        card
+    }
+}
+
+/// The message a quick reply answers, over its text: who wrote it, how it
+/// begins, and a way back to answering the conversation.
+fn chosen_strip(message: &Value, place: &Rc<ReplyBox>) -> gtk::Box {
+    let line = if message["crypto"]["encrypted"] == true {
+        t("crypto.encryptedNotQuoted").to_string()
+    } else {
+        let body = str_of(&crate::compose::without_quoted_tail(message), "body");
+        let start: String = body.chars().take(400).collect();
+        match start.split_whitespace().collect::<Vec<_>>().join(" ") {
+            blank if blank.is_empty() => str_of(message, "subject"),
+            start => start,
+        }
+    };
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    words.set_hexpand(true);
+    words.append(&label(
+        &sender_name(message),
+        &["caption-heading", "accent"],
+    ));
+    words.append(&label(&line, &["caption", "dim-label"]));
+    let cancel = round_button("window-close-symbolic", t("buttons.cancel"));
+    cancel.set_valign(gtk::Align::Center);
+    let place = Rc::downgrade(place);
+    cancel.connect_clicked(move |_| {
+        if let Some(place) = place.upgrade() {
+            place.answer(None);
+        }
+    });
+    let strip = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    strip.add_css_class("reply-chosen");
+    strip.append(&gtk::Image::from_icon_name("mail-reply-sender-symbolic"));
+    strip.append(&words);
+    strip.append(&cancel);
+    strip
+}
+
+/// Wait until `view` was on screen, in a window in use, for `seconds` in a
+/// row. False when it goes away before.
+pub(super) async fn looked_at(view: gtk::Box, seconds: u32) -> bool {
+    let shown = view.downgrade();
+    // Only what shows it keeps it from here.
+    drop(view);
+    let mut left = seconds;
+    while left > 0 {
+        glib::timeout_future_seconds(1).await;
+        let Some(view) = shown.upgrade().filter(|view| view.root().is_some()) else {
+            return false;
+        };
+        let in_use = view
+            .root()
+            .and_downcast::<gtk::Window>()
+            .is_some_and(|window| window.is_active());
+        left = if view.is_mapped() && in_use {
+            left - 1
+        } else {
+            seconds
+        };
+    }
+    true
+}
+
+/// Whether a quick reply in `widget` has something not yet sent.
+pub fn has_unsent_reply(widget: &gtk::Widget) -> bool {
+    if widget.has_css_class(UNSENT) {
+        return true;
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if has_unsent_reply(&widget) {
+            return true;
+        }
+        child = widget.next_sibling();
+    }
+    false
+}
+
+/// Whether `widget` is in a quick reply with nothing in it yet, which Esc on
+/// the board may close, as Meron does: there is nothing to lose.
+pub fn in_empty_reply(widget: &gtk::Widget) -> bool {
+    let mut at = Some(widget.clone());
+    while let Some(widget) = at {
+        if widget.has_css_class("quick-reply") {
+            return !widget.has_css_class(UNSENT);
+        }
+        // A chat keeps what is written in it.
+        if widget.has_css_class("chat-pane") {
+            return true;
+        }
+        at = widget.parent();
+    }
+    false
+}

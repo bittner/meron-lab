@@ -806,7 +806,7 @@ impl Window {
         name: &str,
         loaded: &[(String, webkit::WebResource)],
     ) -> Shot {
-        if let Some(key) = crate::reader::media_key(address) {
+        if let Some(key) = crate::mail_web::media_key(address) {
             return Shot {
                 caption: String::new(),
                 ..self.file_shot(&key, name, "")
