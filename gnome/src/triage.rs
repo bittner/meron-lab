@@ -20,6 +20,20 @@ use std::rc::Rc;
 pub const UNDO_SECONDS: u32 = 8;
 /// On a row whose conversation is picked.
 const PICKED: &str = "picked";
+/// On a row while its menu is open.
+pub const MENU_OPEN: &str = "menu-open";
+
+thread_local! {
+    /// How many menus were shown at a place so far.
+    static MENUS_SHOWN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The row a menu is open for: its list, its conversation, and the menu.
+type MenuOf = (
+    glib::WeakRef<gtk::ListBox>,
+    String,
+    glib::WeakRef<gtk::Popover>,
+);
 
 /// The conversations picked to act on together, all in one list, and the bar
 /// that acts on them.
@@ -33,6 +47,7 @@ pub struct Picks {
     pub bar: gtk::ActionBar,
     /// The way back offered last.
     undo: glib::WeakRef<adw::Toast>,
+    menu_of: RefCell<Option<MenuOf>>,
     count: gtk::Label,
     read: gtk::Button,
     star: gtk::Button,
@@ -61,6 +76,7 @@ impl Default for Picks {
             anchor: RefCell::default(),
             running: Cell::default(),
             undo: glib::WeakRef::new(),
+            menu_of: RefCell::default(),
             count,
             read: button("meron-mail-read-symbolic", t("notification.actionMarkRead")),
             star: button("non-starred-symbolic", t("chat.star")),
@@ -878,10 +894,17 @@ impl Window {
             return;
         }
         if is_chat(thread) {
-            return self.popup_choices(list.upcast_ref(), (x, y), self.chat_choices(thread));
+            let choices = self.chat_choices(thread);
+            if !choices.is_empty() {
+                let menu = ask::popover(choices);
+                self.mark_menu_of(list, thread, &menu);
+                self.popup_over(list.upcast_ref(), (x, y), &menu);
+            }
+            return;
         }
         if is_person(thread) {
             let menu = menus::popover(&self.person_items(thread));
+            self.mark_menu_of(list, thread, &menu);
             return self.popup_over(list.upcast_ref(), (x, y), &menu);
         }
         let over = &self.under_views;
@@ -891,7 +914,53 @@ impl Window {
         };
         let spot = gdk::Rectangle::new(spot.x() as i32, spot.y() as i32, 1, 1);
         let menu = menus::popover(&self.offers(list, thread));
+        self.mark_menu_of(list, thread, &menu);
         menus::show_at(&menu, over, &spot);
+    }
+
+    /// Have the row of `thread` in `list` tell that `menu` is its, while that
+    /// is open.
+    fn mark_menu_of(self: &Rc<Self>, list: &gtk::ListBox, thread: &Value, menu: &gtk::Popover) {
+        let of = (
+            list.downgrade(),
+            str_of(thread, "thread_id"),
+            menu.downgrade(),
+        );
+        let before = self.picks.menu_of.replace(Some(of));
+        if let Some(before) = before.and_then(|(list, ..)| list.upgrade()) {
+            self.follow_menu(&before, &self.threads_in(&before));
+        }
+        self.follow_menu(list, &self.threads_in(list));
+        let w = Rc::downgrade(self);
+        menu.connect_closed(move |menu| {
+            let Some(w) = w.upgrade() else { return };
+            // Another may have opened by now.
+            let is_it = |of: &mut MenuOf| of.2.upgrade().as_ref() == Some(menu);
+            let closed = w.picks.menu_of.borrow_mut().take_if(is_it);
+            if let Some(list) = closed.and_then(|(list, ..)| list.upgrade()) {
+                w.follow_menu(&list, &w.threads_in(&list));
+            }
+        });
+    }
+
+    /// Mark the row in `list`, which shows `threads`, whose menu is open, and
+    /// no other.
+    pub fn follow_menu(&self, list: &gtk::ListBox, threads: &[Value]) {
+        let of = self.picks.menu_of.borrow();
+        let id = of
+            .as_ref()
+            .filter(|(in_list, ..)| in_list.upgrade().as_ref() == Some(list))
+            .map(|(_, id, _)| id);
+        for (at, thread) in threads.iter().enumerate() {
+            let Some(row) = list.row_at_index(at as i32) else {
+                break;
+            };
+            if id.is_some_and(|id| str_of(thread, "thread_id") == *id) {
+                row.add_css_class(MENU_OPEN);
+            } else {
+                row.remove_css_class(MENU_OPEN);
+            }
+        }
     }
 
     /// What the menu of `thread` holds, in groups, as in Meron.
@@ -1411,6 +1480,7 @@ pub fn show_over(over: &gtk::Box, spot: &gdk::Rectangle, popover: &gtk::Popover)
         .root()
         .and_then(|root| root.focus())
         .map(|focus| focus.downgrade());
+    MENUS_SHOWN.set(MENUS_SHOWN.get() + 1);
     popover.set_parent(over);
     popover.set_pointing_to(Some(spot));
     popover.connect_closed(move |popover| {
@@ -1418,9 +1488,53 @@ pub fn show_over(over: &gtk::Box, spot: &gdk::Rectangle, popover: &gtk::Popover)
             focus_again(&before);
         }
         let popover = popover.clone();
+        // The window, or the popover the menu was opened in.
+        let under = popover.parent().and_then(|over| over.native());
+        let next = under
+            .as_ref()
+            .and_then(|under| held_at(under, gdk::ModifierType::BUTTON3_MASK));
         // What was picked in it still has to run.
-        glib::idle_add_local_once(move || popover.unparent());
+        glib::idle_add_local_once(move || {
+            popover.unparent();
+            if let (Some(under), Some((x, y))) = (under, next) {
+                press_right(&under, x, y);
+            }
+        });
     });
+}
+
+/// Where in `under` a button of the mouse is held down, if it is.
+pub fn held_at(under: &gtk::Native, button: gdk::ModifierType) -> Option<(f64, f64)> {
+    let pointer = under.display().default_seat()?.pointer()?;
+    let (x, y, held) = under.surface()?.device_position(&pointer)?;
+    let (left, top) = under.surface_transform();
+    held.contains(button).then_some((x - left, y - top))
+}
+
+/// Do what a right click at a place in `under` does. GTK keeps the one that
+/// closes a menu to itself, where it is to open the menu of what it is on.
+fn press_right(under: &gtk::Native, x: f64, y: f64) {
+    let mut at = under.pick(x, y, gtk::PickFlags::DEFAULT);
+    let shown = MENUS_SHOWN.get();
+    while let Some(widget) = at {
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        let clicks: Vec<gtk::GestureClick> = widget
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(|one| one.ok().and_downcast::<gtk::GestureClick>())
+            .filter(|click| click.button() == gdk::BUTTON_SECONDARY)
+            .collect();
+        if let Some(point) = under.compute_point(&widget, &point) {
+            for click in clicks {
+                let (x, y) = (f64::from(point.x()), f64::from(point.y()));
+                click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+                if MENUS_SHOWN.get() != shown {
+                    return;
+                }
+            }
+        }
+        at = widget.parent();
+    }
 }
 
 #[cfg(test)]

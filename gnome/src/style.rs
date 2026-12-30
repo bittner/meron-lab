@@ -229,6 +229,11 @@ const CSS: &str = r#"
   box-shadow: inset 0 0 0 2px var(--accent-bg-color);
 }
 
+/* The one whose menu is open looks as under the pointer, as in Meron. */
+row.menu-open:not(:selected):not(.picked) {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+
 /* An account's color along the edge of its rows in lists that mix accounts,
    out in the row's padding, as in Meron. */
 .account-bar {
@@ -319,6 +324,15 @@ const CSS: &str = r#"
 /* What it holds is open beside the menu. */
 .menu-list button.flat.opened {
   background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+/* What a line of it unfolds, as roomy as its own lines. */
+.menu-choices {
+  background: none;
+}
+.menu-choices > row {
+  min-height: 22px;
+  padding: 6px 10px;
+  border-radius: 9px;
 }
 .menu-list button.flat.danger {
   color: var(--error-color);

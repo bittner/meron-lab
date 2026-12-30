@@ -77,6 +77,8 @@ pub struct ListView {
     pub open: RefCell<Option<ChatKey>>,
     /// The rows as drawn: unchanged, they aren't drawn again.
     drawn: RefCell<Vec<(Item, Beside)>>,
+    /// The chat a menu is open for, and the menu.
+    menu_of: RefCell<Option<(ChatKey, glib::WeakRef<gtk::Popover>)>>,
     /// The same for the spaces and what the accounts say, whose buttons would
     /// miss a click if they were drawn anew under the pointer.
     drawn_spaces: RefCell<Option<Value>>,
@@ -84,6 +86,22 @@ pub struct ListView {
 }
 
 impl ListView {
+    /// Mark the row of the chat whose menu is open, and no other.
+    fn follow_menu(&self) {
+        let of = self.menu_of.borrow();
+        let key = of.as_ref().map(|(key, _)| key);
+        for (at, (item, _)) in self.drawn.borrow().iter().enumerate() {
+            let Some(row) = self.list.row_at_index(at as i32) else {
+                break;
+            };
+            if matches!(item, Item::Chat(chat) if Some(&key_of(chat)) == key) {
+                row.add_css_class(super::triage::MENU_OPEN);
+            } else {
+                row.remove_css_class(super::triage::MENU_OPEN);
+            }
+        }
+    }
+
     pub fn new() -> ListView {
         let button = |icon: &str, tooltip: &str| {
             gtk::Button::builder()
@@ -184,6 +202,7 @@ impl ListView {
             searched_at: Cell::new(0),
             open: RefCell::default(),
             drawn: RefCell::default(),
+            menu_of: RefCell::default(),
             drawn_spaces: RefCell::default(),
             drawn_notices: RefCell::default(),
         }
@@ -255,7 +274,26 @@ impl Window {
             let item = at.and_then(|at| view.drawn.borrow().get(at).cloned());
             if let Some((Item::Chat(chat), _)) = item {
                 click.set_state(gtk::EventSequenceState::Claimed);
-                w.popup_choices(view.list.upcast_ref(), (x, y), w.chat_choices(&chat));
+                let choices = w.chat_choices(&chat);
+                if choices.is_empty() {
+                    return;
+                }
+                let menu = ask::popover(choices);
+                // It tells whose menu it is while that is open.
+                view.menu_of
+                    .replace(Some((key_of(&chat), menu.downgrade())));
+                view.follow_menu();
+                let of = Rc::downgrade(&w);
+                menu.connect_closed(move |menu| {
+                    let Some(w) = of.upgrade() else { return };
+                    let view = &w.chats.view;
+                    // Another may have opened by now.
+                    view.menu_of
+                        .borrow_mut()
+                        .take_if(|(_, open)| open.upgrade().as_ref() == Some(menu));
+                    view.follow_menu();
+                });
+                w.popup_over(view.list.upcast_ref(), (x, y), &menu);
             }
         });
         view.list.add_controller(click);
@@ -578,6 +616,7 @@ impl Window {
             );
         let row = at.and_then(|at| view.list.row_at_index(at as i32));
         view.list.select_row(row.as_ref());
+        view.follow_menu();
 
         // What was found may be gone since, and there may be more. A search
         // under way goes on: a first sync changes something all the while.
@@ -833,19 +872,8 @@ impl Window {
         gtk::ListBoxRow::builder().child(&row).build()
     }
 
-    /// Pop a menu up at a place in `over`. Its popover is of the box around
-    /// the views, as lists can't hold one.
-    pub fn popup_choices(
-        self: &Rc<Self>,
-        over: &gtk::Widget,
-        at: (f64, f64),
-        choices: Vec<ask::Choice>,
-    ) {
-        if !choices.is_empty() {
-            self.popup_over(over, at, &ask::popover(choices));
-        }
-    }
-
+    /// Pop `menu` up at a place in `over`. It is of the box around the views, as
+    /// lists can't hold one.
     pub fn popup_over(&self, over: &gtk::Widget, (x, y): (f64, f64), menu: &gtk::Popover) {
         let at = gtk::graphene::Point::new(x as f32, y as f32);
         let at = over.compute_point(&self.under_views, &at).unwrap_or(at);

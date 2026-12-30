@@ -222,22 +222,49 @@ fn rests_on(button: &gtk::Button, then: impl Fn(&gtk::Button) + 'static) {
     let then = Rc::new(then);
     // Counts the times it came and went: only a wait none cut short is over.
     let turn = Rc::new(Cell::new(0u32));
+    // Where it was last, whether it is there since, and whether what follows
+    // was done for that place: what opens or closes under a pointer that keeps
+    // still has it leave and come again.
+    let last = Rc::new(Cell::new((f64::NAN, f64::NAN)));
+    let inside = Rc::new(Cell::new(false));
+    let done = Rc::new(Cell::new(false));
     let motion = gtk::EventControllerMotion::new();
     let (came, on) = (turn.clone(), button.downgrade());
-    motion.connect_enter(move |_, _, _| {
+    let (is_in, was_done) = (inside.clone(), done.clone());
+    let comes = move |_: &gtk::EventControllerMotion, x: f64, y: f64| {
+        let still = last.replace((x, y)) == (x, y);
+        if is_in.get() || (still && was_done.get()) {
+            return;
+        }
+        is_in.set(true);
+        was_done.set(false);
         let now = came.get().wrapping_add(1);
         came.set(now);
         let (came, on, then) = (came.clone(), on.clone(), then.clone());
+        let done = was_done.clone();
         glib::timeout_add_local_once(REST, move || {
             if let Some(button) = on.upgrade()
                 && came.get() == now
                 && button.is_mapped()
             {
+                done.set(true);
                 then(&button);
             }
         });
+    };
+    motion.connect_enter(comes.clone());
+    motion.connect_motion(comes);
+    motion.connect_leave(move |motion| {
+        inside.set(false);
+        // A click or a key may have opened it before the wait was over.
+        if motion
+            .widget()
+            .is_some_and(|button| button.has_css_class("opened"))
+        {
+            done.set(true);
+        }
+        turn.set(turn.get().wrapping_add(1));
     });
-    motion.connect_leave(move |_| turn.set(turn.get().wrapping_add(1)));
     button.add_controller(motion);
 }
 
@@ -335,8 +362,9 @@ fn open(menu: &gtk::Popover, from: &gtk::Button, content: &gtk::Widget) -> Optio
     let side = gtk::Popover::builder()
         .child(&page)
         .has_arrow(false)
-        // The menu's own closes both.
-        .autohide(false)
+        // Without a grab of its own over the menu's, the desktop ends the app
+        // as it closes the menu for another one.
+        .autohide(true)
         .position(if rtl {
             gtk::PositionType::Left
         } else {
@@ -381,6 +409,23 @@ fn open(menu: &gtk::Popover, from: &gtk::Button, content: &gtk::Widget) -> Optio
     side.connect_closed(move |side| {
         if let (Some(menu), Some(id)) = (menu.upgrade(), following.take()) {
             menu.disconnect(id);
+            // GTK keeps the click that closes this to itself, where it is to
+            // do what it says on the item it is on.
+            let on = menu.upcast_ref::<gtk::Native>();
+            let item = super::triage::held_at(on, gdk::ModifierType::BUTTON1_MASK)
+                .and_then(|(x, y)| menu.pick(x, y, gtk::PickFlags::DEFAULT))
+                .and_then(|at| {
+                    at.clone()
+                        .downcast::<gtk::Button>()
+                        .ok()
+                        .or_else(|| at.ancestor(gtk::Button::static_type()).and_downcast())
+                });
+            if let Some(item) = item {
+                glib::idle_add_local_once(move || {
+                    item.grab_focus();
+                    item.emit_clicked();
+                });
+            }
         }
         if let Some(from) = from.upgrade() {
             from.remove_css_class("opened");
@@ -389,7 +434,12 @@ fn open(menu: &gtk::Popover, from: &gtk::Button, content: &gtk::Widget) -> Optio
         // What was picked in it still has to run.
         glib::idle_add_local_once(move || side.unparent());
     });
+    let focus = list.root().and_then(|root| root.focus());
     side.popup();
+    // It takes the keyboard, which only a click or a key gives it.
+    if let Some(focus) = focus {
+        focus.grab_focus();
+    }
     Some(side)
 }
 
@@ -415,6 +465,7 @@ pub fn unfolds(
         .model(&gtk::NoSelection::new(picker.model()))
         .factory(lines)
         .single_click_activate(true)
+        .css_classes(["menu-choices"])
         .build();
     let choices = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)

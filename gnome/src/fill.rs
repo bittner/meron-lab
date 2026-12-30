@@ -195,6 +195,7 @@ impl Window {
             scroll.set_value(scroll.value() + moved);
         }
         self.follow_picks(list, threads);
+        self.follow_menu(list, threads);
         made
     }
 
