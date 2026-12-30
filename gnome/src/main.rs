@@ -399,6 +399,10 @@ struct Window {
     /// Counts the times Esc closed the pane: a conversation still loading
     /// from before stays closed.
     pane_closes: Cell<u64>,
+    /// Counts the steps through a list with the arrow keys.
+    row_steps: Cell<u64>,
+    /// While one of them is held.
+    row_stepping: Cell<bool>,
 
     mailboxes: gtk::ListBox,
     mailbox_title: gtk::Label,
@@ -1074,6 +1078,8 @@ impl Window {
             mailbox: RefCell::new(Mailbox::Unified),
             open_thread_id: RefCell::default(),
             pane_closes: Cell::default(),
+            row_steps: Cell::default(),
+            row_stepping: Cell::default(),
             mailboxes,
             mailbox_title,
             add_feed,

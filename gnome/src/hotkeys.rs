@@ -6,7 +6,7 @@
 use super::chat_sources::is_chat;
 use super::i18n::{Msg, msg, t, tf};
 use super::settings::SettingsDialog;
-use super::{Target, Window};
+use super::{Target, Window, str_of};
 use adw::prelude::*;
 use gtk::glib::translate::from_glib;
 use gtk::{gdk, gio, glib};
@@ -95,6 +95,9 @@ const fn key(
         action,
     }
 }
+
+/// How long the arrow keys leave a conversation in a list alone before it opens.
+const RESTS: std::time::Duration = std::time::Duration::from_millis(150);
 
 const GENERAL: Msg = msg("settings.sections.general");
 const CONVERSATIONS: Msg = msg("shortcuts.threads");
@@ -514,6 +517,11 @@ impl Shortcut {
 }
 
 /// The shortcut a chord belongs to.
+fn steps_rows(key: gdk::Key) -> bool {
+    use gdk::Key;
+    matches!(key, Key::Up | Key::Down | Key::KP_Up | Key::KP_Down)
+}
+
 fn holder(chord: &Chord, overrides: &Value) -> Option<&'static Shortcut> {
     SHORTCUTS
         .iter()
@@ -691,6 +699,15 @@ impl Window {
                 false => glib::Propagation::Proceed,
             }
         });
+        let w = Rc::downgrade(self);
+        keys.connect_key_released(move |_, key, _, _| {
+            if let Some(w) = w.upgrade()
+                && steps_rows(key)
+                && w.row_stepping.take()
+            {
+                w.open_where_it_rests();
+            }
+        });
         self.window.add_controller(keys);
         self.follow_hotkeys();
     }
@@ -757,6 +774,11 @@ impl Window {
 
     /// A key pressed in the window. Whether it was a shortcut.
     fn bare_key(self: &Rc<Self>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+        if key == gdk::Key::Escape {
+            // It closes the conversation: none opens by itself after it.
+            self.row_steps.set(self.row_steps.get() + 1);
+            self.row_stepping.set(false);
+        }
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         if focus.as_ref().is_some_and(is_typing) || self.window.visible_dialog().is_some() {
             return false;
@@ -774,6 +796,20 @@ impl Window {
             || (key == gdk::Key::F10 && modifiers.contains(gdk::ModifierType::SHIFT_MASK))
         {
             return self.offer_focused();
+        }
+        let held = modifiers & gtk::accelerator_get_default_mod_mask();
+        let set = |chord: Chord| holder(&chord, &self.prefs.get(OVERRIDES)).is_some();
+        if steps_rows(key)
+            && held.is_empty()
+            && !self.is_picking()
+            && !Chord::pressed(key, modifiers).is_some_and(set)
+            && self.focused_row().is_some()
+        {
+            // The list takes the key, and moves by it. What it stops on opens
+            // once the key is let go.
+            self.row_steps.set(self.row_steps.get() + 1);
+            self.row_stepping.set(true);
+            return false;
         }
         let Some(chord) = Chord::pressed(key, modifiers).filter(Chord::is_bare) else {
             return false;
@@ -846,6 +882,41 @@ impl Window {
         list.select_row(Some(&row));
         row.grab_focus();
         self.clone().open_thread(thread.clone(), Target::Current);
+    }
+
+    /// Open the conversation the arrow keys leave the keyboard on, as in Meron,
+    /// but none of those passed on the way, which would be read by it.
+    fn open_where_it_rests(self: &Rc<Self>) {
+        let step = self.row_steps.get() + 1;
+        self.row_steps.set(step);
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(RESTS, move || {
+            let Some(w) = w.upgrade().filter(|w| w.row_steps.get() == step) else {
+                return;
+            };
+            // In a narrow window it would take the place of the list.
+            if w.is_picking() || (!w.on_board() && w.inner.is_collapsed()) {
+                return;
+            }
+            let Some((_, row, thread)) = w.focused_row() else {
+                return;
+            };
+            // A chat opens to be written in, and a draft in the editor, which
+            // both take the keys.
+            let draft = str_of(&thread, "folder_role") == "drafts"
+                && str_of(&thread, "account_id") != "local";
+            let id = str_of(&thread, "thread_id");
+            // Another passed before may be about to take the place of it.
+            let picked = w.open_thread_id.borrow().clone();
+            let stays = picked.is_none_or(|picked| picked == id);
+            let front = w.tabs.selected_page().filter(|_| w.reader_shown());
+            let shown = front.and_then(|page| page.keyword());
+            if is_chat(&thread) || draft || (stays && shown.is_some_and(|open| open == id)) {
+                return;
+            }
+            w.clone().open_thread(thread, Target::Current);
+            row.grab_focus();
+        });
     }
 
     fn page_conversation(&self, pages: f64) {
