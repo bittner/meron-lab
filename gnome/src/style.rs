@@ -579,7 +579,12 @@ tabbar tabbox.single-tab tab:selected:hover {
   min-height: 28px;
   padding: 0 11px;
   border-radius: 7px;
+  font-weight: normal;
   color: color-mix(in srgb, currentColor 65%, transparent);
+}
+/* This has a weight of its own. */
+.board-filters > button buttoncontent label {
+  font-weight: normal;
 }
 .board-filters > button:checked {
   color: var(--accent-color);
@@ -684,6 +689,22 @@ tabbar tabbox.single-tab tab:selected:hover {
 /* The search field leaves room at its end for the options icon over it. */
 entry.with-options {
   padding-right: 30px;
+}
+/* Quiet until it is used, then as bright as the lists. */
+.title-bar entry.with-options {
+  background-color: color-mix(in srgb, currentColor 6%, transparent);
+}
+.title-bar entry.with-options:focus-within {
+  background-color: var(--view-bg-color);
+}
+.search-options-button > button {
+  opacity: 0.55;
+}
+.search-options-button > button:hover,
+.search-options-button > button:checked,
+.search-options-button > button:focus-visible,
+entry.with-options:focus-within + .search-options-button > button {
+  opacity: 1;
 }
 /* The column the board's search is limited to. */
 .search-chip {

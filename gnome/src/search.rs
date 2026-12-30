@@ -18,6 +18,38 @@ pub struct SearchField {
     pub options: Options,
 }
 
+impl SearchField {
+    /// Clicking anywhere else in `window` leaves the field, also where nothing
+    /// takes the focus from it.
+    fn leave_on_click_outside(&self, window: &impl IsA<gtk::Widget>) {
+        let click = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let (field, entry) = (self.root.downgrade(), self.entry.downgrade());
+        click.connect_pressed(move |click, _, x, y| {
+            let (Some(field), Some(entry), Some(window)) =
+                (field.upgrade(), entry.upgrade(), click.widget())
+            else {
+                return;
+            };
+            let Some(root) = window.root() else { return };
+            let within =
+                |widget: &gtk::Widget, of: &gtk::Widget| widget == of || widget.is_ancestor(of);
+            let typing = root
+                .focus()
+                .is_some_and(|at| within(&at, entry.upcast_ref()));
+            let inside = window
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .is_some_and(|at| within(&at, field.upcast_ref()));
+            if typing && !inside {
+                root.set_focus(None::<&gtk::Widget>);
+            }
+        });
+        window.add_controller(click);
+    }
+}
+
 /// What a search is limited to, inside the field before what is typed, with a
 /// button to search everything again.
 pub struct Chip {
@@ -40,6 +72,19 @@ impl Chip {
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();
+        // The entry claims every press inside it, which would cancel the
+        // button's own click, so the press is claimed here first.
+        let click = gtk::GestureClick::new();
+        click.connect_pressed(|click, _, _, _| {
+            click.set_state(gtk::EventSequenceState::Claimed);
+        });
+        click.connect_released(|click, _, x, y| {
+            let button = click.widget().and_downcast::<gtk::Button>();
+            if let Some(button) = button.filter(|button| button.contains(x, y)) {
+                button.emit_clicked();
+            }
+        });
+        close.add_controller(click);
         let root = gtk::Box::builder()
             .spacing(4)
             .valign(gtk::Align::Center)
@@ -344,6 +389,7 @@ impl Window {
     /// Fill the options from the field when they open, and on "Search" put
     /// what they describe back into the field, which runs the search.
     pub(super) fn wire_search_options(self: &Rc<Self>, field: &SearchField) {
+        field.leave_on_click_outside(&self.window);
         let options = Rc::new(field.options.clone());
         let popover = field
             .options
