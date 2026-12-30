@@ -63,6 +63,25 @@
   </content_rating>
 
   <releases>
+    <release version="0.7.3" date="2026-12-30">
+      <url type="details">https://github.com/nonbili/meron-lab/releases/tag/gnome%2Fv0.7.3</url>
+      <description>
+        <ul>
+          <li>Smart folders can list people, with all mail with each as one conversation.</li>
+          <li>Search reaches mail on the server, and Meron says why mail cannot be fetched.</li>
+          <li>Unsent text is kept on this computer, and Meron asks before mail goes out incomplete.</li>
+          <li>Undo for bulk actions and calendar events.</li>
+          <li>Deleted, archived and moved mail goes away at once.</li>
+          <li>Conversations use the full width, with a message's actions shown on hover.</li>
+          <li>Drop files anywhere on a conversation or new message to attach them.</li>
+          <li>Clicking a notification opens its conversation, feed or chat.</li>
+          <li>Feeds show their icons.</li>
+          <li>Move columns from their menu, and scroll the board with Shift and the wheel.</li>
+          <li>Better use by keyboard, with screen readers and in narrow windows.</li>
+          <li>Fixed the arrow keys not opening the conversation they stop on, and a crash with submenus.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-28">
       <url type="details">https://github.com/nonbili/meron-lab/releases/tag/gnome%2Fv0.7.2</url>
       <description>
