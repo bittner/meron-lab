@@ -2,7 +2,7 @@
 //! dialog.
 
 use super::i18n::t;
-use super::{ICON_NAME, Window, compose, contacts, menus, str_of, updates};
+use super::{ICON_NAME, Window, compose, contacts, str_of, updates};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
@@ -248,8 +248,12 @@ pub(super) fn tools() -> gtk::Box {
         .primary(true)
         .build();
     menu_button.add_css_class("flat");
-    // Made as it opens, with the shortcuts as they are set then.
-    menus::made_as_it_opens(&menu_button, main_menu);
+    // Made as it opens, with what has room in the header then.
+    menu_button.set_create_popup_func(|button| {
+        if let Some(window) = button.root().and_downcast::<gtk::ApplicationWindow>() {
+            button.set_menu_model(Some(&main_menu(&window)));
+        }
+    });
     tools.append(&menu_button);
     tools
 }
@@ -312,63 +316,52 @@ fn about_dialog() -> adw::AboutDialog {
     about
 }
 
-/// Meron's quick menu, the GNOME way: what to add or open, then the app's
-/// own entries at the bottom.
-pub(super) fn main_menu(window: &gtk::ApplicationWindow) -> menus::Groups {
-    let item = |icon: &'static str, text: &str, action: &str| {
-        menus::Item::act(window, icon, text, &format!("win.{action}"), None)
+/// The main menu, as GNOME apps have it: GTK's own, with no icons and the
+/// keys beside what they do. Contacts, the calendar and Tasks come first
+/// where their buttons have no room; then what Meron's menu offers; then the
+/// app's settings, its shortcuts and about it; then Quit.
+pub(super) fn main_menu(window: &gtk::ApplicationWindow) -> gio::Menu {
+    let section = |items: &[(&str, &str)]| {
+        let section = gio::Menu::new();
+        for (text, action) in items {
+            section.append(Some(text), Some(&format!("win.{action}")));
+        }
+        section
     };
-    let main = vec![
-        item("system-search-symbolic", t("palette.label"), "palette"),
-        item("document-open-symbolic", t("eml.open"), "open-eml"),
-        item(
-            "list-add-symbolic",
-            t("accounts.actions.addAccount"),
-            "add-account",
-        ),
-        item("meron-smart-folder-symbolic", t("views.add"), "new-view"),
-        item(
-            "meron-board-symbolic",
-            t("kanban.actions.addBoard"),
-            "new-board",
-        ),
-        item(
-            "view-refresh-symbolic",
-            t("threads.actions.syncMailbox"),
-            "sync",
-        ),
-        item("emblem-system-symbolic", t("settings.label"), "preferences"),
-        item("help-about-symbolic", t("about.title"), "about"),
+    let menu = gio::Menu::new();
+    let panels = gio::Menu::new();
+    for (_, title, panel) in panel_names() {
+        if lacks_room(panel) {
+            let item = gio::MenuItem::new(Some(title), None);
+            item.set_action_and_target_value(Some("win.panel"), Some(&panel.to_variant()));
+            panels.append_item(&item);
+        }
+    }
+    if panels.n_items() > 0 {
+        menu.append_section(None, &panels);
+    }
+    menu.append_section(
+        None,
+        &section(&[
+            (t("palette.label"), "palette"),
+            (t("eml.open"), "open-eml"),
+            (t("accounts.actions.addAccount"), "add-account"),
+            (t("views.add"), "new-view"),
+            (t("kanban.actions.addBoard"), "new-board"),
+            (t("threads.actions.syncMailbox"), "sync"),
+        ]),
+    );
+    let mut about = vec![
+        (t("settings.label"), "preferences"),
+        // Not in Meron's menu.
+        (t("shortcuts.title"), "shortcuts"),
     ];
-    // Not in Meron's menu.
-    let mut own = vec![item(
-        "input-keyboard-symbolic",
-        t("shortcuts.title"),
-        "shortcuts",
-    )];
     // Left out where the app has no say in its updates (see wire_updates).
     if window.lookup_action("updates").is_some() {
-        own.push(item(
-            "software-update-available-symbolic",
-            t("updates.checkForUpdates"),
-            "updates",
-        ));
+        about.push((t("updates.checkForUpdates"), "updates"));
     }
-    own.push(item(
-        "application-exit-symbolic",
-        t("store.newer.quit"),
-        "quit",
-    ));
-    let panels: Vec<menus::Item> = panel_names()
-        .into_iter()
-        .filter(|(_, _, panel)| lacks_room(panel))
-        .map(|(icon, title, panel)| {
-            menus::Item::act(window, icon, title, "win.panel", Some(panel.to_variant()))
-        })
-        .collect();
-    let mut groups = vec![main, own];
-    if !panels.is_empty() {
-        groups.insert(0, panels);
-    }
-    groups
+    about.push((t("about.title"), "about"));
+    menu.append_section(None, &section(&about));
+    menu.append_section(None, &section(&[(t("store.newer.quit"), "quit")]));
+    menu
 }

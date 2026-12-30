@@ -271,10 +271,11 @@ pub fn offer_menu(part: &impl IsA<gtk::Widget>, over: &gtk::Box) {
         let Some(window) = over.root().and_downcast::<gtk::ApplicationWindow>() else {
             return;
         };
-        let menu = super::menus::popover(&super::main_menu(&window));
+        let menu = gtk::PopoverMenu::from_model(Some(&super::main_menu(&window)));
+        menu.set_has_arrow(false);
         click.set_state(gtk::EventSequenceState::Claimed);
         let spot = gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1);
-        super::menus::show_at(&menu, &over, &spot);
+        super::menus::show_at(menu.upcast_ref(), &over, &spot);
     });
     part.add_controller(click);
 }
