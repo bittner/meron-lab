@@ -4,7 +4,7 @@
 use super::chat_bubble::sender_of;
 use super::chat_media::{duration, pause_all};
 use super::chat_pane::{Pane, id_of};
-use super::chats::{self, Unsent, masked_text, message_text};
+use super::chats::{self, Unsent, kind_text, masked_text, message_text};
 use super::i18n::{Msg, msg, plain, send_with, t, tf, with_keys};
 use super::recorder::{self, Recording, Voice};
 use super::{Window, ask, label, str_of};
@@ -794,7 +794,10 @@ impl Composer {
         words.set_hexpand(true);
         words.append(&label(&title, &["caption-heading", "accent"]));
         let text = masked_text(&message);
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            text = kind_text(&str_of(&message["media"][0], "kind")).to_string();
+        }
         if !text.is_empty() {
             words.append(&label(&text, &["caption", "dim-label"]));
         }

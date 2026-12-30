@@ -15,6 +15,8 @@ use std::rc::{Rc, Weak};
 const FETCHED_UNASKED: u64 = 10 * 1024 * 1024;
 const BOX: f64 = 320.0;
 const STICKER_BOX: f64 = 160.0;
+/// The side of the picture in a quote.
+const QUOTED: i32 = 36;
 
 pub fn is_picture(media: &Value) -> bool {
     matches!(
@@ -143,6 +145,70 @@ pub fn media_view(pane: &Rc<Pane>, message: i64, index: usize, media: &Value) ->
     // Kept there for as long as the message is shown.
     pane.media.borrow_mut().insert((message, index), view);
     place
+}
+
+/// The small picture beside the words of a quote of `message`, whose first
+/// attachment is `media`. None for one that is covered or can't be had.
+pub fn quoted_picture(pane: &Rc<Pane>, message: i64, media: &Value) -> Option<gtk::Overlay> {
+    if !is_picture(media) || media["spoiler"] == true {
+        return None;
+    }
+    let w = pane.window()?;
+    let key = str_of(media, "file");
+    let small = media["size"].as_u64().unwrap_or_default() <= FETCHED_UNASKED;
+    let kept = w.core.media_file(&key).is_some();
+    let here = kept && !w.core.is_elsewhere(&key);
+    if !here && !(small && (kept || pane.can_download())) {
+        return None;
+    }
+    let shown = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Cover)
+        .can_shrink(true)
+        .build();
+    // Laid over a box of the size it gets, as it would ask for its own.
+    let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    room.set_size_request(QUOTED, QUOTED);
+    let place = gtk::Overlay::builder()
+        .child(&room)
+        .valign(gtk::Align::Center)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["chat-quoted-picture", "chat-awaited"])
+        .build();
+    place.add_overlay(&shown);
+    let (weak, account, media) = (Rc::downgrade(&w), pane.key.0.clone(), media.clone());
+    let (shown, around) = (shown.downgrade(), place.downgrade());
+    pane.when_seen(place.upcast_ref(), move || {
+        let Some(w) = weak.upgrade() else { return };
+        let (key, account, media) = (key.clone(), account.clone(), media.clone());
+        let (shown, around) = (shown.clone(), around.clone());
+        glib::spawn_future_local(async move {
+            let mut path = None;
+            if !key.is_empty() {
+                path = w.core.fetch_media(&key).await.ok();
+            }
+            if path.is_none() && small {
+                let got = w.download_chat_file(&account, message, 0, &media).await;
+                if let Ok(key) = got {
+                    path = w.core.fetch_media(&key).await.ok();
+                }
+            }
+            let mut texture = None;
+            if let Some(path) = path {
+                // Room for scaled displays, and for what is cut off a long one.
+                let read =
+                    gio::spawn_blocking(move || crate::details::thumbnail(&path, 4 * QUOTED));
+                texture = read.await.ok().flatten();
+            }
+            let (Some(shown), Some(place)) = (shown.upgrade(), around.upgrade()) else {
+                return;
+            };
+            // The words do without one that can't be had.
+            place.set_visible(texture.is_some());
+            shown.set_paintable(texture.as_ref());
+            place.remove_css_class("chat-awaited");
+        });
+    });
+    Some(place)
 }
 
 /// Show the picture with `key` among those of the chat that are here, but for

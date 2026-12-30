@@ -1,6 +1,6 @@
 //! One message of a chat as a bubble, and what can be done with it.
 
-use super::chat_media::media_view;
+use super::chat_media::{media_view, quoted_picture};
 use super::chat_pane::{Pane, id_of};
 use super::chat_text::{is_safe_link, text_view};
 use super::chats::{self, kind_text, masked_text, message_text, notice_text, or_unknown};
@@ -28,6 +28,17 @@ pub fn sender_of(message: &Value) -> String {
         t("chats.you").to_string()
     } else {
         or_unknown(&str_of(message, "sender_name"))
+    }
+}
+
+/// What a quoted message says in a line, or what it is when it has no words.
+fn quote_text(quote: &Value) -> String {
+    let text = str_of(quote, "text");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        kind_text(&str_of(quote, "kind")).to_string()
+    } else {
+        text
     }
 }
 
@@ -392,14 +403,17 @@ impl Pane {
             words.append(&label(t("chats.goneQuote"), &["caption", "dim-label"]));
         } else {
             words.append(&label(&sender_of(quote), &["caption-heading"]));
-            let text = str_of(quote, "text");
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let text = label(&text, &["caption", "dim-label"]);
+            let text = label(&quote_text(quote), &["caption", "dim-label"]);
             text.set_max_width_chars(48);
             words.append(&text);
         }
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        if let Some(picture) = quoted_picture(self, id, &quote["media"]) {
+            line.append(&picture);
+        }
+        line.append(&words);
         let button = gtk::Button::builder()
-            .child(&words)
+            .child(&line)
             .sensitive(id != 0)
             .css_classes(["flat", "chat-quoted"])
             .build();
@@ -733,6 +747,14 @@ mod tests {
             "id": 1, "state": "ok", "outgoing": true, "can_forward": true, "thread": "t",
             "runs": [{ "text": "Hi", "styles": [] }],
         })
+    }
+
+    #[test]
+    fn a_quote_without_words_says_what_it_is() {
+        let photo = |text: &str| json!({ "text": text, "kind": "photo" });
+        assert_eq!(quote_text(&photo("")), kind_text("photo"));
+        assert_eq!(quote_text(&photo("a\n tree")), "a tree");
+        assert_eq!(quote_text(&json!({ "text": "" })), "");
     }
 
     #[test]

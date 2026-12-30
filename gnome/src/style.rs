@@ -1459,6 +1459,9 @@ button.event-chip.event-block.filled:hover {
   background-color: color-mix(in srgb, currentColor 5%, transparent);
   font-weight: normal;
 }
+.chat-quoted-picture {
+  border-radius: 4px;
+}
 .chat-picture {
   padding: 0;
   border-radius: 10px;
