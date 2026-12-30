@@ -7,7 +7,7 @@ use super::chat_list::ListView;
 use super::chat_pane::Pane;
 use super::i18n::{plain, t, tf};
 use super::recorder::Voice;
-use super::{Window, ask, notifies_by_freedesktop, str_of};
+use super::{Target, Window, ask, notifies_by_freedesktop, str_of};
 use crate::attachments::Attached;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -725,6 +725,20 @@ impl Window {
             target[0].as_str().unwrap_or_default().to_string(),
             target[1].as_i64().unwrap_or_default(),
         );
+        // A board stays, with the chat in its reading pane, as for mail.
+        if self.board_open() {
+            let place = if self.prefs.tabs() {
+                Target::NewTab
+            } else {
+                Target::Current
+            };
+            // A conversation still loading would hide it, as does a web page
+            // that fills the screen.
+            self.drop_loading();
+            self.uncover_web_columns();
+            self.show_chat_beside(&key, "", 0, place);
+            return;
+        }
         // Among all chats it is there too.
         let account = if self.on_chats() && self.chats.account.borrow().is_empty() {
             String::new()

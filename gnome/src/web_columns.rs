@@ -1000,6 +1000,15 @@ impl Window {
         columns.iter().find(|column| column.spec.id == id).cloned()
     }
 
+    /// Have no page of a board fill the screen, over what is to be shown.
+    pub(super) fn uncover_web_columns(&self) {
+        for column in self.board.web.columns.borrow().iter() {
+            if let Some(page) = column.page.borrow().as_ref() {
+                uncover(page);
+            }
+        }
+    }
+
     /// Show the board a column is on, scrolled to it, and the page in it.
     pub(super) fn show_web_column(self: &Rc<Self>, id: &str) {
         if self.board.boards.borrow().is_empty() {
@@ -1015,11 +1024,7 @@ impl Window {
             return;
         };
         // Another may fill the screen.
-        for column in self.board.web.columns.borrow().iter() {
-            if let Some(page) = column.page.borrow().as_ref() {
-                uncover(page);
-            }
-        }
+        self.uncover_web_columns();
         self.show_board_of(&board);
         let Some(column) = self.web_column(id) else {
             return;
