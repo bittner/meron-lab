@@ -1,7 +1,7 @@
 //! The Settings dialog: a sidebar of sections, boards and accounts beside the
 //! chosen page, matching Meron's Settings dialog in native libadwaita widgets.
 
-use super::accounts::AddAccountTab;
+use super::add_account::AddAccountTab;
 use super::chats::service_name;
 use super::i18n::{Msg, msg, t};
 use super::{Window, is_feeds, str_of};

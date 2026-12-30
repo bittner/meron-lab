@@ -11,6 +11,8 @@
 mod account_look;
 mod account_settings;
 mod accounts;
+mod add_account;
+mod add_account_forms;
 mod addressed;
 mod app_settings;
 mod arrival;
