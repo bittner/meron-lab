@@ -60,6 +60,7 @@ than the core, so other frontends can't use it as it is
 | Tags | ✓ | ✓ | ✓ |
 | React to a message with an emoji | ✓ | ✓ | ✓ |
 | Conversations with a contact | ✓ | ✓ | ✓ |
+| Smart folder of people, with all mail with each as one conversation | ✓ | ✓ | ✓ |
 | Open attachments | ✓ | ✓ | ✓ |
 | Save attachments ⚙ | ✓ | ✓ | – |
 | Drag attachments out of the app ⚙ | ✓ | ✓ | – |
@@ -243,6 +244,7 @@ belongs to a feature there, or under `infrastructure`.
 | `server.tokenGet` | – | ✓ | – |
 | `server.tokenSet` | – | ✓ | – |
 | `system.openURL` | ✓ | – | – |
+| `system.resumed` | – | ✓ | – |
 | `tags.list` | – | ✓ | – |
 | `translate.html` | ✓ | – | – |
 | `translate.tokenDelete` | – | ✓ | – |
@@ -254,4 +256,4 @@ belongs to a feature there, or under `infrastructure`.
 
 | | Desktop & Web | GNOME | Mobile |
 |---|:---:|:---:|:---:|
-| Features supported | 142 of 145 | 142 of 145 | 115 of 145 |
+| Features supported | 143 of 146 | 143 of 146 | 116 of 146 |

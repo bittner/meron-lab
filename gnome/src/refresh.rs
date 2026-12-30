@@ -25,7 +25,7 @@ pub struct Watches(RefCell<Vec<Watched>>);
 const COPY_WINDOW: i64 = 10 * 60;
 
 /// What a message can change in without looking any different.
-const UNSEEN: [&str; 3] = ["unread", "seen", "starred"];
+const UNSEEN: [&str; 4] = ["unread", "unread_mails", "seen", "starred"];
 
 impl Window {
     /// Tell `watch` when mail of `account` changes, for as long as its owner
@@ -196,7 +196,8 @@ impl Arrivals {
     }
 }
 
-fn looks_same(a: &Value, b: &Value) -> bool {
+/// Whether a message drawn as `a` would be drawn the same as `b`.
+pub fn looks_same(a: &Value, b: &Value) -> bool {
     let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
         return a == b;
     };

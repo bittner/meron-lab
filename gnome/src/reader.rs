@@ -98,6 +98,14 @@ impl MailThread {
         }
     }
 
+    /// Whether `other` is this conversation, seen from any folder. A UID tells
+    /// a message in its own folder only.
+    pub fn is_same(&self, other: &MailThread) -> bool {
+        self.account == other.account
+            && self.key == other.key
+            && (self.folder == other.folder || !self.key.starts_with("uid:"))
+    }
+
     /// The parameters every thread call takes.
     pub fn params(&self) -> Value {
         json!({ "account": self.account, "folder": self.folder, "thread_key": self.key })
@@ -323,6 +331,7 @@ impl Window {
                         ids: Some(ids.clone()),
                         messages: Rc::downgrade(&messages),
                         edit,
+                        ..Among::default()
                     };
                     let row = w.bubble(message, formatted, &bodies, &search, among);
                     match &stack {
@@ -3077,6 +3086,9 @@ fn with_formatting(message: &Value, mut draft: Draft) -> (Draft, bool) {
     (draft, formatted)
 }
 
+/// Does something with the message it is given.
+pub type OnMessage = Rc<dyn Fn(&Value)>;
+
 /// The conversation a bubble is drawn in, for what its menu says and does.
 #[derive(Clone, Default)]
 pub struct Among {
@@ -3085,6 +3097,11 @@ pub struct Among {
     pub messages: std::rc::Weak<RefCell<Vec<Value>>>,
     /// Opens it in the editor, for a draft.
     pub edit: Option<Rc<dyn Fn()>>,
+    /// Marks the message it is given as read, where that takes more than its
+    /// own thread.
+    pub read: Option<OnMessage>,
+    /// Opens the message's thread, where it is drawn among those of others.
+    pub open: Option<Rc<dyn Fn()>>,
 }
 
 impl Among {

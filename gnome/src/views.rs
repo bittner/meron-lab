@@ -16,6 +16,11 @@ use std::rc::Rc;
 
 pub const VIEWS: &str = "custom_views";
 
+/// What a smart folder's `groupBy` is where it lists people. Any other is of a
+/// newer version, and stays.
+const BY_PERSON: &str = "person";
+const BY_PERSON_AND_ACCOUNT: &str = "personAccount";
+
 /// What an item of the strip opens, in the order they stand there.
 pub enum Rail {
     Unified,
@@ -29,7 +34,7 @@ pub enum Rail {
 }
 
 /// A folder of an account, by their ids.
-type Folder = (String, String);
+pub type Folder = (String, String);
 
 /// The smart folders in `stored` that can be shown: each with an id of its
 /// own and a name.
@@ -51,7 +56,18 @@ pub fn is_search(view: &Value) -> bool {
     !str_of(view, "query").trim().is_empty()
 }
 
-fn folders_of(view: &Value) -> Vec<Folder> {
+/// Whether a smart folder lists the people one exchanges mail with rather than
+/// threads. A search lists the mail that matches, whatever else is set.
+pub fn lists_people(view: &Value) -> bool {
+    (view["groupBy"] == BY_PERSON || keeps_apart(view)) && !is_search(view)
+}
+
+/// Whether one that lists people lists them once for each account.
+pub fn keeps_apart(view: &Value) -> bool {
+    view["groupBy"] == BY_PERSON_AND_ACCOUNT
+}
+
+pub fn folders_of(view: &Value) -> Vec<Folder> {
     let folders = view["folders"].as_array().into_iter().flatten();
     folders
         .map(|folder| (str_of(folder, "accountId"), str_of(folder, "folderId")))
@@ -60,9 +76,10 @@ fn folders_of(view: &Value) -> Vec<Folder> {
 }
 
 /// `view` as a board of its folders, which is how its unread mail is counted.
-/// A search has no count: its folders have mail it doesn't list.
+/// A search has no count: its folders have mail it doesn't list. Nor do those
+/// of one that lists people, whose mail is counted by itself.
 pub fn counted_as_board(view: &Value) -> Value {
-    let columns = if is_search(view) {
+    let columns = if is_search(view) || lists_people(view) {
         json!([])
     } else {
         view["folders"].clone()
@@ -70,9 +87,18 @@ pub fn counted_as_board(view: &Value) -> Value {
     json!({ "id": view["id"], "columns": columns })
 }
 
+/// What a smart folder is said to list.
+#[derive(Clone, Copy, PartialEq)]
+enum Lists<'a> {
+    /// Threads, or only those that match a search.
+    Mail(&'a str),
+    /// People, with those of each account `apart` or not.
+    People { apart: bool },
+}
+
 /// What `view` is saved as with these picked. The folders the form didn't
 /// list stay: their account may not be on this computer yet.
-fn edited(view: &Value, name: &str, query: &str, picked: &[Folder], offered: &[Folder]) -> Value {
+fn edited(view: &Value, name: &str, lists: Lists, picked: &[Folder], offered: &[Folder]) -> Value {
     let kept = folders_of(view)
         .into_iter()
         .filter(|folder| !offered.contains(folder) || picked.contains(folder));
@@ -91,10 +117,22 @@ fn edited(view: &Value, name: &str, query: &str, picked: &[Folder], offered: &[F
         .iter()
         .map(|(account, folder)| json!({ "accountId": account, "folderId": folder }))
         .collect();
-    if query.trim().is_empty() {
+    let query = match lists {
+        Lists::Mail(query) => query.trim(),
+        Lists::People { .. } => "",
+    };
+    if query.is_empty() {
         now.as_object_mut().map(|view| view.remove("query"));
     } else {
-        now["query"] = json!(query.trim());
+        now["query"] = json!(query);
+    }
+    match lists {
+        Lists::People { apart: true } => now["groupBy"] = json!(BY_PERSON_AND_ACCOUNT),
+        Lists::People { apart: false } => now["groupBy"] = json!(BY_PERSON),
+        Lists::Mail(_) if now["groupBy"] == BY_PERSON || keeps_apart(&now) => {
+            now.as_object_mut().map(|view| view.remove("groupBy"));
+        }
+        Lists::Mail(_) => {}
     }
     now
 }
@@ -153,6 +191,7 @@ impl Window {
 
     /// Show the smart folders as they are now, and leave one that is gone.
     pub fn views_changed(self: &Rc<Self>) {
+        self.people_views_changed();
         self.redraw_strip();
         self.count_boards();
         let shown = match &*self.mailbox.borrow() {
@@ -203,7 +242,7 @@ impl Window {
                 avatar.upcast()
             }
             None => {
-                let icon = gtk::Image::from_icon_name(icon(is_search(view)));
+                let icon = gtk::Image::from_icon_name(icon_of(view));
                 icon.set_pixel_size(20);
                 icon.upcast()
             }
@@ -262,6 +301,9 @@ impl Window {
 
     fn mark_view_read(self: &Rc<Self>, id: &str) {
         let Some(view) = self.view_of(id) else { return };
+        if lists_people(&view) {
+            return self.mark_all_people_read(id);
+        }
         let calls = folders_of(&view)
             .into_iter()
             // One it can't read here has nothing to mark either.
@@ -333,7 +375,9 @@ impl Window {
                 // The folder chosen last says nothing of a smart folder.
                 let starred = *w.folder.borrow() == Shown::Starred;
                 let none = match &*w.mailbox.borrow() {
-                    Mailbox::View { id, .. } => w.view_of(id).is_some_and(|view| is_search(&view)),
+                    Mailbox::View { id, .. } => w
+                        .view_of(id)
+                        .is_some_and(|view| is_search(&view) || lists_people(&view)),
                     Mailbox::Account { feeds, .. } => *feeds || starred,
                     Mailbox::Unified => starred,
                 };
@@ -445,11 +489,28 @@ impl Window {
             .title(t("views.queryPlaceholder"))
             .text(query)
             .build();
+        let kinds = [t("settings.sections.messages"), t("views.people")];
+        let kind = adw::ToggleGroup::builder()
+            .valign(gtk::Align::Center)
+            .can_shrink(false)
+            .build();
+        for title in kinds {
+            kind.add(adw::Toggle::builder().label(title).build());
+        }
+        kind.set_active(u32::from(lists_people(&view)));
+        let kind_row = adw::ActionRow::builder().title(t("views.lists")).build();
+        kind_row.add_suffix(&kind);
+        let apart = adw::SwitchRow::builder()
+            .title(t("views.separateAccounts"))
+            .subtitle(t("views.separateAccountsHint"))
+            .active(keeps_apart(&view))
+            .build();
         look.add(&name);
+        look.add(&kind_row);
         look.add(&search);
+        look.add(&apart);
         let picture = Rc::new(RefCell::new(str_of(&view, "avatarUrl")));
         let avatar = crate::avatar::new(36, None, false);
-        avatar.set_icon_name(Some(icon(!query.is_empty())));
         avatar.set_custom_image(self.kept_picture(&picture.borrow()).as_ref());
         let kept = picture.clone();
         look.add(
@@ -462,20 +523,6 @@ impl Window {
         let places = adw::PreferencesGroup::builder()
             .title(t("search.scope.label"))
             .build();
-        let hint = {
-            let places = places.downgrade();
-            move |query: &str| {
-                if let Some(places) = places.upgrade() {
-                    places.set_description(Some(if query.trim().is_empty() {
-                        t("views.foldersHint")
-                    } else {
-                        t("views.searchFoldersHint")
-                    }));
-                }
-            }
-        };
-        hint(query);
-        search.connect_changed(move |search| hint(&search.text()));
         let mut checks: Vec<(Folder, gtk::CheckButton)> = Vec::new();
         let accounts: Vec<Value> = {
             let accounts = self.accounts.borrow();
@@ -483,6 +530,9 @@ impl Window {
             mail.cloned().collect()
         };
         let only = accounts.len() == 1;
+        // Local folders are no account to write from.
+        let mail_accounts = accounts.iter().filter(|account| account["id"] != "local");
+        let may_be_apart = mail_accounts.count() > 1 || apart.is_active();
         for account in &accounts {
             let id = str_of(account, "id");
             let section = adw::ExpanderRow::builder()
@@ -550,21 +600,61 @@ impl Window {
             places.add(&section);
             chat_sections.push(section.downgrade());
         }
-        // A saved search is one of mail.
-        let only_mail = move |search: &adw::EntryRow| {
-            for section in chat_sections.iter().filter_map(|section| section.upgrade()) {
-                section.set_visible(search.text().trim().is_empty());
-            }
+        // What it lists says what else there is to choose.
+        let follow = {
+            let (places, avatar) = (places.downgrade(), avatar.downgrade());
+            let (kind, search) = (kind.downgrade(), search.downgrade());
+            let (apart, kind_row) = (apart.downgrade(), kind_row.downgrade());
+            Rc::new(move || {
+                let (Some(places), Some(avatar)) = (places.upgrade(), avatar.upgrade()) else {
+                    return;
+                };
+                let (Some(kind), Some(search), Some(apart), Some(kind_row)) = (
+                    kind.upgrade(),
+                    search.upgrade(),
+                    apart.upgrade(),
+                    kind_row.upgrade(),
+                ) else {
+                    return;
+                };
+                let people = kind.active() == 1;
+                // The words are kept, for changing one's mind.
+                let searches = !people && !search.text().trim().is_empty();
+                search.set_visible(!people);
+                apart.set_visible(people && may_be_apart);
+                kind_row.set_subtitle(if people { t("views.peopleHint") } else { "" });
+                places.set_description(Some(if people {
+                    t("views.peopleFoldersHint")
+                } else if searches {
+                    t("views.searchFoldersHint")
+                } else {
+                    t("views.foldersHint")
+                }));
+                avatar.set_icon_name(Some(icon(searches, people)));
+                // A saved search is one of mail.
+                for section in chat_sections.iter().filter_map(|section| section.upgrade()) {
+                    section.set_visible(!searches);
+                }
+            })
         };
-        only_mail(&search);
-        search.connect_changed(only_mail);
+        follow();
+        let typed = follow.clone();
+        search.connect_changed(move |_| typed());
+        kind.connect_active_notify(move |_| follow());
 
         let w = Rc::downgrade(self);
         let (named, searched) = (name.clone(), search.clone());
         let send = move || {
             let typed = named.text().trim().to_string();
+            let query = searched.text();
+            let lists = if kind.active() == 1 {
+                let apart = apart.is_active();
+                Lists::People { apart }
+            } else {
+                Lists::Mail(&query)
+            };
             // The chats aren't offered then, though they may have been picked.
-            let of_mail = !searched.text().trim().is_empty();
+            let of_mail = matches!(lists, Lists::Mail(query) if !query.trim().is_empty());
             let is_chats = |folder: &Folder| chat_account_of(&folder.0).is_some();
             let on = |(folder, check): &(Folder, gtk::CheckButton)| {
                 let picked = check.is_active() && !(of_mail && is_chats(folder));
@@ -572,7 +662,7 @@ impl Window {
             };
             let chosen: Vec<Folder> = checks.iter().filter_map(on).collect();
             let offered: Vec<Folder> = checks.iter().map(|(folder, _)| folder.clone()).collect();
-            let mut now = edited(&view, &typed, &searched.text(), &chosen, &offered);
+            let mut now = edited(&view, &typed, lists, &chosen, &offered);
             let picture = picture.borrow().clone();
             if picture.is_empty() {
                 now.as_object_mut().map(|view| view.remove("avatarUrl"));
@@ -623,8 +713,18 @@ impl Window {
     }
 }
 
-pub fn icon(search: bool) -> &'static str {
-    if search {
+/// The icon of people.
+pub const PEOPLE: &str = "system-users-symbolic";
+
+/// The icon of a smart folder without a picture.
+pub fn icon_of(view: &Value) -> &'static str {
+    icon(is_search(view), lists_people(view))
+}
+
+fn icon(search: bool, people: bool) -> &'static str {
+    if people {
+        PEOPLE
+    } else if search {
         "folder-saved-search-symbolic"
     } else {
         "meron-smart-folder-symbolic"
@@ -679,7 +779,7 @@ mod tests {
             folder("user1@example.org", "INBOX"),
             folder("user1@example.org", "Projects"),
         ];
-        let now = edited(&view, " Plans ", "", &offered[1..], &offered);
+        let now = edited(&view, " Plans ", Lists::Mail(""), &offered[1..], &offered);
         assert_eq!(
             folders_of(&now),
             [
@@ -700,7 +800,31 @@ mod tests {
             "folders": [{ "accountId": "user1@example.org", "folderId": "INBOX" }],
         });
         assert_eq!(counted_as_board(&view)["columns"], view["folders"]);
+        view["groupBy"] = json!("person");
+        assert_eq!(counted_as_board(&view)["columns"], json!([]));
         view["query"] = json!("from:maya");
         assert_eq!(counted_as_board(&view)["columns"], json!([]));
+    }
+
+    #[test]
+    fn a_smart_folder_lists_people_or_mail() {
+        let view = |group: &str, query: &str| json!({ "groupBy": group, "query": query });
+        assert!(lists_people(&view("person", "")));
+        assert!(lists_people(&view("personAccount", " ")));
+        assert!(!lists_people(&view("person", "from:maya")));
+        assert!(!lists_people(&view("sender", "")));
+        assert!(!lists_people(&json!({})));
+
+        let saved = |view: &Value, lists| edited(view, "Work", lists, &[], &[]);
+        let search = json!({ "id": "a", "query": "from:maya" });
+        let people = saved(&search, Lists::People { apart: false });
+        assert_eq!(people["groupBy"], "person");
+        assert!(people.get("query").is_none());
+        let apart = saved(&people, Lists::People { apart: true });
+        assert!(keeps_apart(&apart) && lists_people(&apart));
+        assert!(saved(&apart, Lists::Mail("")).get("groupBy").is_none());
+        // One of a newer version stays.
+        let newer = saved(&view("sender", ""), Lists::Mail(""));
+        assert_eq!(newer["groupBy"], "sender");
     }
 }

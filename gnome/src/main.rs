@@ -82,6 +82,8 @@ mod more;
 mod outbox;
 mod palette;
 mod panels;
+mod people;
+mod person_pane;
 mod pictures;
 mod place;
 mod prefs;
@@ -449,6 +451,7 @@ struct Window {
     search_all: Cell<bool>,
     board: board::Board,
     chats: chats::Chats,
+    people: people::People,
     /// The side panel on the right, and what it shows ("" when closed).
     side: adw::OverlaySplitView,
     panels: panels::Panels,
@@ -1100,6 +1103,7 @@ impl Window {
             search_all: Cell::new(false),
             board,
             chats,
+            people: people::People::default(),
             side,
             panels,
             panel_action,
@@ -1797,7 +1801,12 @@ impl Window {
             let counted = self.board.unreads.borrow();
             let id = str_of(&view, "id");
             let chats = Window::news_among(&self.chats_of(&self.view_chats(&id)));
-            let unread = counted.get(&id).copied().unwrap_or(0) + chats;
+            let mail = if views::lists_people(&view) {
+                self.people.unread(&id)
+            } else {
+                counted.get(&id).copied().unwrap_or(0)
+            };
+            let unread = mail + chats;
             let row = mailbox_row(
                 &self.view_tile(&view),
                 &str_of(&view, "name"),
@@ -1968,15 +1977,38 @@ impl Window {
             w.filter_changed();
         });
         self.window.add_action(&files);
+        let w = Rc::downgrade(self);
+        menus::made_as_it_opens(&self.filter_button, move |window| {
+            let which = [
+                ("meron-inbox-symbolic", t("filters.all"), ""),
+                ("mail-unread-symbolic", t("filters.unread"), "unread"),
+                ("starred-symbolic", t("filters.starred"), "starred"),
+            ];
+            // People have unread mail or not; the rest is of messages.
+            let people = w.upgrade().is_some_and(|w| w.people_shown().is_some());
+            let which = which
+                .into_iter()
+                .filter(|(_, _, name)| !people || *name != "starred");
+            let which = which.map(|(icon, text, name)| {
+                let name = Some(name.to_variant());
+                menus::Item::act(window, icon, text, "win.list-filter", name)
+            });
+            let files = menus::Item::act(
+                window,
+                "mail-attachment-symbolic",
+                t("filters.hasAttachment"),
+                "win.list-attachments",
+                None,
+            );
+            let mut groups = vec![which.collect()];
+            if !people {
+                groups.push(vec![files]);
+            }
+            groups
+        });
     }
 
     fn filter_changed(self: &Rc<Self>) {
-        let on = self.list_filter.get() != board::Filter::All || self.list_attachments.get();
-        if on {
-            self.filter_button.add_css_class("filter-on");
-        } else {
-            self.filter_button.remove_css_class("filter-on");
-        }
         self.clone().load_threads(Load::Show);
         self.clone().load_threads(Load::Fetch);
     }
@@ -1995,6 +2027,10 @@ impl Window {
     fn load_threads(self: Rc<Self>, load: Load) {
         let mailbox = self.mailbox.borrow().clone();
         let (shown, account) = self.show_title();
+        self.follow_list_kind();
+        if let Some(view) = self.people_shown() {
+            return self.load_people(view, load);
+        }
         let query = self.search.text().to_string();
         let all_folders = self.search_all.get();
         let filter = self.list_filter.get();
@@ -2107,6 +2143,8 @@ impl Window {
                 || self.list_filter.get() != filter
                 || self.list_attachments.get() != with_files
                 || self.show_title().0 != shown
+                // The smart folder shown may have come to list people.
+                || self.people_shown().is_some()
             {
                 // Nothing if it is another list by now.
                 if let Some(more) = &more {
@@ -2719,6 +2757,13 @@ impl Window {
             let card = self.chat_card(thread, false, 40);
             return self.card_row(thread, card, mixed);
         }
+        if people::is_person(thread) {
+            let card = self.person_card(thread);
+            let says = self.person_says(thread);
+            let row = self.card_row(thread, card, mixed);
+            row.update_property(&[gtk::accessible::Property::Label(&says)]);
+            return row;
+        }
         let sender = thread_name(thread);
         let unread = thread["unread_count"].as_u64().unwrap_or(0);
         // Mail marks a starred thread with "starred"; a feed with
@@ -2940,6 +2985,10 @@ impl Window {
             && overtaken != thread_id
         {
             self.preview.drop_pending(&overtaken);
+        }
+        if people::is_person(&thread) {
+            self.open_person(&thread, target);
+            return;
         }
         let opened = self.pane_closes.get();
         let title = thread_name(&thread);
@@ -3385,7 +3434,7 @@ impl Window {
             }
             if board {
                 self.follow_board();
-            } else if !searching {
+            } else if !searching || self.people_shown().is_some() {
                 // Search results may hold mail found on the servers and not
                 // stored; redrawing from the store would drop it.
                 self.load_threads(Load::Quiet);
@@ -3451,7 +3500,7 @@ impl Window {
         let starred = *self.folder.borrow() == Shown::Starred;
         let open = self.open_thread_id.borrow().clone();
         let fits = |thread: &Value| {
-            chat_sources::is_chat(thread)
+            people::is_no_thread(thread)
                 || (filter.passes(thread) && (!starred || board::Filter::Starred.passes(thread)))
                 || open.as_deref() == Some(&*str_of(thread, "thread_id"))
         };
@@ -4269,35 +4318,15 @@ fn keeping(before: &[Value], mut now: Vec<Value>, open: &str, filter: board::Fil
     now
 }
 
-/// The menu beside the list's title: which conversations it shows.
+/// The button beside the list's title: which conversations it shows.
 fn list_filter_button() -> gtk::MenuButton {
-    let button = gtk::MenuButton::builder()
+    gtk::MenuButton::builder()
         .icon_name("view-more-horizontal-symbolic")
         .tooltip_text(t("crypto.peers.filter"))
         .css_classes(["flat"])
         .valign(gtk::Align::Center)
         .margin_end(6)
-        .build();
-    menus::made_as_it_opens(&button, |window| {
-        let which = [
-            ("meron-inbox-symbolic", t("filters.all"), ""),
-            ("mail-unread-symbolic", t("filters.unread"), "unread"),
-            ("starred-symbolic", t("filters.starred"), "starred"),
-        ];
-        let which = which.map(|(icon, text, name)| {
-            let name = Some(name.to_variant());
-            menus::Item::act(window, icon, text, "win.list-filter", name)
-        });
-        let files = menus::Item::act(
-            window,
-            "mail-attachment-symbolic",
-            t("filters.hasAttachment"),
-            "win.list-attachments",
-            None,
-        );
-        vec![which.to_vec(), vec![files]]
-    });
-    button
+        .build()
 }
 
 fn starred_row() -> FolderLine {

@@ -799,6 +799,7 @@ impl Window {
 
     /// Count again the unread mail for the boards that show it.
     pub fn count_boards(self: &Rc<Self>) {
+        self.count_people();
         let counting = |board: &Value| board["showUnreadBadge"] == true;
         let counted: Vec<Value> = {
             let boards = self.board.boards.borrow();

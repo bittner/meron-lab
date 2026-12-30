@@ -1106,6 +1106,12 @@ button.event-chip.event-block.filled:hover {
 .day-separator {
   margin: 10px 0 2px;
 }
+/* Names a thread in the conversation with a person, and opens it. */
+.person-thread {
+  min-height: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
 .bubble {
   padding: 8px 14px 10px;
   border-radius: 18px;

@@ -323,7 +323,9 @@ impl Window {
     pub fn show_chats_elsewhere(self: &Rc<Self>) {
         if self.board_open() {
             self.load_chat_columns();
-        } else if self.lists_chats() && self.search.text().is_empty() {
+        } else if self.lists_chats()
+            && (self.search.text().is_empty() || self.people_shown().is_some())
+        {
             // What a search found on the servers may not be stored.
             let w = self.clone();
             glib::idle_add_local_once(move || w.load_threads(super::Load::Quiet));

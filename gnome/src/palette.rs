@@ -399,7 +399,7 @@ impl Window {
                 ),
                 crate::views::Rail::View(view) => (
                     str_of(&view, "name"),
-                    crate::views::icon(crate::views::is_search(&view)),
+                    crate::views::icon_of(&view),
                     "smart folder",
                 ),
                 crate::views::Rail::Board(board) => (

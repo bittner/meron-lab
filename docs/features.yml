@@ -140,6 +140,9 @@ sections:
       - id: mail.contact-threads
         title: Conversations with a contact
         commands: [mail.contactThreads]
+      - id: mail.people
+        title: Smart folder of people, with all mail with each as one conversation
+        commands: [mail.people, mail.personMessages, mail.markPeopleRead, mail.movePerson]
       - id: mail.open-attachment
         title: Open attachments
         commands: ["mail.openAttachment | mail.attachmentRead"]

@@ -6,6 +6,7 @@ use super::chat_sources::is_chat;
 use super::i18n::{because, plain, t, tf};
 use super::marks::Mark;
 use super::menus::{self, Item};
+use super::people::{is_no_thread, is_person};
 use super::reader::{MailThread, Place};
 use super::{Target, Window, ask, folders, is_feed_thread, label, str_of, thread_name};
 use adw::prelude::*;
@@ -205,7 +206,7 @@ impl Deed {
 }
 
 /// Why nothing came of what the core was asked, when it found nothing to do.
-fn nothing_done(result: &Value) -> Option<&'static str> {
+pub fn nothing_done(result: &Value) -> Option<&'static str> {
     if result["already_archived"] == true {
         return Some(t("mail.toast.alreadyArchived"));
     }
@@ -470,7 +471,7 @@ impl Window {
     }
 
     fn toggle_pick(&self, list: &gtk::ListBox, thread: &Value) {
-        if self.picks.running.get() || is_chat(thread) {
+        if self.picks.running.get() || is_no_thread(thread) {
             return;
         }
         if !self.picking_in(list) {
@@ -494,7 +495,7 @@ impl Window {
             return;
         }
         let threads = self.threads_in(list);
-        if is_chat(&threads[at]) {
+        if is_no_thread(&threads[at]) {
             return;
         }
         let anchor = if self.picking_in(list) {
@@ -517,7 +518,7 @@ impl Window {
         }
         self.picks.picked.replace(
             all.into_iter()
-                .filter(|thread| !is_chat(thread))
+                .filter(|thread| !is_no_thread(thread))
                 .map(|thread| (str_of(&thread, "thread_id"), thread))
                 .collect(),
         );
@@ -534,7 +535,7 @@ impl Window {
         self.picks.picked.replace(
             self.threads_in(&list)
                 .into_iter()
-                .filter(|thread| !is_chat(thread))
+                .filter(|thread| !is_no_thread(thread))
                 .map(|thread| (str_of(&thread, "thread_id"), thread))
                 .collect(),
         );
@@ -680,7 +681,7 @@ impl Window {
         if in_front {
             return false;
         }
-        if is_chat(&thread) || !deed.suits(&thread) {
+        if is_no_thread(&thread) || !deed.suits(&thread) {
             self.say(t("kanban.move.noMatchingMessages"));
         } else {
             self.do_to(&thread, None, deed);
@@ -858,6 +859,10 @@ impl Window {
         }
         if is_chat(thread) {
             return self.popup_choices(list.upcast_ref(), (x, y), self.chat_choices(thread));
+        }
+        if is_person(thread) {
+            let menu = menus::popover(&self.person_items(thread));
+            return self.popup_over(list.upcast_ref(), (x, y), &menu);
         }
         let over = &self.under_views;
         let spot = gtk::graphene::Point::new(x as f32, y as f32);
@@ -1222,8 +1227,8 @@ impl Window {
         } else {
             self.threads.borrow().clone()
         };
-        // Nor a chat, which would be read by it.
-        threads.retain(|thread| !is_chat(thread));
+        // Nor a chat, which would be read by it, or a person.
+        threads.retain(|thread| !is_no_thread(thread));
         let Some(next) = next_to(&threads, id) else {
             return false;
         };

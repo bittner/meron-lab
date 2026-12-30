@@ -289,6 +289,10 @@ impl Window {
                 Window::open_message,
             ));
         }
+        if let Some(thread) = among.open.clone() {
+            let text = t("people.openThread");
+            open.insert(0, Item::new("tab-new-symbolic", text, move || thread()));
+        }
 
         let mut marks = Vec::new();
         if stored && among.ids.is_some() {
@@ -546,6 +550,9 @@ impl Window {
             }
             Mark::Star(starred) => message["starred"] = json!(starred),
         });
+        if let (Some(read), Mark::Read(true)) = (&among.read, mark) {
+            return read(message);
+        }
         let (w, account) = (self.clone(), ids.account.clone());
         glib::spawn_future_local(async move {
             if let Err(err) = w.core.call(method, params).await {
@@ -609,15 +616,28 @@ impl Window {
             } else {
                 t("chat.messageDeleted")
             });
-            // The last of its conversation takes that with it.
-            if others().unwrap_or(had_others) {
+            // The last of its conversation takes that with it. One shown among
+            // those of other threads doesn't tell.
+            if among.open.is_some() || others().unwrap_or(had_others) {
                 w.conversations_changed(&json!({ "account": ids.account }));
+                if among.open.is_some() {
+                    w.close_if_empty(&ids).await;
+                }
             } else {
                 let id = ids.thread_id();
                 w.close_tabs(|open| open == id);
             }
             w.reload_quiet();
         });
+    }
+
+    /// Close the tabs of a conversation if no message of it is left.
+    async fn close_if_empty(&self, ids: &MailThread) {
+        let read = self.core.call("messages.thread", ids.params()).await;
+        let gone = |page: &Value| page["messages"].as_array().is_some_and(Vec::is_empty);
+        if read.is_ok_and(|page| gone(&page)) {
+            self.close_tabs(|open| MailThread::parse(open).is_some_and(|open| open.is_same(ids)));
+        }
     }
 
     fn reply_all_to(self: &Rc<Self>, message: &Value) {
