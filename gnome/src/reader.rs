@@ -147,6 +147,7 @@ impl Window {
                 self.saves_settled().await;
             }
             let params = with(ids.params(), json!({ "thread_id": thread_id, "limit": 50 }));
+            let since = self.board.marks.now();
             let messages = match self.core.call("messages.thread", params).await {
                 Ok(result) => result["messages"].as_array().cloned().unwrap_or_default(),
                 Err(err) => {
@@ -154,6 +155,14 @@ impl Window {
                     return;
                 }
             };
+            // A draft shows until it is gone: come back after all, it would be
+            // taken for one being written elsewhere.
+            let (mut drafts, mut others): (Vec<_>, Vec<_>) =
+                messages.into_iter().partition(is_draft);
+            self.board.marks.drop_removed(&mut others, since);
+            others.append(&mut drafts);
+            others.sort_by_key(|message| message["date"].as_i64().unwrap_or(0));
+            let messages = others;
             if !self.still_wanted(&thread_id, target, opened) {
                 return;
             }
@@ -327,7 +336,14 @@ impl Window {
                         Rc::new(move || w.clone().edit_shown_draft(&of, &thread_id, &id))
                             as Rc<dyn Fn()>
                     });
+                    let drawn = Rc::downgrade(&rows);
                     let among = Among {
+                        reveal: Some(Rc::new(move |id, shown| {
+                            if let Some(rows) = drawn.upgrade() {
+                                let rows = rows.borrow().clone();
+                                reveal_row(&rows, id, shown);
+                            }
+                        })),
                         ids: Some(ids.clone()),
                         messages: Rc::downgrade(&messages),
                         edit,
@@ -390,7 +406,10 @@ impl Window {
             let params = with(ids.params(), json!({ "thread_id": thread_id, "limit": 50 }));
             // Changes come in bursts, and one read may overtake another.
             let (queued, asked) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0u64)));
+            // Those being deleted: one refused is shown again, a draft too.
+            let held: Rc<RefCell<Vec<Value>>> = Rc::default();
             Rc::new(move || {
+                let held = held.clone();
                 if queued.replace(true) {
                     return;
                 }
@@ -405,6 +424,7 @@ impl Window {
                     let Some(w) = w.upgrade() else { return };
                     let this = asked.get() + 1;
                     asked.set(this);
+                    let since = w.board.marks.now();
                     let Ok(read) = w.core.call("messages.thread", params).await else {
                         return;
                     };
@@ -415,8 +435,20 @@ impl Window {
                         return;
                     }
                     let more = !str_of(&read, "next_cursor").is_empty();
-                    let read = read["messages"].as_array().cloned().unwrap_or_default();
-                    let (merged, differs) = crate::refresh::merge(&messages.borrow(), read, more);
+                    let mut read = read["messages"].as_array().cloned().unwrap_or_default();
+                    w.board.marks.drop_removed(&mut read, since);
+                    let before = messages.borrow().clone();
+                    let mut stay = before.clone();
+                    w.board.marks.drop_removed(&mut stay, since);
+                    let removed = stay.len() < before.len();
+                    let mut held = held.borrow_mut();
+                    held.extend(before.into_iter().filter(|one| !stay.contains(one)));
+                    let back = w.board.marks.take_refused(&mut held);
+                    drop(held);
+                    let removed = removed || !back.is_empty();
+                    stay.extend(back);
+                    let (merged, differs) = crate::refresh::merge(&stay, read, more);
+                    let differs = differs || removed;
                     let arrived = crate::refresh::arrived(&messages.borrow(), &merged);
                     let newest = |all: &[Value]| all.last().map(|one| str_of(one, "id"));
                     let follows = newest(&messages.borrow()) != newest(&merged);
@@ -3099,6 +3131,9 @@ fn with_formatting(message: &Value, mut draft: Draft) -> (Draft, bool) {
 /// Does something with the message it is given.
 pub type OnMessage = Rc<dyn Fn(&Value)>;
 
+/// Shows the bubble of the message of an ID, or hides it.
+pub type Reveal = Rc<dyn Fn(&str, bool)>;
+
 /// The conversation a bubble is drawn in, for what its menu says and does.
 #[derive(Clone, Default)]
 pub struct Among {
@@ -3112,6 +3147,24 @@ pub struct Among {
     pub read: Option<OnMessage>,
     /// Opens the message's thread, where it is drawn among those of others.
     pub open: Option<Rc<dyn Fn()>>,
+    /// Shows a message's bubble or hides it, by its ID, until all are drawn
+    /// again.
+    pub reveal: Option<Reveal>,
+}
+
+/// Show the bubble of the message `id` among `rows`, or hide it.
+pub fn reveal_row(rows: &[Drawn], id: &str, shown: bool) {
+    let row = rows.iter().find(|(of, _)| of == id);
+    if let Some(row) = row.and_then(|(_, row)| row.upgrade()) {
+        // Stacked, its line goes with it.
+        match row
+            .parent()
+            .filter(|_| row.has_css_class(crate::stack::STACKED))
+        {
+            Some(place) => place.set_visible(shown),
+            None => row.set_visible(shown),
+        }
+    }
 }
 
 impl Among {

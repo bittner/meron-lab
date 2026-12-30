@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 const PREVIEW_CHARS: usize = 200;
 
 /// A message's look in the stack, open.
-const STACKED: &str = "stacked";
+pub const STACKED: &str = "stacked";
 
 /// Which messages of a conversation are open.
 pub struct Stack {

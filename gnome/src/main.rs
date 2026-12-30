@@ -390,6 +390,8 @@ struct Window {
     sends_kept: Cell<u32>,
     /// They are saved, or the user let them go: the window may close.
     leaving: Cell<bool>,
+    /// Whether it goes once what is being moved has left its folder.
+    moving_out: Cell<bool>,
     /// How many times a setting was changed (see `set_pref`).
     pref_writes: Cell<u64>,
     mailbox: RefCell<Mailbox>,
@@ -1067,6 +1069,7 @@ impl Window {
             sends: Cell::default(),
             sends_kept: Cell::default(),
             leaving: Cell::default(),
+            moving_out: Cell::default(),
             pref_writes: Cell::default(),
             mailbox: RefCell::new(Mailbox::Unified),
             open_thread_id: RefCell::default(),
@@ -1153,6 +1156,10 @@ impl Window {
                 glib::Propagation::Stop
             }
             Some(w) if !w.may_quit() => glib::Propagation::Stop,
+            Some(w) if w.board.marks.any_leaving() => {
+                w.leave();
+                glib::Propagation::Stop
+            }
             Some(w) => {
                 w.end_beside();
                 glib::Propagation::Proceed
@@ -3117,6 +3124,44 @@ impl Window {
     /// Everything is saved, or given up: go.
     fn leave(self: &Rc<Self>) {
         self.leaving.set(true);
+        if !self.board.marks.any_leaving() {
+            return self.go();
+        }
+        // Mail that left its list has yet to leave its folder.
+        self.window.set_visible(false);
+        if self.moving_out.replace(true) {
+            return;
+        }
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            // As long as it goes on: a server may take seconds for each.
+            let limit = std::time::Duration::from_secs(30);
+            loop {
+                let left = w.board.marks.leaving_count();
+                if left == 0 {
+                    break;
+                }
+                let fewer = async {
+                    while w.board.marks.leaving_count() >= left {
+                        glib::timeout_future(std::time::Duration::from_millis(50)).await;
+                    }
+                };
+                if glib::future_with_timeout(limit, fewer).await.is_err() {
+                    break;
+                }
+            }
+            w.go();
+        });
+    }
+
+    /// Wait for the mail being archived, moved or deleted.
+    async fn all_left(&self) {
+        while self.board.marks.any_leaving() {
+            glib::timeout_future(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    fn go(self: &Rc<Self>) {
         self.drop_uploads();
         if self.updates.ends_sign_in() {
             // The server may take a moment.
@@ -3124,7 +3169,7 @@ impl Window {
             let w = self.clone();
             glib::spawn_future_local(async move {
                 w.finish_servers().await;
-                w.leave();
+                w.go();
             });
             return;
         }
@@ -3495,7 +3540,30 @@ impl Window {
         let threads = self.shown_again(&shown, &self.stored.borrow());
         if threads != shown {
             self.clone().fill_list(&self.thread_list, &shown, &threads);
+            let emptied = threads.is_empty();
             self.threads.replace(threads);
+            if emptied {
+                self.stop_looking_further();
+            }
+        }
+    }
+
+    /// The same as `put_back`, for the mail list.
+    fn put_back_in_list(self: &Rc<Self>, ids: &[String]) {
+        // What is stored is of the mail listed before the people.
+        if self.people_shown().is_some() {
+            return;
+        }
+        let stored = self.stored.borrow();
+        let listed = stored.put_back(&self.listed.borrow(), ids);
+        self.listed.replace(listed);
+        let shown = self.threads.borrow().clone();
+        let threads = stored.put_back(&shown, ids);
+        drop(stored);
+        if threads.len() > shown.len() {
+            self.clone().fill_list(&self.thread_list, &shown, &threads);
+            self.threads.replace(threads);
+            self.stop_looking_further();
         }
     }
 
@@ -3647,10 +3715,11 @@ impl Window {
     }
 
     /// Whether a conversation that has just loaded is still to be shown: the
-    /// pane was not closed with Esc meanwhile, and a pick for the preview tab
-    /// was not overtaken by another.
+    /// pane was not closed with Esc meanwhile, it wasn't deleted, and a pick for
+    /// the preview tab was not overtaken by another.
     pub fn still_wanted(&self, thread_id: &str, target: Target, opened: u64) -> bool {
         self.pane_closes.get() == opened
+            && !self.board.marks.is_leaving(thread_id)
             && (target == Target::NewTab
                 || self.open_thread_id.borrow().as_deref() == Some(thread_id))
     }

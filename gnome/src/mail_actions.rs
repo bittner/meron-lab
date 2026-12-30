@@ -695,7 +695,9 @@ impl Window {
             let others = || {
                 among.messages.upgrade().map(|messages| {
                     let messages = messages.borrow();
-                    messages.iter().any(|one| one["id"] != message["id"])
+                    messages.iter().any(|one| {
+                        one["id"] != message["id"] && !w.board.marks.is_removing(&str_of(one, "id"))
+                    })
                 })
             };
             let had_others = others().unwrap_or(true);
@@ -725,30 +727,74 @@ impl Window {
             if !ask::confirm(&w.front(), title, body, action, true).await {
                 return;
             }
-            let result = match w.core.call("mail.delete", one_of(&ids, &message)).await {
-                Ok(result) => result,
-                Err(err) => return w.say(&plain(&err)),
-            };
-            let trashed = !str_of(&result, "trash").is_empty() && result["permanent"] != true;
-            w.say(if trashed {
-                t("mail.toast.messageMovedToTrash")
-            } else if draft {
-                t("mail.toast.draftDiscarded")
-            } else {
-                t("chat.messageDeleted")
-            });
+            let (id, thread_id) = (str_of(&message, "id"), ids.thread_id());
+            if w.board.marks.is_removing(&id) || w.board.marks.is_leaving(&thread_id) {
+                return;
+            }
             // The last of its conversation takes that with it. One shown among
             // those of other threads doesn't tell.
-            if among.open.is_some() || others().unwrap_or(had_others) {
-                w.conversations_changed(&json!({ "account": ids.account }));
-                if among.open.is_some() {
-                    w.close_if_empty(&ids).await;
+            let last = among.open.is_none() && !others().unwrap_or(had_others);
+            let place = json!({
+                "id": id,
+                "thread_id": thread_id,
+                "account_id": ids.account,
+                "folder_id": ids.folder,
+            });
+            // Gone at once, and back if the server refuses.
+            let reveal = |shown: bool| {
+                if let Some(reveal) = &among.reveal {
+                    reveal(&id, shown);
                 }
+            };
+            let changed = || w.conversations_changed(&json!({ "account": ids.account }));
+            let ticket = if last {
+                w.close_leaving(std::slice::from_ref(&thread_id), None);
+                let row = w.listed_as(&thread_id).unwrap_or(place);
+                w.show_leaving(&[row])[0]
             } else {
-                let id = ids.thread_id();
-                w.close_tabs(|open| open == id);
+                let ticket = w.board.marks.begin_removing(&place);
+                reveal(false);
+                changed();
+                ticket
+            };
+            w.mark_turn(ticket).await;
+            let result = match w.core.call("mail.delete", one_of(&ids, &message)).await {
+                Ok(result) => match super::triage::nothing_done(&result) {
+                    None => Ok(result),
+                    Some(why) => Err(why.to_string()),
+                },
+                Err(err) => Err(plain(&err)),
+            };
+            let took = result.is_ok();
+            w.board.marks.end(ticket, took);
+            match result {
+                Ok(result) => {
+                    let trashed = !str_of(&result, "trash").is_empty();
+                    w.say(if trashed && result["permanent"] != true {
+                        t("mail.toast.messageMovedToTrash")
+                    } else if draft {
+                        t("mail.toast.draftDiscarded")
+                    } else {
+                        t("chat.messageDeleted")
+                    });
+                }
+                Err(why) => {
+                    if last {
+                        w.put_back(std::slice::from_ref(&thread_id));
+                    } else {
+                        reveal(true);
+                    }
+                    w.say(&why);
+                }
             }
-            w.reload_quiet();
+            changed();
+            if among.open.is_some() {
+                w.close_if_empty(&ids).await;
+            }
+            if took {
+                w.search_is_stale(false);
+            }
+            w.marks_ended(&[]);
         });
     }
 

@@ -942,6 +942,7 @@ impl Window {
         while self.chats.is_busy() {
             glib::timeout_future(std::time::Duration::from_millis(50)).await;
         }
+        self.all_left().await;
     }
 
     /// Something written can't be saved: whether to lose it.

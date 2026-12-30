@@ -1,12 +1,13 @@
-//! What is being marked read, starred or muted, shown so before the servers
-//! agree. What the store has is kept as it is, with when it was asked for;
-//! what was marked since is laid over it, in the order it was asked.
+//! What is being marked read, starred or muted, or taken out of its folder,
+//! shown so before the servers agree. What the store has is kept as it is,
+//! with when it was asked for; what was marked since is laid over it, in the
+//! order it was asked.
 
 use super::boards::{ColumnSpec, same_folder};
 use super::str_of;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What a conversation is marked as, where it stays.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +24,10 @@ enum What {
     Folder(ColumnSpec, Vec<String>),
     /// One conversation or feed, as it was listed.
     Thread(Value, Mark),
+    /// One conversation leaves its folder: archived, moved or deleted.
+    Leaving(Value),
+    /// One message leaves its conversation, which stays.
+    Removing(Value),
 }
 
 impl What {
@@ -39,6 +44,18 @@ impl What {
                 std::mem::discriminant(mark) == std::mem::discriminant(then)
                     && same_conversation(one, another)
             }
+            // One at a time for each account: many asked for at once would
+            // each open a connection, which servers refuse past a few.
+            (
+                What::Leaving(one) | What::Removing(one),
+                What::Leaving(another) | What::Removing(another),
+            ) => one["account_id"] == another["account_id"],
+            (What::Leaving(one) | What::Removing(one), What::Thread(another, _))
+            | (What::Thread(another, _), What::Leaving(one) | What::Removing(one)) => {
+                same_conversation(one, another)
+            }
+            (What::Leaving(thread), What::Folder(spec, _))
+            | (What::Folder(spec, _), What::Leaving(thread)) => spec.covers(thread, accounts),
             _ => false,
         }
     }
@@ -107,6 +124,97 @@ impl Marks {
         self.begin(What::Thread(thread.clone(), mark))
     }
 
+    pub fn begin_leaving(&self, thread: &Value) -> u64 {
+        self.begin(What::Leaving(thread.clone()))
+    }
+
+    /// Whether the conversation `id` is on its way out of its folder.
+    pub fn is_leaving(&self, id: &str) -> bool {
+        self.gone_since(None).contains(id)
+    }
+
+    /// Whether mail is on its way out of a folder, be it one message.
+    pub fn any_leaving(&self) -> bool {
+        self.leaving_count() > 0
+    }
+
+    pub fn leaving_count(&self) -> usize {
+        let leaves = |entry: &&Entry| {
+            entry.ended.is_none() && matches!(entry.what, What::Leaving(_) | What::Removing(_))
+        };
+        self.all.borrow().iter().filter(leaves).count()
+    }
+
+    /// The same as `begin_leaving` for one message, with its `account_id` and
+    /// `thread_id`.
+    pub fn begin_removing(&self, message: &Value) -> u64 {
+        self.begin(What::Removing(message.clone()))
+    }
+
+    /// Whether the message `id` is on its way out of its conversation.
+    pub fn is_removing(&self, id: &str) -> bool {
+        self.removed_since(None).contains(id)
+    }
+
+    /// Take off `messages`, asked for at `since`, what was removed since.
+    pub fn drop_removed(&self, messages: &mut Vec<Value>, since: u64) {
+        let gone = self.removed_since(Some(since));
+        if !gone.is_empty() {
+            messages.retain(|message| !gone.contains(&str_of(message, "id")));
+        }
+    }
+
+    /// Take out of `held` the messages that were to be removed and stay after
+    /// all.
+    pub fn take_refused(&self, held: &mut Vec<Value>) -> Vec<Value> {
+        let gone = self.removed_since(Some(0));
+        let (stay, back) = std::mem::take(held)
+            .into_iter()
+            .partition(|message| gone.contains(&str_of(message, "id")));
+        *held = stay;
+        back
+    }
+
+    fn removed_since(&self, since: Option<u64>) -> HashSet<String> {
+        self.ids_since(since, |what| match what {
+            What::Removing(message) => Some(str_of(message, "id")),
+            _ => None,
+        })
+    }
+
+    fn gone_since(&self, since: Option<u64>) -> HashSet<String> {
+        self.ids_since(since, |what| match what {
+            What::Leaving(thread) => Some(str_of(thread, "thread_id")),
+            _ => None,
+        })
+    }
+
+    /// Those not ended yet, and with `since` those that ended after it, by
+    /// what `id` calls them.
+    fn ids_since(
+        &self,
+        since: Option<u64>,
+        id: impl Fn(&What) -> Option<String>,
+    ) -> HashSet<String> {
+        let all = self.all.borrow();
+        all.iter()
+            .filter(|entry| match (entry.ended, since) {
+                (None, _) => true,
+                (Some(ended), Some(since)) => ended > since,
+                (Some(_), None) => false,
+            })
+            .filter_map(|entry| id(&entry.what))
+            .collect()
+    }
+
+    /// Take off `threads`, asked for at `since`, what has left since.
+    pub fn drop_gone(&self, threads: &mut Vec<Value>, since: u64) {
+        let gone = self.gone_since(Some(since));
+        if !gone.is_empty() {
+            threads.retain(|thread| !gone.contains(&str_of(thread, "thread_id")));
+        }
+    }
+
     /// The server answered, and `took` it or not.
     pub fn end(&self, ticket: u64, took: bool) {
         let now = self.tick();
@@ -161,8 +269,8 @@ impl Marks {
         self.show_each(threads, |_| since, accounts);
     }
 
-    /// `shown` as it is to look now: what `stored` has of it, marked. A mark
-    /// that was refused is gone from it.
+    /// `shown` as it is to look now: what `stored` has of it, marked, without
+    /// what is leaving. A mark that was refused is gone from it.
     pub fn shown_again(&self, shown: &[Value], stored: &Stored, accounts: &[Value]) -> Vec<Value> {
         let kept: HashMap<String, usize> = stored
             .0
@@ -178,6 +286,8 @@ impl Marks {
             })
             .unzip();
         self.show_each(&mut rows, |at| asked[at], accounts);
+        let leaving = self.gone_since(None);
+        rows.retain(|row| !leaving.contains(&str_of(row, "thread_id")));
         rows
     }
 
@@ -259,6 +369,9 @@ impl Marks {
                     let now = if *seen { 0 } else { before.max(1) };
                     unread = (unread + now).saturating_sub(before);
                 }
+                What::Leaving(thread) if holds(thread) => {
+                    unread = unread.saturating_sub(unread_of(thread));
+                }
                 _ => {}
             }
         }
@@ -300,6 +413,21 @@ impl Stored {
             self.0.clear();
         }
         self.0.extend(rows.iter().map(|row| (row.clone(), since)));
+    }
+
+    /// `shown` with the conversations `ids` where they were: they stay after
+    /// all.
+    pub fn put_back(&self, shown: &[Value], ids: &[String]) -> Vec<Value> {
+        let mut rows = shown.to_vec();
+        for (at, (row, _)) in self.0.iter().enumerate() {
+            let place = |of: &Value| rows.iter().position(|one| row_key(one) == row_key(of));
+            if !ids.contains(&str_of(row, "thread_id")) || place(row).is_some() {
+                continue;
+            }
+            let before = self.0[..at].iter().rev().find_map(|(one, _)| place(one));
+            rows.insert(before.map_or(0, |before| before + 1), row.clone());
+        }
+        rows
     }
 }
 
@@ -491,6 +619,106 @@ mod tests {
             (&listed[0]["unread"], &listed[1]["unread"]),
             (&json!(0), &json!(0))
         );
+    }
+
+    fn ids(rows: &[Value]) -> Vec<String> {
+        rows.iter().map(|row| str_of(row, "thread_id")).collect()
+    }
+
+    #[test]
+    fn what_leaves_is_gone_before_the_server_agrees() {
+        let rows = ["x", "y", "z"].map(|id| mail(id, "INBOX", 1));
+        let inbox = json!({ "account_id": "a", "folder_id": "INBOX", "folder_role": "inbox" });
+        let marks = Marks::default();
+        let mut stored = Stored::default();
+        stored.keep(&rows, marks.now(), false);
+        let read_at = |since: u64| {
+            let mut read = rows.to_vec();
+            marks.drop_gone(&mut read, since);
+            ids(&read)
+        };
+        let before = marks.now();
+        let ticket = marks.begin_leaving(&rows[1]);
+        let during = marks.now();
+        assert!(marks.is_leaving("y") && !marks.is_leaving("x"));
+        let shown = marks.shown_again(&rows, &stored, &accounts());
+        assert_eq!(ids(&shown), ["x", "z"]);
+        assert_eq!(read_at(during), ["x", "z"]);
+        assert_eq!(marks.count(&inbox, 3, before, &accounts()), 2);
+
+        // Read before it was gone, a list may have it still.
+        marks.end(ticket, true);
+        assert!(!marks.any_leaving());
+        assert_eq!(read_at(during), ["x", "z"]);
+        // Read after, it is there because it was put back.
+        assert_eq!(read_at(marks.now()), ["x", "y", "z"]);
+    }
+
+    #[test]
+    fn what_was_refused_to_leave_goes_back_to_its_place() {
+        let rows = ["x", "y", "z"].map(|id| mail(id, "INBOX", 1));
+        let marks = Marks::default();
+        let mut stored = Stored::default();
+        stored.keep(&rows, marks.now(), false);
+        let back = |shown: &[Value], id: &str| ids(&stored.put_back(shown, &[id.to_string()]));
+        let ticket = marks.begin_leaving(&rows[1]);
+        marks.end(ticket, false);
+        assert!(!marks.any_leaving());
+        assert_eq!(
+            back(&[rows[0].clone(), rows[2].clone()], "y"),
+            ["x", "y", "z"]
+        );
+        assert_eq!(back(&rows[1..], "x"), ["x", "y", "z"]);
+        // The one before it is gone too, or it is not of this list.
+        assert_eq!(back(&rows[..1], "z"), ["x", "z"]);
+        assert_eq!(back(&rows, "y"), ["x", "y", "z"]);
+        assert_eq!(back(&rows, "other"), ["x", "y", "z"]);
+    }
+
+    #[test]
+    fn a_message_leaves_while_its_conversation_stays() {
+        let one = |id: &str| json!({ "id": id, "thread_id": "x", "account_id": "a" });
+        let marks = Marks::default();
+        let ticket = marks.begin_removing(&one("1"));
+        let left = |since: u64| {
+            let mut read = vec![one("1"), one("2")];
+            marks.drop_removed(&mut read, since);
+            read.len()
+        };
+        let during = marks.now();
+        assert!(marks.is_removing("1") && marks.any_leaving() && !marks.is_leaving("x"));
+        assert_eq!(left(during), 1);
+        // The whole of it, or other mail of the account, goes after it.
+        let whole = marks.begin_leaving(&mail("x", "INBOX", 1));
+        assert!(marks.waits(whole, &accounts()));
+        marks.end(ticket, true);
+        assert!(!marks.waits(whole, &accounts()) && !marks.is_removing("1"));
+        assert_eq!((left(during), left(marks.now())), (1, 2));
+
+        // Refused, it is given back once.
+        let ticket = marks.begin_removing(&one("2"));
+        let mut held = vec![one("1"), one("2")];
+        assert!(marks.take_refused(&mut held).is_empty());
+        marks.end(ticket, false);
+        assert_eq!(marks.take_refused(&mut held), [one("2")]);
+        assert_eq!(held, [one("1")]);
+    }
+
+    #[test]
+    fn those_leaving_one_account_take_turns() {
+        let marks = Marks::default();
+        let (x, y) = (mail("x", "INBOX", 1), mail("y", "INBOX", 1));
+        let mut other = mail("z", "INBOX", 1);
+        other["account_id"] = json!("b");
+        let read = marks.begin_thread(&x, Mark::Read(true));
+        let tickets = [&x, &y, &other].map(|row| marks.begin_leaving(row));
+        let waits = |ticket: u64| marks.waits(ticket, &accounts());
+        // Marked first, it has to be there still.
+        assert_eq!(tickets.map(waits), [true, true, false]);
+        marks.end(read, true);
+        assert_eq!(tickets.map(waits), [false, true, false]);
+        marks.end(tickets[0], true);
+        assert_eq!(tickets.map(waits), [false, false, false]);
     }
 
     #[test]

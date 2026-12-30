@@ -279,6 +279,8 @@ pub struct Board {
     pub counts: Cell<u64>,
     /// What is being marked, shown so before the servers agree.
     pub marks: Marks,
+    /// Whether to search again once no mail is on its way out of a folder.
+    search_stale: Cell<bool>,
     /// The card being dragged and the column it is from, and whether the
     /// columns wait for it to land before they are drawn again.
     carried: RefCell<Option<(Rc<Column>, Card)>>,
@@ -669,6 +671,7 @@ impl Board {
             stale: Cell::new(false),
             counts: Cell::new(0),
             marks: Marks::default(),
+            search_stale: Cell::default(),
             carried: RefCell::default(),
             moving: RefCell::default(),
             redraw: Cell::new(false),
@@ -1286,7 +1289,36 @@ impl Window {
         tickets
     }
 
-    /// Wait for the marks that have to be written before `ticket`.
+    /// Take `threads` off the lists until each of the tickets this gives ends.
+    pub(super) fn show_leaving(self: &Rc<Self>, threads: &[Value]) -> Vec<u64> {
+        let begin = |thread| self.board.marks.begin_leaving(thread);
+        let tickets = threads.iter().map(begin).collect();
+        self.look_marked();
+        tickets
+    }
+
+    /// The conversations `ids` stay after all: they show where they were.
+    pub(super) fn put_back(self: &Rc<Self>, ids: &[String]) {
+        let columns = self.board.columns.borrow().clone();
+        for column in columns.iter().filter(|c| !c.spec.of_chats()) {
+            let shown = column.threads.borrow().clone();
+            let threads = column.stored.borrow().put_back(&shown, ids);
+            if threads.len() == shown.len() {
+                continue;
+            }
+            // Drawn again, the column would drop the card being dragged.
+            if self.board.carried.borrow().is_some() {
+                self.board.redraw.set(true);
+                continue;
+            }
+            let made = self.clone().fill_list(&column.list, &shown, &threads);
+            column.threads.replace(threads);
+            self.carry_cards(column, &made);
+        }
+        self.put_back_in_list(ids);
+    }
+
+    /// Wait for what has to be written before `ticket`.
     pub(super) async fn mark_turn(&self, ticket: u64) {
         while self.board.marks.waits(ticket, &self.accounts.borrow()) {
             glib::timeout_future(std::time::Duration::from_millis(50)).await;
@@ -1311,11 +1343,40 @@ impl Window {
         } else if self.board.marks.is_settled() {
             self.drop_unfit();
         }
+        if !self.board.marks.any_leaving() && self.board.search_stale.take() {
+            self.search_again();
+        }
         // Starred is read without its account's folders.
         if *self.folder.borrow() == super::Shown::Starred {
             self.clone().reload_folders();
         }
         self.clone().mail_changed();
+    }
+
+    /// Mail that a search found may be elsewhere now, or no longer match: have
+    /// it searched again as `marks_ended` is told of the last on its way. With
+    /// `moved`, only where other folders are searched too.
+    pub(super) fn search_is_stale(&self, moved: bool) {
+        let starred = *self.folder.borrow() == super::Shown::Starred;
+        if !moved || self.on_board() || self.search_all.get() || starred {
+            self.board.search_stale.set(true);
+        }
+    }
+
+    /// The servers are asked, as the store may not have all that was found.
+    fn search_again(self: &Rc<Self>) {
+        if self.on_board() {
+            let columns = self.board.columns.borrow().clone();
+            for column in columns.into_iter().filter(|column| column.live.get()) {
+                self.clone().load_column(column, Load::Fetch);
+            }
+        } else if self.people_shown().is_none() && !self.search.text().trim().is_empty() {
+            let account = self.show_title().1.unwrap_or_default();
+            let starred = *self.folder.borrow() == super::Shown::Starred;
+            let there = !starred && self.searches_server(&account);
+            self.clone()
+                .load_threads(if there { Load::Fetch } else { Load::Quiet });
+        }
     }
 
     /// Take off the columns that aren't read again what their filters let
@@ -1343,8 +1404,9 @@ impl Window {
     }
 
     /// Have `threads`, asked for at `since`, look as they were marked.
-    pub(super) fn show_marked(&self, threads: &mut [Value], since: u64) {
+    pub(super) fn show_marked(&self, threads: &mut Vec<Value>, since: u64) {
         let marks = &self.board.marks;
+        marks.drop_gone(threads, since);
         marks.show(threads, since, &self.accounts.borrow());
     }
 

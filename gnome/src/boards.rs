@@ -1127,6 +1127,25 @@ impl Window {
             Some(..=0) => Err(t("kanban.move.noMatchingMessages").to_string()),
             _ => Ok(()),
         };
+        // Mail that moves is off its column at once, and back if refused.
+        let leaves = matches!(what, Dropped::Move { .. }) && !feeds;
+        let mut ticket = None;
+        if leaves {
+            if self.board.marks.is_leaving(&card.thread) {
+                return;
+            }
+            let row = self.listed_as(&card.thread).unwrap_or_else(|| {
+                json!({
+                    "thread_id": card.thread,
+                    "account_id": card.account,
+                    "folder_id": card.folder,
+                })
+            });
+            self.close_leaving(std::slice::from_ref(&card.thread), None);
+            let begun = self.show_leaving(&[row])[0];
+            self.mark_turn(begun).await;
+            ticket = Some(begun);
+        }
         let done = match &what {
             Dropped::Nothing | Dropped::Refused(_) => return,
             Dropped::Tag { add, remove } => {
@@ -1168,6 +1187,13 @@ impl Window {
                 moved.map(|()| tf("common.movedTo", &[("place", &name)]))
             }
         };
+        if let Some(ticket) = ticket {
+            self.board.marks.end(ticket, done.is_ok());
+            if done.is_err() {
+                self.put_back(std::slice::from_ref(&card.thread));
+            }
+        }
+        let moved = done.is_ok();
         match done {
             Ok(text) => {
                 if matches!(what, Dropped::Move { .. }) {
@@ -1187,7 +1213,14 @@ impl Window {
                 self.say(&because(failed, &err));
             }
         }
-        self.reload_quiet();
+        if leaves {
+            if moved {
+                self.search_is_stale(true);
+            }
+            self.marks_ended(&[]);
+        } else {
+            self.reload_quiet();
+        }
     }
 }
 

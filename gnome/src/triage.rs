@@ -427,7 +427,7 @@ impl Window {
 
     /// The row the keyboard is on in a list of conversations, and its
     /// conversation.
-    fn focused_row(&self) -> Option<(gtk::ListBox, gtk::ListBoxRow, Value)> {
+    pub(super) fn focused_row(&self) -> Option<(gtk::ListBox, gtk::ListBoxRow, Value)> {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window)?;
         let row = match focus.downcast::<gtk::ListBoxRow>() {
             Ok(row) => row,
@@ -736,11 +736,21 @@ impl Window {
                     return;
                 }
             }
-            if w.picks.running.replace(true) {
+            if w.picks.running.get() {
                 return;
             }
-            w.show_pick_bar();
-            let tickets = deed.mark().map(|mark| w.show_marks(&targets, mark));
+            let away = deed.takes_away();
+            let ids: Vec<String> = targets.iter().map(|one| str_of(one, "thread_id")).collect();
+            let tickets = if away {
+                // Gone at once: others can be picked while the server is asked.
+                w.clear_picks();
+                w.close_leaving(&ids, None);
+                Some(w.show_leaving(&targets))
+            } else {
+                w.picks.running.set(true);
+                w.show_pick_bar();
+                deed.mark().map(|mark| w.show_marks(&targets, mark))
+            };
             let mut finished = 0;
             let mut failed = None;
             let mut back = Vec::new();
@@ -756,11 +766,11 @@ impl Window {
                 if let Some(ticket) = ticket {
                     w.board.marks.end(ticket, result.is_ok());
                 }
-                let id = str_of(thread, "thread_id");
                 // Gone meanwhile, or archived already: as asked for.
                 match result {
-                    Ok(result) if deed.takes_away() => {
-                        back.extend(MailThread::parse(&id).and_then(|ids| way_back(&ids, &result)));
+                    Ok(result) if away => {
+                        let ids = MailThread::parse(&ids[at]);
+                        back.extend(ids.and_then(|ids| way_back(&ids, &result)));
                     }
                     Ok(_) => {}
                     Err(err) => {
@@ -769,18 +779,23 @@ impl Window {
                     }
                 }
                 finished += 1;
-                w.picks.picked.borrow_mut().remove(&id);
-                // Tells how many are left.
-                w.show_pick_bar();
-                if deed.takes_away() {
-                    w.close_tabs(|open| open == id);
+                if !away {
+                    w.picks.picked.borrow_mut().remove(&ids[at]);
+                    // Tells how many are left.
+                    w.show_pick_bar();
                 }
             }
-            w.picks.running.set(false);
+            if away {
+                w.put_back(&ids[finished..]);
+            } else {
+                w.picks.running.set(false);
+            }
             match failed {
                 None => {
                     // Those it could not be done to are let go of too.
-                    w.picks.picked.borrow_mut().clear();
+                    if !away {
+                        w.picks.picked.borrow_mut().clear();
+                    }
                     let done = deed.done(finished);
                     match back.len() {
                         0 => w.say(&done),
@@ -806,7 +821,12 @@ impl Window {
             w.show_picks();
             match tickets {
                 // Those after one that failed were not asked for.
-                Some(tickets) => w.marks_ended(&tickets[finished..]),
+                Some(tickets) => {
+                    if away && finished > 0 && (w.on_board() || !matches!(deed, Deed::Delete)) {
+                        w.search_is_stale(true);
+                    }
+                    w.marks_ended(&tickets[finished..]);
+                }
                 None => w.clone().reload_quiet(),
             }
         });
@@ -1154,7 +1174,8 @@ impl Window {
     }
 
     /// Archive, move or delete a conversation, close where it is shown, and
-    /// offer the way back. The one next to it in the list opens in its place,
+    /// offer the way back. It is gone at once, and back in its list if the
+    /// server refuses. The one next to it in the list opens in its place,
     /// as in Meron, so a list can be worked through. `from` is in the view it
     /// was asked for in, if in one.
     pub async fn take_away(
@@ -1165,50 +1186,86 @@ impl Window {
         params: Value,
         done: &str,
     ) {
+        let id = ids.thread_id();
+        if self.board.marks.is_leaving(&id) {
+            return;
+        }
         if let Some(from) = from {
-            // Not asked for twice.
+            // Not asked for twice, while the next one loads in its place.
             from.set_sensitive(false);
         }
-        let result = self.core.call(method, params).await;
-        let result = match result {
-            Ok(result) => match nothing_done(&result) {
-                None => result,
-                Some(why) => {
-                    if let Some(from) = from {
-                        from.set_sensitive(true);
-                    }
-                    self.say(why);
-                    self.clone().reload_quiet();
-                    return;
-                }
-            },
-            Err(err) => {
-                if let Some(from) = from {
-                    from.set_sensitive(true);
-                }
-                self.say(&plain(&err));
-                return;
-            }
-        };
-        let id = ids.thread_id();
+        let row = self.listed_as(&id).unwrap_or_else(
+            || json!({ "thread_id": id, "account_id": ids.account, "folder_id": ids.folder }),
+        );
+        // The next one is found by the place of this one in the list.
         let reused = self.move_on(&id);
+        let ticket = self.show_leaving(&[row])[0];
         let preview = self.preview.page().filter(|_| reused);
-        self.close_tabs_but(preview.as_ref(), |open| open == id);
+        self.close_leaving(std::slice::from_ref(&id), preview.as_ref());
         if let Some(from) = from {
             self.close_beside_with(from);
         }
-        match way_back(ids, &result) {
-            Some(back) => self.say_with_undo(done, vec![back]),
-            None => self.say(done),
+        self.mark_turn(ticket).await;
+        let result = match self.core.call(method, params).await {
+            Ok(result) => match nothing_done(&result) {
+                None => Ok(result),
+                Some(why) => Err(why.to_string()),
+            },
+            Err(err) => Err(plain(&err)),
+        };
+        let took = result.is_ok();
+        self.board.marks.end(ticket, took);
+        match result {
+            Ok(result) => match way_back(ids, &result) {
+                Some(back) => self.say_with_undo(done, vec![back]),
+                None => self.say(done),
+            },
+            Err(why) => {
+                if let Some(from) = from {
+                    from.set_sensitive(true);
+                }
+                self.put_back(&[id]);
+                self.say(&why);
+            }
         }
-        self.clone().reload_quiet();
+        // A board may show Trash beside it; no search of the list looks there.
+        if took && (self.on_board() || !method.ends_with(".delete")) {
+            self.search_is_stale(true);
+        }
+        self.marks_ended(&[]);
+    }
+
+    /// The conversation `id` as a list on screen has it.
+    pub(super) fn listed_as(&self, id: &str) -> Option<Value> {
+        let is_it = |thread: &&Value| str_of(thread, "thread_id") == id;
+        let listed = self.threads.borrow().iter().find(is_it).cloned();
+        listed.or_else(|| {
+            let lists = self.board_lists();
+            let mut all = lists.iter().flat_map(|(_, threads)| threads);
+            all.find(is_it).cloned()
+        })
+    }
+
+    /// Close where the conversations `ids` are shown, but for `but`, and don't
+    /// show one of them that is still loading.
+    pub(super) fn close_leaving(&self, ids: &[String], but: Option<&adw::TabPage>) {
+        let loading = self.open_thread_id.borrow().clone();
+        if loading.is_some_and(|loading| ids.contains(&loading)) {
+            self.drop_pick();
+        }
+        // The tab may still show one that left before, for one of these.
+        self.close_tabs_but(but, |open| {
+            ids.iter().any(|id| id == open) || self.board.marks.is_leaving(open)
+        });
     }
 
     /// Show the conversation next to `id` in the tab that follows the list,
-    /// where that one shows `id` in front. Whether that tab goes on to it.
+    /// where that one shows `id` in front, or is about to. Whether that tab goes
+    /// on to it.
     fn move_on(self: &Rc<Self>, id: &str) -> bool {
+        let loading = self.open_thread_id.borrow().as_deref() == Some(id);
         let page = self.preview.page().filter(|page| {
-            page.keyword().is_some_and(|open| open == id)
+            (loading || page.keyword().is_some_and(|open| open == id))
                 && self.tabs.selected_page().as_ref() == Some(page)
         });
         // In a narrow window the list comes back instead.

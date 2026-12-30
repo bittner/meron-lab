@@ -4,7 +4,7 @@
 
 use super::fold::{self, Bodies};
 use super::people::Person;
-use super::reader::{Among, Drawn, MailThread, OnMessage};
+use super::reader::{Among, Drawn, MailThread, OnMessage, reveal_row};
 use super::refresh::{Watch, looks_same};
 use super::side::Side;
 use super::thread_search::{ThreadSearch, search_field};
@@ -249,6 +249,7 @@ impl PersonPane {
         self.show_state();
         let (is_older, params) = (before.is_some(), self.person.params());
         let (core, pane) = (w.core.clone(), Rc::downgrade(self));
+        let since = w.board.marks.now();
         glib::spawn_future_local(async move {
             let mut before = before;
             // All that is shown is read again, however far back that is with
@@ -293,7 +294,7 @@ impl PersonPane {
             pane.loading_older.set(false);
             pane.failed.set(result.is_err());
             match result {
-                Ok(page) => pane.take(&page, is_older),
+                Ok(page) => pane.take(&page, is_older, since),
                 Err(err) => eprintln!("meron-gnome: mail.personMessages: {err}"),
             }
             pane.show_state();
@@ -303,8 +304,8 @@ impl PersonPane {
 
     /// Show a page that was read: the newest one, or the one before what is
     /// here.
-    fn take(self: &Rc<Self>, page: &Value, is_older: bool) {
-        let read = page["messages"].as_array().cloned().unwrap_or_default();
+    fn take(self: &Rc<Self>, page: &Value, is_older: bool, since: u64) {
+        let mut read = page["messages"].as_array().cloned().unwrap_or_default();
         let next = str_of(page, "next_cursor");
         let accounts: Vec<String> = page["accounts"]
             .as_array()
@@ -313,12 +314,17 @@ impl PersonPane {
             .filter_map(|account| account.as_str().map(str::to_string))
             .collect();
         let shown = self.messages.borrow().clone();
+        let mut stay = shown.clone();
+        if let Some(w) = self.w.upgrade() {
+            w.board.marks.drop_removed(&mut read, since);
+            w.board.marks.drop_removed(&mut stay, since);
+        }
         let (now, cursor) = if is_older {
-            (with_older(&shown, read), next)
+            (with_older(&stay, read), next)
         } else if self.outdated.take() {
-            read_afresh(&shown, read, next)
+            read_afresh(&stay, read, next)
         } else {
-            reread(&shown, &self.cursor.borrow(), read, next)
+            reread(&stay, &self.cursor.borrow(), read, next)
         };
         let differs = now.len() != shown.len()
             || now
@@ -449,12 +455,20 @@ impl PersonPane {
                 }
             })
         };
+        let pane = Rc::downgrade(self);
+        let reveal = Rc::new(move |id: &str, shown: bool| {
+            if let Some(pane) = pane.upgrade() {
+                let rows = pane.rows.borrow().clone();
+                reveal_row(&rows, id, shown);
+            }
+        });
         Among {
             ids: MailThread::parse(&str_of(message, "thread_id")),
             messages: Rc::downgrade(&self.messages),
             edit: None,
             read: Some(read),
             open: Some(open),
+            reveal: Some(reveal),
         }
     }
 
