@@ -2,7 +2,7 @@
 //! own as a tree, and what the mail list shows of the mailbox.
 
 use super::i18n::{Msg, msg, t};
-use super::{Mailbox, Window, folder_actions, folders, label, menus, str_of};
+use super::{Load, Mailbox, Window, folder_actions, folders, label, menus, str_of};
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
@@ -100,10 +100,132 @@ pub(super) struct FolderRow {
     path: String,
     depth: usize,
     /// Left by the filter (see folders::filtered).
-    pub(super) visible: bool,
+    visible: bool,
+}
+
+/// The widgets of the switcher.
+pub(super) struct Switcher {
+    pub(super) button: gtk::MenuButton,
+    pub(super) title: gtk::Label,
+    pub(super) list: gtk::ListBox,
+    pub(super) filter: gtk::SearchEntry,
+    pub(super) popover: gtk::Popover,
+    pub(super) rows: Rc<RefCell<Vec<FolderRow>>>,
+    pub(super) new_folder: gtk::Button,
+    pub(super) view_tools: gtk::Box,
+}
+
+impl Switcher {
+    pub(super) fn new() -> Switcher {
+        // The heading doubles as the folder switcher, as in Meron: "Unified
+        // inbox ▾" opens the folders, unified or of the selected account.
+        let mailbox_title = label(t("kanban.columns.unifiedInbox"), &["heading"]);
+        let folder_list = gtk::ListBox::new();
+        folder_list.add_css_class("navigation-sidebar");
+        folder_list.add_css_class("folder-list");
+        // A long list of folders gets a filter, as in Meron.
+        let folder_filter = gtk::SearchEntry::builder()
+            .placeholder_text(t("folders.searchPlaceholder"))
+            .visible(false)
+            .build();
+        folder_filter.add_css_class("folder-filter");
+        let folder_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .propagate_natural_width(true)
+            .max_content_height(420)
+            .child(&folder_list)
+            .build();
+        let folder_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        folder_box.append(&folder_filter);
+        folder_box.append(&folder_scroll);
+        // An account's own folders can be added to.
+        let new_folder = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("folder-new-symbolic")
+                    .label(t("folders.newFolderOrLabel"))
+                    .halign(gtk::Align::Start)
+                    .build(),
+            )
+            .css_classes(["flat"])
+            .visible(false)
+            .build();
+        folder_box.append(&new_folder);
+        let view_tools = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        folder_box.append(&view_tools);
+        let folder_popover = gtk::Popover::builder().child(&folder_box).build();
+        let folder_rows: Rc<RefCell<Vec<FolderRow>>> = Rc::default();
+        let rows = folder_rows.clone();
+        folder_list.set_filter_func(move |row| {
+            rows.borrow()
+                .get(row.index() as usize)
+                .is_some_and(|row| row.visible)
+        });
+        let rows = folder_rows.clone();
+        let filtered = folder_list.clone();
+        folder_filter.connect_search_changed(move |entry| {
+            filter_folders(&rows, &entry.text());
+            filtered.invalidate_filter();
+        });
+        let cleared = folder_filter.clone();
+        folder_popover.connect_closed(move |_| cleared.set_text(""));
+        let focused = folder_filter.clone();
+        folder_popover.connect_show(move |_| {
+            if focused.is_visible() {
+                focused.grab_focus();
+            }
+        });
+        let title_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        title_content.append(&mailbox_title);
+        title_content.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+        let folder_button = gtk::MenuButton::builder()
+            .child(&title_content)
+            .popover(&folder_popover)
+            .halign(gtk::Align::Start)
+            .tooltip_text(t("kanban.actions.switchFolder"))
+            .build();
+        folder_button.add_css_class("flat");
+        folder_button.add_css_class("mailbox-title");
+        folder_button.set_hexpand(true);
+        Switcher {
+            button: folder_button,
+            title: mailbox_title,
+            list: folder_list,
+            filter: folder_filter,
+            popover: folder_popover,
+            rows: folder_rows,
+            new_folder,
+            view_tools,
+        }
+    }
 }
 
 impl Window {
+    /// Show the folder picked in the switcher, and make new ones from it.
+    pub(super) fn wire_folder_switcher(self: &Rc<Self>) {
+        let w = self.clone();
+        self.folder_list.connect_row_activated(move |_, row| {
+            let picked = w
+                .folder_rows
+                .borrow()
+                .get(row.index() as usize)
+                .and_then(|row| row.shown.clone());
+            let Some(picked) = picked else { return };
+            *w.folder.borrow_mut() = picked;
+            w.folder_popover.popdown();
+            // A folder not opened before has yet to be fetched.
+            w.clone().load_threads(Load::Show);
+            w.clone().load_threads(Load::Fetch);
+        });
+        self.render_folders();
+        let w = self.clone();
+        self.new_folder.connect_clicked(move |_| {
+            w.folder_popover.popdown();
+            w.new_folder();
+        });
+    }
+
     /// Read the shown account's folders again for the switcher, as stored.
     pub(super) fn reload_folders(self: Rc<Self>) {
         let Mailbox::Account { id, .. } = self.mailbox.borrow().clone() else {
@@ -321,7 +443,7 @@ pub(super) fn unified_title(folder: &Folder) -> &'static str {
 }
 
 /// Apply the switcher's filter to its rows.
-pub(super) fn filter_folders(rows: &RefCell<Vec<FolderRow>>, needle: &str) {
+fn filter_folders(rows: &RefCell<Vec<FolderRow>>, needle: &str) {
     let mut rows = rows.borrow_mut();
     let keys: Vec<(usize, &str, bool)> = rows
         .iter()

@@ -40,6 +40,32 @@ pub struct Card {
 }
 
 impl Window {
+    /// Open what is picked in the mail list, and read it on at its end.
+    pub(super) fn wire_thread_list(self: &Rc<Self>) {
+        let w = self.clone();
+        self.thread_list.connect_row_activated(move |_, row| {
+            let thread = w.threads.borrow().get(row.index() as usize).cloned();
+            if let Some(thread) = thread {
+                w.clone().open_thread(thread, Target::Current);
+            }
+        });
+        self.wire_picks();
+        self.wire_triage(&self.thread_list);
+        let w = Rc::downgrade(self);
+        self.pager.connect(move || {
+            if let Some(w) = w.upgrade() {
+                w.load_threads(Load::More);
+            }
+        });
+        let w = self.clone();
+        on_double_click(&self.thread_list, move |index| {
+            let thread = w.threads.borrow().get(index).cloned();
+            if let Some(thread) = thread {
+                w.keep_thread(&str_of(&thread, "thread_id"));
+            }
+        });
+    }
+
     /// The mail search's options, plus Meron's "Search in": the folder shown
     /// or every folder.
     pub(super) fn wire_mail_search(self: &Rc<Self>) {

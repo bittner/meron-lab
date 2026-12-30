@@ -47,6 +47,7 @@ mod contact_accounts;
 mod contacts;
 mod conversation_header;
 mod core;
+mod core_events;
 mod dav;
 mod details;
 mod drafts;
@@ -162,11 +163,9 @@ mod window_state;
 use adw::prelude::*;
 use arrival::Alert;
 use core::{Core, Profile};
-use folder_switcher::{
-    FOLDER_FILTER_FROM, FOLDERS, Folder, FolderRow, Shown, filter_folders, unified_title,
-};
+use folder_switcher::{FOLDER_FILTER_FROM, FOLDERS, Folder, FolderRow, Shown, unified_title};
 use gtk::{gio, glib};
-use i18n::{because, date, t, tf, with_keys};
+use i18n::{because, date, t, tf};
 use rail::RAIL_MAIL;
 use reader_tabs::Target;
 use serde_json::{Value, json};
@@ -506,55 +505,14 @@ struct Window {
 
 impl Window {
     fn build(app: &adw::Application, core: Rc<Core>) -> Rc<Window> {
-        // Left: a slim strip of icons, as in Meron. Compose on top, then one
-        // icon per mailbox (names in tooltips), the calendar at the bottom.
-        let compose = gtk::Button::from_icon_name("document-edit-symbolic");
-        compose.set_tooltip_text(Some(&with_keys("notify.newMessage", "Ctrl+N")));
-        compose.set_action_name(Some("win.compose"));
-        compose.set_halign(gtk::Align::Center);
-        compose.set_css_classes(&["circular", "suggested-action", "compose"]);
-        let mailboxes = gtk::ListBox::new();
-        mailboxes.add_css_class("rail-list");
-        frame::divide_groups(&mailboxes);
-        // More of them than fit are scrolled to, with no scrollbar in the way.
-        let mailbox_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::External)
-            .vexpand(true)
-            .child(&mailboxes)
-            .css_classes(["rail-scroll"])
-            .build();
-        // Mail, the board and the full calendar are one choice: the strip's
-        // calendar button stays pressed while the calendar is open.
-        let calendar_icon = gtk::Image::from_icon_name("x-office-calendar-symbolic");
-        calendar_icon.set_pixel_size(20);
-        let calendar = gtk::ToggleButton::builder()
-            .child(&frame::rail_item(&frame::tile(&calendar_icon)))
-            .tooltip_text(t("calendar.title"))
-            .css_classes(["rail-button"])
-            .build();
+        // Left: the strip of mailboxes.
         let outbox = outbox::Outbox::default();
-        // The line over the buttons at the bottom goes with the last of them.
-        let pinned = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        pinned.append(&frame::rail_divider());
-        pinned.append(&outbox.button);
-        pinned.append(&calendar);
-        let any_pinned = {
-            let (pinned, outbox, calendar) =
-                (pinned.clone(), outbox.button.clone(), calendar.clone());
-            move || pinned.set_visible(outbox.get_visible() || calendar.get_visible())
-        };
-        let shown = any_pinned.clone();
-        outbox.button.connect_visible_notify(move |_| shown());
-        calendar.connect_visible_notify(move |_| any_pinned());
-        let rail = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        rail.add_css_class("rail");
-        // Not as wide as its tiles, which center their icons, would have it.
-        rail.set_hexpand(false);
-        rail.append(&compose);
-        rail.append(&frame::rail_divider());
-        rail.append(&mailbox_scroll);
-        rail.append(&pinned);
+        let rail::Strip {
+            root: rail,
+            compose,
+            mailboxes,
+            calendar,
+        } = rail::Strip::new(&outbox.button);
 
         // Middle: the mailbox name on top of its threads.
         let mail_search = search::search_field(t("threads.searchMessages"));
@@ -577,77 +535,16 @@ impl Window {
         let pager = more::Pager::new(scrolled(&thread_list));
         thread_stack.add_named(&pager.widget, Some("list"));
         thread_stack.add_named(&thread_empty, Some("empty"));
-        // The heading doubles as the folder switcher, as in Meron: "Unified
-        // inbox ▾" opens the folders, unified or of the selected account.
-        let mailbox_title = label(t("kanban.columns.unifiedInbox"), &["heading"]);
-        let folder_list = gtk::ListBox::new();
-        folder_list.add_css_class("navigation-sidebar");
-        folder_list.add_css_class("folder-list");
-        // A long list of folders gets a filter, as in Meron.
-        let folder_filter = gtk::SearchEntry::builder()
-            .placeholder_text(t("folders.searchPlaceholder"))
-            .visible(false)
-            .build();
-        folder_filter.add_css_class("folder-filter");
-        let folder_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .propagate_natural_width(true)
-            .max_content_height(420)
-            .child(&folder_list)
-            .build();
-        let folder_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        folder_box.append(&folder_filter);
-        folder_box.append(&folder_scroll);
-        // An account's own folders can be added to.
-        let new_folder = gtk::Button::builder()
-            .child(
-                &adw::ButtonContent::builder()
-                    .icon_name("folder-new-symbolic")
-                    .label(t("folders.newFolderOrLabel"))
-                    .halign(gtk::Align::Start)
-                    .build(),
-            )
-            .css_classes(["flat"])
-            .visible(false)
-            .build();
-        folder_box.append(&new_folder);
-        let view_tools = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        folder_box.append(&view_tools);
-        let folder_popover = gtk::Popover::builder().child(&folder_box).build();
-        let folder_rows: Rc<RefCell<Vec<FolderRow>>> = Rc::default();
-        let rows = folder_rows.clone();
-        folder_list.set_filter_func(move |row| {
-            rows.borrow()
-                .get(row.index() as usize)
-                .is_some_and(|row| row.visible)
-        });
-        let rows = folder_rows.clone();
-        let filtered = folder_list.clone();
-        folder_filter.connect_search_changed(move |entry| {
-            filter_folders(&rows, &entry.text());
-            filtered.invalidate_filter();
-        });
-        let cleared = folder_filter.clone();
-        folder_popover.connect_closed(move |_| cleared.set_text(""));
-        let focused = folder_filter.clone();
-        folder_popover.connect_show(move |_| {
-            if focused.is_visible() {
-                focused.grab_focus();
-            }
-        });
-        let title_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        title_content.append(&mailbox_title);
-        title_content.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
-        let folder_button = gtk::MenuButton::builder()
-            .child(&title_content)
-            .popover(&folder_popover)
-            .halign(gtk::Align::Start)
-            .tooltip_text(t("kanban.actions.switchFolder"))
-            .build();
-        folder_button.add_css_class("flat");
-        folder_button.add_css_class("mailbox-title");
-        folder_button.set_hexpand(true);
+        let folder_switcher::Switcher {
+            button: folder_button,
+            title: mailbox_title,
+            list: folder_list,
+            filter: folder_filter,
+            popover: folder_popover,
+            rows: folder_rows,
+            new_folder,
+            view_tools,
+        } = folder_switcher::Switcher::new();
         let add_feed = gtk::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text(t("feeds.actions.addFeed"))
@@ -977,10 +874,10 @@ impl Window {
             filter_button,
             exporting: Cell::new(false),
             folder: RefCell::new(Shown::Role(&FOLDERS[0])),
-            folder_list: folder_list.clone(),
+            folder_list,
             folder_filter,
-            folder_popover: folder_popover.clone(),
-            new_folder: new_folder.clone(),
+            folder_popover,
+            new_folder,
             view_tools,
             folder_rows,
             account_folders: RefCell::default(),
@@ -1011,7 +908,7 @@ impl Window {
             before_calendar: RefCell::new("mail".into()),
             unreads: RefCell::new(Value::Null),
             unreads_at: Cell::new(0),
-            calendar_button: calendar.clone(),
+            calendar_button: calendar,
             loads_started: Cell::new(0),
             fetch_started: Cell::new(0),
             may_lose_typed: Cell::new(false),
@@ -1079,299 +976,14 @@ impl Window {
             }
         });
 
-        let events = this.core.events.clone();
-        let w = Rc::downgrade(&this);
-        glib::spawn_future_local(async move {
-            while let Ok((event, detail)) = events.recv().await {
-                match event.as_str() {
-                    "core.migrating" => startup.migrating(),
-                    "core.inUse" | "core.newerSchema" | "core.fatal" | core::STOPPED => {
-                        match event.as_str() {
-                            "core.inUse" => startup.in_use(&detail),
-                            "core.newerSchema" => startup.newer(&detail),
-                            "core.fatal" => startup.fatal(&detail),
-                            _ => {}
-                        }
-                        if let Some(w) = w.upgrade() {
-                            w.blocked.set(true);
-                            w.stop_assistants();
-                            match event.as_str() {
-                                "core.fatal" => w.recovery.gave_up(),
-                                core::STOPPED => w.core_stopped(&startup),
-                                _ => {}
-                            }
-                        }
-                    }
-                    // Another Meron app waits for the accounts, and was told
-                    // there to have this one quit.
-                    "app.quitRequested" => {
-                        if let Some(w) = w.upgrade() {
-                            w.quit();
-                        }
-                    }
-                    "ready" => {
-                        if let Some(w) = w.upgrade() {
-                            // Signed out of the server meanwhile, which the
-                            // page in front tells.
-                            if w.server().is_some_and(server::Server::is_closed) {
-                                continue;
-                            }
-                            startup.show_app();
-                            w.blocked.set(false);
-                            w.key_file.set(detail["localKeyring"] == true);
-                            w.start_assistants();
-                            w.load_chats();
-                            if w.recovery.over() {
-                                w.core_recovered();
-                            }
-                        }
-                    }
-                    "mail.newMessages" => {
-                        if let Some(w) = w.upgrade() {
-                            w.account_answered(&detail);
-                            w.conversations_changed(&detail);
-                            w.new_mail(&detail);
-                        }
-                    }
-                    // Flags changed elsewhere (read on another device, a
-                    // rule moved mail), messages an open conversation lacked,
-                    // or the server's copy of a sent one: redraw from the store.
-                    "mail.synced" | "mail.sentCopyCached" => {
-                        if let Some(w) = w.upgrade() {
-                            // Told after changes made here too, without these.
-                            if !detail["synced"].is_null() || detail["folders"] == true {
-                                w.account_answered(&detail);
-                            }
-                            w.conversations_changed(&detail);
-                            if detail["folders"] == true {
-                                w.folders_answered(&detail);
-                            }
-                            w.mail_changed();
-                        }
-                    }
-                    "account.needsReconnect" => {
-                        if let Some(w) = w.upgrade() {
-                            w.account_signed_out(&detail);
-                        }
-                    }
-                    "tasks.changed" => {
-                        if let Some(w) = w.upgrade() {
-                            w.tasks_changed();
-                        }
-                    }
-                    "calendar.changed" => {
-                        if let Some(w) = w.upgrade() {
-                            w.calendar_changed();
-                        }
-                    }
-                    "caldav.changed" | "googleTasks.changed" => {
-                        if let Some(w) = w.upgrade() {
-                            w.dav_changed();
-                            w.calendar_changed();
-                            w.tasks_changed();
-                        }
-                    }
-                    "carddav.changed" => {
-                        if let Some(w) = w.upgrade() {
-                            w.dav_changed();
-                            w.contacts_changed();
-                        }
-                    }
-                    "sync.status" => {
-                        if let Some(w) = w.upgrade() {
-                            w.sync_status(&detail);
-                        }
-                    }
-                    "sync.applied" => {
-                        if let Some(w) = w.upgrade() {
-                            w.sync_applied(detail);
-                        }
-                    }
-                    "scheduled.changed" => {
-                        if let Some(w) = w.upgrade() {
-                            w.outbox_changed();
-                        }
-                    }
-                    "scheduled.sent" => {
-                        if let Some(w) = w.upgrade() {
-                            w.scheduled_sent(&detail);
-                        }
-                    }
-                    "chat.changed" => {
-                        if let Some(w) = w.upgrade() {
-                            w.chat_changed(&detail);
-                        }
-                    }
-                    "chat.arrived" => {
-                        if let Some(w) = w.upgrade() {
-                            w.chat_arrived(&detail);
-                        }
-                    }
-                    "chat.settled" => {
-                        if let Some(w) = w.upgrade() {
-                            w.chat_settled(&detail);
-                        }
-                    }
-                    "chat.typing" => {
-                        if let Some(w) = w.upgrade() {
-                            w.chat_typing(&detail);
-                        }
-                    }
-                    "chat.refused" => {
-                        if let Some(w) = w.upgrade() {
-                            w.chat_refused(&detail);
-                        }
-                    }
-                    "mail.syncError" => {
-                        if let Some(w) = w.upgrade() {
-                            w.sync_failed(&detail);
-                            w.account_in_trouble(&detail);
-                            if detail["folder"].is_null() {
-                                w.folders_answered(&detail);
-                            }
-                        }
-                    }
-                    server::CLOSED => {
-                        if let Some(w) = w.upgrade() {
-                            w.server_closed(&startup, &detail);
-                        }
-                    }
-                    _ => {
-                        if let Some(w) = w.upgrade() {
-                            w.server_event(&event, &detail);
-                        }
-                    }
-                }
-            }
-        });
-
-        let w = this.clone();
-        this.mailboxes.connect_row_activated(move |_, row| {
-            let mailbox = match w.rail().into_iter().nth(row.index() as usize) {
-                Some(views::Rail::Unified) => Mailbox::Unified,
-                Some(views::Rail::View(view)) => Mailbox::View {
-                    id: str_of(&view, "id"),
-                    name: str_of(&view, "name"),
-                },
-                Some(views::Rail::Board(board)) => {
-                    w.show_board_of(&str_of(&board, "id"));
-                    return;
-                }
-                Some(views::Rail::Account(account)) => Mailbox::Account {
-                    id: str_of(&account, "id"),
-                    name: str_of(&account, "display_name"),
-                    feeds: is_feeds(&account),
-                },
-                Some(views::Rail::Chats) => return w.show_chats_of(""),
-                Some(views::Rail::Chat(account)) => {
-                    return w.show_chats_of(&str_of(&account, "id"));
-                }
-                None => return,
-            };
-            w.show_mailbox(mailbox);
-        });
+        this.follow_core(startup);
+        this.wire_rail();
         this.wire_rail_menus();
         this.wire_rail_drags();
 
-        let w = this.clone();
-        folder_list.connect_row_activated(move |_, row| {
-            let picked = w
-                .folder_rows
-                .borrow()
-                .get(row.index() as usize)
-                .and_then(|row| row.shown.clone());
-            let Some(picked) = picked else { return };
-            *w.folder.borrow_mut() = picked;
-            folder_popover.popdown();
-            // A folder not opened before has yet to be fetched.
-            w.clone().load_threads(Load::Show);
-            w.clone().load_threads(Load::Fetch);
-        });
-        this.render_folders();
-        let w = this.clone();
-        new_folder.connect_clicked(move |_| {
-            w.folder_popover.popdown();
-            w.new_folder();
-        });
-
-        let w = this.clone();
-        this.thread_list.connect_row_activated(move |_, row| {
-            let thread = w.threads.borrow().get(row.index() as usize).cloned();
-            if let Some(thread) = thread {
-                w.clone().open_thread(thread, Target::Current);
-            }
-        });
-        this.wire_picks();
-        this.wire_triage(&this.thread_list);
-        let w = Rc::downgrade(&this);
-        this.pager.connect(move || {
-            if let Some(w) = w.upgrade() {
-                w.load_threads(Load::More);
-            }
-        });
-        let w = this.clone();
-        on_double_click(&this.thread_list, move |index| {
-            let thread = w.threads.borrow().get(index).cloned();
-            if let Some(thread) = thread {
-                w.keep_thread(&str_of(&thread, "thread_id"));
-            }
-        });
-        let w = this.clone();
-        this.tabs
-            .connect_page_reordered(move |_, _, _| w.mark_preview_tab());
-        // Double-clicking the italic tab keeps it, as in VS Code and as a
-        // double click in the list does. Elsewhere on the tab row a double
-        // click still maximizes the window, as on any GNOME title bar.
-        let w = this.clone();
-        let click = gtk::GestureClick::new();
-        click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let bar = this.tab_bar.clone();
-        click.connect_pressed(move |gesture, presses, x, y| {
-            if presses != 2 {
-                return;
-            }
-            let mut hit = bar.pick(x, y, gtk::PickFlags::DEFAULT);
-            while let Some(widget) = hit {
-                if widget.css_name() == "tab" {
-                    if widget.has_css_class("preview") {
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                        if w.prefs.tabs() {
-                            w.keep_current();
-                        }
-                    }
-                    return;
-                }
-                hit = widget.parent();
-            }
-        });
-        this.tab_bar.add_controller(click);
-
-        // Closing Current also lets go of the conversation picked in the list.
-        let w = this.clone();
-        this.tabs.connect_close_page(move |_, page| {
-            // What is written there is saved first.
-            if !w.may_close(page) {
-                return glib::Propagation::Stop;
-            }
-            if w.preview.closed(page) {
-                w.drop_pick();
-                w.thread_list.unselect_all();
-            }
-            glib::Propagation::Proceed
-        });
-        // With the last tab closed, the pane has nothing to show: the mail
-        // view shows its placeholder, and on the board the pane closes.
-        let w = this.clone();
-        this.tabs.connect_n_pages_notify(move |tabs| {
-            let empty = tabs.n_pages() == 0;
-            w.reader_stack
-                .set_visible_child_name(if empty { "empty" } else { "tabs" });
-            w.follow_tabs();
-            if empty {
-                w.inner.set_show_content(false);
-                w.board.show_reader(false);
-            }
-        });
+        this.wire_folder_switcher();
+        this.wire_thread_list();
+        this.wire_tabs();
 
         let w = this.clone();
         this.search.connect_search_changed(move |entry| {
@@ -1382,16 +994,6 @@ impl Window {
             w.clone().load_threads(Load::Show);
         });
 
-        // Pressing the calendar again while it is open keeps it open, like
-        // picking the mailbox already shown.
-        let w = this.clone();
-        calendar.connect_clicked(move |button| {
-            if button.is_active() {
-                w.open_full_calendar();
-            } else {
-                button.set_active(true);
-            }
-        });
         let w = this.clone();
         this.views.connect_visible_child_name_notify(move |_| {
             w.clear_picks();
@@ -1399,49 +1001,7 @@ impl Window {
             title_bar.follow(&w.views.visible_child_name().unwrap_or_default());
         });
 
-        // Esc closes the conversation on the board, as in Meron: a kept one
-        // in front, else the one in the preview tab, even behind a draft;
-        // never a draft, nor one with a reply still to send. The pane goes
-        // with the last tab. Not while typing, where Esc belongs to the field,
-        // save in an empty quick reply.
-        let esc_key = gtk::ShortcutController::new();
-        let w = this.clone();
-        esc_key.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("Escape"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                let typing = gtk::prelude::GtkWindowExt::focus(&w.window).is_some_and(|focus| {
-                    focus.is::<gtk::Editable>()
-                        || web_page::is_page(&focus)
-                        || (focus.is::<gtk::TextView>()
-                            && !crate::quick_reply::in_empty_reply(&focus))
-                });
-                if !w.on_board() || !w.board.shows_reader() || typing {
-                    return glib::Propagation::Proceed;
-                }
-                let preview = w.preview.page();
-                let page = w
-                    .tabs
-                    .selected_page()
-                    .filter(|page| {
-                        Some(page) != preview.as_ref()
-                            && page.keyword().is_some_and(|thread| !thread.is_empty())
-                    })
-                    .or(preview);
-                match page.filter(|page| !crate::quick_reply::has_unsent_reply(&page.child())) {
-                    Some(page) => {
-                        w.tabs.close_page(&page);
-                        // The pane is gone: nothing still loading reopens it.
-                        if w.tabs.n_pages() == 0 {
-                            w.drop_pick();
-                            w.pane_closes.set(w.pane_closes.get() + 1);
-                        }
-                        glib::Propagation::Stop
-                    }
-                    None => glib::Propagation::Proceed,
-                }
-            })),
-        ));
-        window.add_controller(esc_key);
+        this.wire_escape();
 
         // Mail and the board are there from the first frame, mail chosen; the
         // accounts join once the core has listed them.

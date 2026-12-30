@@ -2,7 +2,7 @@
 //! follow are in tabs.rs.
 
 use super::i18n::{Msg, msg, t};
-use super::{Window, label};
+use super::{Window, label, web_page};
 use adw::prelude::*;
 use gtk::glib;
 use std::rc::Rc;
@@ -18,6 +18,113 @@ pub(super) enum Target {
 const PREVIEW_HINT: Msg = msg("chat.previewTabHint");
 
 impl Window {
+    /// What clicks on the tabs do, and what follows as they close.
+    pub(super) fn wire_tabs(self: &Rc<Self>) {
+        let w = self.clone();
+        self.tabs
+            .connect_page_reordered(move |_, _, _| w.mark_preview_tab());
+        // Double-clicking the italic tab keeps it, as in VS Code and as a
+        // double click in the list does. Elsewhere on the tab row a double
+        // click still maximizes the window, as on any GNOME title bar.
+        let w = self.clone();
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let bar = self.tab_bar.clone();
+        click.connect_pressed(move |gesture, presses, x, y| {
+            if presses != 2 {
+                return;
+            }
+            let mut hit = bar.pick(x, y, gtk::PickFlags::DEFAULT);
+            while let Some(widget) = hit {
+                if widget.css_name() == "tab" {
+                    if widget.has_css_class("preview") {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        if w.prefs.tabs() {
+                            w.keep_current();
+                        }
+                    }
+                    return;
+                }
+                hit = widget.parent();
+            }
+        });
+        self.tab_bar.add_controller(click);
+
+        // Closing Current also lets go of the conversation picked in the list.
+        let w = self.clone();
+        self.tabs.connect_close_page(move |_, page| {
+            // What is written there is saved first.
+            if !w.may_close(page) {
+                return glib::Propagation::Stop;
+            }
+            if w.preview.closed(page) {
+                w.drop_pick();
+                w.thread_list.unselect_all();
+            }
+            glib::Propagation::Proceed
+        });
+        // With the last tab closed, the pane has nothing to show: the mail
+        // view shows its placeholder, and on the board the pane closes.
+        let w = self.clone();
+        self.tabs.connect_n_pages_notify(move |tabs| {
+            let empty = tabs.n_pages() == 0;
+            w.reader_stack
+                .set_visible_child_name(if empty { "empty" } else { "tabs" });
+            w.follow_tabs();
+            if empty {
+                w.inner.set_show_content(false);
+                w.board.show_reader(false);
+            }
+        });
+    }
+
+    /// Close the conversation beside the board with Esc.
+    pub(super) fn wire_escape(self: &Rc<Self>) {
+        // Esc closes the conversation on the board, as in Meron: a kept one
+        // in front, else the one in the preview tab, even behind a draft;
+        // never a draft, nor one with a reply still to send. The pane goes
+        // with the last tab. Not while typing, where Esc belongs to the field,
+        // save in an empty quick reply.
+        let esc_key = gtk::ShortcutController::new();
+        let w = self.clone();
+        esc_key.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                let typing = gtk::prelude::GtkWindowExt::focus(&w.window).is_some_and(|focus| {
+                    focus.is::<gtk::Editable>()
+                        || web_page::is_page(&focus)
+                        || (focus.is::<gtk::TextView>()
+                            && !crate::quick_reply::in_empty_reply(&focus))
+                });
+                if !w.on_board() || !w.board.shows_reader() || typing {
+                    return glib::Propagation::Proceed;
+                }
+                let preview = w.preview.page();
+                let page = w
+                    .tabs
+                    .selected_page()
+                    .filter(|page| {
+                        Some(page) != preview.as_ref()
+                            && page.keyword().is_some_and(|thread| !thread.is_empty())
+                    })
+                    .or(preview);
+                match page.filter(|page| !crate::quick_reply::has_unsent_reply(&page.child())) {
+                    Some(page) => {
+                        w.tabs.close_page(&page);
+                        // The pane is gone: nothing still loading reopens it.
+                        if w.tabs.n_pages() == 0 {
+                            w.drop_pick();
+                            w.pane_closes.set(w.pane_closes.get() + 1);
+                        }
+                        glib::Propagation::Stop
+                    }
+                    None => glib::Propagation::Proceed,
+                }
+            })),
+        ));
+        self.window.add_controller(esc_key);
+    }
+
     /// Close the conversations of an account that is gone.
     pub(super) fn close_tabs_of(&self, account: &str) {
         let of_account = format!("{account}#");
@@ -258,7 +365,7 @@ impl Window {
 
     /// Set the following tab's title in italics. The tab bar offers no style
     /// per tab, so its tab is found by the hint in its tooltip.
-    pub(super) fn mark_preview_tab(&self) {
+    fn mark_preview_tab(&self) {
         let bar = self.tab_bar.clone();
         glib::idle_add_local_once(move || {
             let mut stack = vec![bar.upcast::<gtk::Widget>()];

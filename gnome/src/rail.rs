@@ -2,8 +2,8 @@
 //! of them is chosen.
 
 use super::folder_switcher::{FOLDERS, Shown};
-use super::i18n::t;
-use super::{Load, Mailbox, Window, accounts, chats, frame, str_of, views};
+use super::i18n::{t, with_keys};
+use super::{Load, Mailbox, Window, accounts, chats, frame, is_feeds, str_of, views};
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
@@ -12,7 +12,113 @@ use std::rc::Rc;
 /// Rows of the icon strip before the account avatars.
 pub(super) const RAIL_MAIL: i32 = 0;
 
+/// The widgets of the strip.
+pub(super) struct Strip {
+    pub(super) root: gtk::Box,
+    pub(super) compose: gtk::Button,
+    pub(super) mailboxes: gtk::ListBox,
+    pub(super) calendar: gtk::ToggleButton,
+}
+
+impl Strip {
+    pub(super) fn new(outbox: &gtk::Button) -> Strip {
+        // Left: a slim strip of icons, as in Meron. Compose on top, then one
+        // icon per mailbox (names in tooltips), the calendar at the bottom.
+        let compose = gtk::Button::from_icon_name("document-edit-symbolic");
+        compose.set_tooltip_text(Some(&with_keys("notify.newMessage", "Ctrl+N")));
+        compose.set_action_name(Some("win.compose"));
+        compose.set_halign(gtk::Align::Center);
+        compose.set_css_classes(&["circular", "suggested-action", "compose"]);
+        let mailboxes = gtk::ListBox::new();
+        mailboxes.add_css_class("rail-list");
+        frame::divide_groups(&mailboxes);
+        // More of them than fit are scrolled to, with no scrollbar in the way.
+        let mailbox_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .vexpand(true)
+            .child(&mailboxes)
+            .css_classes(["rail-scroll"])
+            .build();
+        // Mail, the board and the full calendar are one choice: the strip's
+        // calendar button stays pressed while the calendar is open.
+        let calendar_icon = gtk::Image::from_icon_name("x-office-calendar-symbolic");
+        calendar_icon.set_pixel_size(20);
+        let calendar = gtk::ToggleButton::builder()
+            .child(&frame::rail_item(&frame::tile(&calendar_icon)))
+            .tooltip_text(t("calendar.title"))
+            .css_classes(["rail-button"])
+            .build();
+        // The line over the buttons at the bottom goes with the last of them.
+        let pinned = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        pinned.append(&frame::rail_divider());
+        pinned.append(outbox);
+        pinned.append(&calendar);
+        let any_pinned = {
+            let (pinned, outbox, calendar) = (pinned.clone(), outbox.clone(), calendar.clone());
+            move || pinned.set_visible(outbox.get_visible() || calendar.get_visible())
+        };
+        let shown = any_pinned.clone();
+        outbox.connect_visible_notify(move |_| shown());
+        calendar.connect_visible_notify(move |_| any_pinned());
+        let rail = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        rail.add_css_class("rail");
+        // Not as wide as its tiles, which center their icons, would have it.
+        rail.set_hexpand(false);
+        rail.append(&compose);
+        rail.append(&frame::rail_divider());
+        rail.append(&mailbox_scroll);
+        rail.append(&pinned);
+        Strip {
+            root: rail,
+            compose,
+            mailboxes,
+            calendar,
+        }
+    }
+}
+
 impl Window {
+    /// Open what is picked in the strip.
+    pub(super) fn wire_rail(self: &Rc<Self>) {
+        let w = self.clone();
+        self.mailboxes.connect_row_activated(move |_, row| {
+            let mailbox = match w.rail().into_iter().nth(row.index() as usize) {
+                Some(views::Rail::Unified) => Mailbox::Unified,
+                Some(views::Rail::View(view)) => Mailbox::View {
+                    id: str_of(&view, "id"),
+                    name: str_of(&view, "name"),
+                },
+                Some(views::Rail::Board(board)) => {
+                    w.show_board_of(&str_of(&board, "id"));
+                    return;
+                }
+                Some(views::Rail::Account(account)) => Mailbox::Account {
+                    id: str_of(&account, "id"),
+                    name: str_of(&account, "display_name"),
+                    feeds: is_feeds(&account),
+                },
+                Some(views::Rail::Chats) => return w.show_chats_of(""),
+                Some(views::Rail::Chat(account)) => {
+                    return w.show_chats_of(&str_of(&account, "id"));
+                }
+                None => return,
+            };
+            w.show_mailbox(mailbox);
+        });
+
+        // Pressing the calendar again while it is open keeps it open, like
+        // picking the mailbox already shown.
+        let w = self.clone();
+        self.calendar_button.connect_clicked(move |button| {
+            if button.is_active() {
+                w.open_full_calendar();
+            } else {
+                button.set_active(true);
+            }
+        });
+    }
+
     /// Show a mailbox's list, in place of whatever the window shows.
     pub(super) fn show_mailbox(self: &Rc<Self>, mailbox: Mailbox) {
         self.show_board(false);
