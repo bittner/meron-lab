@@ -231,6 +231,125 @@ impl Window {
         menu
     }
 
+    /// `card`, a chat's bubble, with what is done most with its message in a
+    /// pill over its top edge while the pointer is on it, as in Meron. `menu`,
+    /// with the rest, comes last there.
+    pub fn with_actions(
+        self: &Rc<Self>,
+        message: &Value,
+        among: &Among,
+        card: &gtk::Box,
+        menu: &gtk::MenuButton,
+    ) -> gtk::Overlay {
+        // How far the pill is above the bubble, clear of the time in it, and
+        // from its end.
+        const ABOVE: i32 = 20;
+        const FROM_END: i32 = 8;
+        let pill = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        pill.add_css_class("bubble-actions");
+        // The core says which can be reacted to.
+        if message["can_react"] == true {
+            let react = gtk::MenuButton::builder()
+                .icon_name("meron-react-symbolic")
+                .tooltip_text(t("chat.actions.react"))
+                .css_classes(["flat", "circular", "message-menu"])
+                .build();
+            let (w, of) = (Rc::downgrade(self), message.clone());
+            react.set_create_popup_func(move |button| {
+                if let Some(w) = w.upgrade() {
+                    let popover = gtk::Popover::new();
+                    popover.set_child(Some(&w.reaction_picker(&of, &popover)));
+                    button.set_popover(Some(&popover));
+                }
+            });
+            pill.append(&react);
+        }
+        let open = if let Some(edit) = among.edit.clone() {
+            Some((t("chat.actions.openDraft"), edit))
+        } else if among.ids.is_some() {
+            let (w, of) = (Rc::downgrade(self), message.clone());
+            let open = move || {
+                if let Some(w) = w.upgrade() {
+                    w.open_message_tab(&of);
+                }
+            };
+            Some((
+                t("threads.actions.openInNewTab"),
+                Rc::new(open) as Rc<dyn Fn()>,
+            ))
+        } else {
+            None
+        };
+        if let Some((text, run)) = open {
+            let open = gtk::Button::builder()
+                .icon_name("meron-open-symbolic")
+                .tooltip_text(text)
+                .css_classes(["flat", "circular", "message-menu"])
+                .build();
+            open.connect_clicked(move |_| run());
+            pill.append(&open);
+        }
+        menu.set_icon_name("view-more-horizontal-symbolic");
+        pill.append(menu);
+
+        let over = gtk::Overlay::builder().child(card).build();
+        over.add_overlay(&pill);
+
+        // On screen while the pointer is on the bubble, the focus is in the
+        // pill, or a menu of its own is open. Else it takes no clicks either:
+        // it reaches over the message above.
+        pill.set_can_target(false);
+        let pointing = gtk::EventControllerMotion::new();
+        let focus = gtk::EventControllerFocus::new();
+        let mut menus = Vec::new();
+        let mut button = pill.first_child();
+        while let Some(this) = button {
+            button = this.next_sibling();
+            // Clicked, one would keep the focus, and the pill on screen.
+            this.set_focus_on_click(false);
+            menus.extend(this.downcast::<gtk::MenuButton>());
+        }
+        let show = {
+            let (pill, pointing, focus) =
+                (pill.downgrade(), pointing.downgrade(), focus.downgrade());
+            let menus: Vec<_> = menus.iter().map(|menu| menu.downgrade()).collect();
+            Rc::new(move || {
+                let Some(pill) = pill.upgrade() else { return };
+                let shown = pointing.upgrade().is_some_and(|on| on.contains_pointer())
+                    || focus.upgrade().is_some_and(|on| on.contains_focus())
+                    || menus
+                        .iter()
+                        .any(|menu| menu.upgrade().is_some_and(|menu| menu.is_active()));
+                pill.set_can_target(shown);
+                if shown {
+                    pill.add_css_class("shown");
+                } else {
+                    pill.remove_css_class("shown");
+                }
+            })
+        };
+        for menu in &menus {
+            let show = show.clone();
+            menu.connect_active_notify(move |_| show());
+        }
+        let shows = show.clone();
+        pointing.connect_contains_pointer_notify(move |_| shows());
+        focus.connect_contains_focus_notify(move |_| show());
+        over.add_controller(pointing);
+        pill.add_controller(focus);
+
+        over.connect_get_child_position(|over, pill| {
+            let width = pill.measure(gtk::Orientation::Horizontal, -1).1;
+            let height = pill.measure(gtk::Orientation::Vertical, width).1;
+            let x = match over.direction() {
+                gtk::TextDirection::Rtl => FROM_END,
+                _ => over.width() - width - FROM_END,
+            };
+            Some(gtk::gdk::Rectangle::new(x, -ABOVE, width, height))
+        });
+        over
+    }
+
     /// The menu of a message, asked for from `at` in its card.
     fn message_popover(
         self: &Rc<Self>,
@@ -243,7 +362,9 @@ impl Window {
         let menu = menus::popover(&self.message_items(&message, among, at));
         // The core says which can be reacted to.
         if message["can_react"] == true {
-            menus::put_above(&menu, &self.reaction_picker(&message, &menu));
+            let picker = self.reaction_picker(&message, &menu);
+            picker.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            menus::put_above(&menu, &picker);
         }
         menu
     }

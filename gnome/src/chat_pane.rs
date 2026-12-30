@@ -237,7 +237,7 @@ impl Pane {
         footer.append(&foot);
         // The pane is never too narrow for its buttons, which it doesn't
         // measure where they float.
-        let band = floating::footer(&messages, &scroll, &footer, &end, i32::MAX);
+        let band = floating::footer(&messages, &scroll, &footer, &end);
         let width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
         width.add_widget(&end);
         width.add_widget(&band);

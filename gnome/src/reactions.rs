@@ -195,7 +195,6 @@ impl Window {
         let picker = gtk::Box::new(gtk::Orientation::Vertical, 4);
         picker.append(&row);
         picker.append(&note);
-        picker.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         picker
     }
 

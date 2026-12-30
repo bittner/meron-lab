@@ -3,7 +3,7 @@
 
 use super::fold::Bodies;
 use super::i18n::{because, plain, t, tf};
-use super::reader::{MailThread, Place, readable};
+use super::reader::{MailThread, Place, conversation_column};
 use super::thread_search::ThreadSearch;
 use super::{APP_NAME, Window, ask, scrolled, str_of};
 use adw::prelude::*;
@@ -563,7 +563,7 @@ impl Window {
         let title = super::label(titled(&subject), &["title-3"]);
         title.set_wrap(true);
         column.append(&title);
-        let scroll = scrolled(&readable(&column, "conversation"));
+        let scroll = scrolled(&conversation_column(&column));
         let (bodies, shown) = Bodies::new(&scroll, false);
         let search = ThreadSearch::new(&bodies);
         let row = self.bubble(message, true, &bodies, &search, Default::default());
@@ -573,6 +573,25 @@ impl Window {
         view.add_top_bar(&header);
         view.set_content(Some(&shown));
         window
+    }
+
+    /// The same in a tab.
+    pub fn open_message_tab(self: &Rc<Self>, message: &Value) {
+        let subject = str_of(message, "subject");
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        // Room for the message's actions, over its top edge.
+        column.set_margin_top(6);
+        let scroll = scrolled(&conversation_column(&column));
+        let (bodies, shown) = Bodies::new(&scroll, false);
+        let search = ThreadSearch::new(&bodies);
+        column.append(&self.bubble(message, true, &bodies, &search, Default::default()));
+        shown.set_vexpand(true);
+        let view = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        view.append(&self.tab_head(titled(&subject)));
+        view.append(&shown);
+        // It may be asked for in a window beside the main one.
+        self.come_forward();
+        self.open_tab(&view, titled(&subject), "meron-mail-read-symbolic");
     }
 
     /// Show one message of a conversation by itself.

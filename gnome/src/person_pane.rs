@@ -92,7 +92,7 @@ impl PersonPane {
         let end = gtk::Box::new(gtk::Orientation::Vertical, 0);
         end.set_height_request(6);
         column.append(&end);
-        let room = reader::readable(&column, "conversation");
+        let room = reader::conversation_column(&column);
         room.add_css_class("under-toolbar");
         let scroll = scrolled(&room);
         let (bodies, root) = Bodies::new(&scroll, true);

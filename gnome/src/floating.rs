@@ -71,7 +71,7 @@ pub fn uncover(scroll: &gtk::ScrolledWindow, widget: &gtk::Widget, end: i32) {
     }
 }
 
-/// Floats `footer` over the end of `conversation`, no wider than `maximum`.
+/// Floats `footer` over the end of `conversation`, as wide as it is.
 /// `room`, the last thing `scroll` shows, is kept as tall, so that the last
 /// message can scroll up clear of it. Returns the band it floats in.
 pub fn footer(
@@ -79,11 +79,10 @@ pub fn footer(
     scroll: &gtk::ScrolledWindow,
     footer: &gtk::Box,
     room: &gtk::Box,
-    maximum: i32,
 ) -> Readable {
     // Only the footer itself takes the pointer: the conversation showing
     // through around it can still be clicked, and scrolled.
-    let band = Readable::new(footer, maximum);
+    let band = Readable::new(footer, i32::MAX);
     band.add_css_class("reply-band");
     band.pass_through();
     band.set_valign(gtk::Align::End);

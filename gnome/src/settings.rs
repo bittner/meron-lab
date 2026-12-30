@@ -646,7 +646,8 @@ impl Window {
             .is_some()
     }
 
-    /// Open the Settings dialog on `shown_page` (or "general" when empty).
+    /// Open the Settings dialog on `shown_page`, or when empty on the page it
+    /// was closed on, as in Meron: "general" at first, and once that is gone.
     /// If Settings is already open, reuse it instead of stacking a second one.
     pub fn preferences_on(self: &Rc<Self>, shown_page: &str) {
         if let Some(open) = self
@@ -1332,8 +1333,12 @@ impl Window {
             .replace(Some(rebuild_sidebar.clone()));
 
         rebuild_sidebar();
-        let explicit = !shown_page.is_empty();
-        select_fn(shown_page, true, explicit);
+        let page = match shown_page {
+            "" => self.settings_page.borrow().clone(),
+            page => page.to_string(),
+        };
+        let explicit = !page.is_empty();
+        select_fn(&page, true, explicit);
         if !explicit {
             // Has no effect when side by side; on narrow windows starts on the sidebar.
             split.set_show_content(false);
@@ -1411,8 +1416,18 @@ impl Window {
         let kept = RefCell::new(Some(settings));
         let w = Rc::downgrade(self);
         let nav_buttons = nav_buttons.clone();
+        let split = split.downgrade();
         dialog.connect_closed(move |_| {
             if let Some(settings) = kept.take() {
+                if let Some(w) = w.upgrade() {
+                    // On a narrow window it may have been left on the sidebar.
+                    let on_sidebar = split
+                        .upgrade()
+                        .is_some_and(|split| split.is_collapsed() && !split.shows_content());
+                    let page = settings.inner.active_id.borrow().clone();
+                    w.settings_page
+                        .replace(if on_sidebar { String::new() } else { page });
+                }
                 settings.drain_on_leave();
                 settings.inner.select.take();
                 settings.inner.rebuild_sidebar.take();

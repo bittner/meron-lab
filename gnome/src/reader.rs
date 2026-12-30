@@ -6,7 +6,7 @@ use super::i18n::{because, plain, send_with, t, tf};
 use super::lock::{Lock, Route, Secrecy};
 use super::marks::Mark;
 use super::stack::Stack;
-use super::{READABLE_WIDTH, Target, Window, label, scrolled, str_of};
+use super::{Target, Window, label, scrolled, str_of};
 use crate::attachments::Attached;
 use crate::attachments::{Attachments, Drags, WeakAttachments, drop_area};
 use crate::compose::{Draft, Opening};
@@ -256,7 +256,7 @@ impl Window {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
         // Room at the top for the actions floating there (see below).
         column.set_margin_top(floating::TOOLBAR_COVER + 14);
-        let room = readable(&column, "conversation");
+        let room = conversation_column(&column);
         room.add_css_class("under-toolbar");
         let scroll = scrolled(&room);
         let (bodies, conversation) = Bodies::new(&scroll, true);
@@ -552,7 +552,7 @@ impl Window {
         more.prepend(&details);
         more.prepend(&thread_search::search_field(&search));
         floating::toolbar(&conversation, &actions, &more);
-        floating::footer(&conversation, &scroll, &footer, &end, READABLE_WIDTH);
+        floating::footer(&conversation, &scroll, &footer, &end);
         if let Some(files) = reply_files {
             drop_area(&conversation, Drags::FromOutside, &self.toasts, files);
         }
@@ -2520,12 +2520,15 @@ impl Window {
         } else {
             plain_body(message, &fold, Some(search));
         }
+        // In the traditional layout the menu is always there, beside the time.
+        let menu = self.message_menu(message, &among);
+        let beside_time = self.prefs.stacks().then_some(&menu);
         let card = bubble_card(
             message,
             &body,
             formatted,
             &self.addressed_button(message),
-            &self.message_menu(message, &among),
+            beside_time,
         );
         self.offer_message_menu(message, &among, &card, page.as_ref());
         self.offer_quoting(message, body.upcast_ref());
@@ -2541,9 +2544,12 @@ impl Window {
         if let Some(remote) = remote
             && let Some(head) = card.first_child().and_downcast::<gtk::Box>()
         {
-            // Beside the message's menu, until it is used.
-            let menu = head.last_child().and_then(|menu| menu.prev_sibling());
-            head.insert_child_after(&remote, menu.as_ref());
+            // Behind the time, until it is used.
+            let time = match beside_time {
+                Some(menu) => menu.prev_sibling(),
+                None => head.last_child(),
+            };
+            head.insert_child_after(&remote, time.as_ref());
         }
         let code = str_of(message, "verification_code");
         if !code.is_empty() {
@@ -2587,7 +2593,11 @@ impl Window {
             avatar.set_valign(gtk::Align::End);
             row.append(&avatar);
         }
-        row.append(&card);
+        if beside_time.is_some() {
+            row.append(&card);
+        } else {
+            row.append(&self.with_actions(message, &among, &card, &menu));
+        }
         row
     }
 
@@ -3135,7 +3145,7 @@ fn bubble_card(
     body: &gtk::Box,
     formatted: bool,
     details: &gtk::MenuButton,
-    menu: &gtk::MenuButton,
+    menu: Option<&gtk::MenuButton>,
 ) -> gtk::Box {
     let outgoing = message["outgoing"].as_bool().unwrap_or(false);
     let draft = str_of(message, "folder_role") == "drafts";
@@ -3165,7 +3175,9 @@ fn bubble_card(
     when.set_hexpand(true);
     when.set_xalign(1.0);
     head.append(&when);
-    head.append(menu);
+    if let Some(menu) = menu {
+        head.append(menu);
+    }
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
     card.add_css_class("bubble");
@@ -3521,12 +3533,11 @@ pub fn sender_name(message: &Value) -> String {
     }
 }
 
-/// `child` at a readable width, kept on the left of a wide pane like the
-/// feed cards (a clamp centers what it holds, so a spacer takes the rest).
-/// A conversation's column: no wider than reads well, kept on the left.
-pub fn readable(child: &impl IsA<gtk::Widget>, class: &str) -> crate::readable::Readable {
-    let column = crate::readable::Readable::new(child, READABLE_WIDTH);
-    column.add_css_class(class);
+/// A conversation's column, as wide as its pane, as in Meron: its bubbles keep
+/// their lines short themselves (see side.rs).
+pub fn conversation_column(child: &impl IsA<gtk::Widget>) -> crate::readable::Readable {
+    let column = crate::readable::Readable::new(child, i32::MAX);
+    column.add_css_class("conversation");
     column
 }
 

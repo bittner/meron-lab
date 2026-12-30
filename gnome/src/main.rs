@@ -178,7 +178,7 @@ pub const APP_NAME: &str = "Meron GNOME";
 /// under the app's ID, the only names Flatpak lets the shell see.
 const ICON_NAME: &str = "jp.nonbili.meron.gnome";
 
-/// The widest a conversation's cards get, for comfortable reading.
+/// The widest a feed's cards get, for comfortable reading.
 const READABLE_WIDTH: i32 = 820;
 /// The search field's width at most, centered in the header bar: 36rem, as in
 /// Meron.
@@ -331,6 +331,8 @@ struct Window {
     accounts_changed: RefCell<Option<Rc<dyn Fn()>>>,
     /// Open Settings dialog, if any (for reusing it and routing toasts).
     settings_dialog: RefCell<Option<settings::WeakSettingsDialog>>,
+    /// The page Settings was closed on, which it opens on again.
+    settings_page: RefCell<String>,
     /// The same for the list of servers.
     servers_changed: RefCell<Option<Rc<dyn Fn()>>>,
     /// Shows the calendar accounts anew, while Preferences is open.
@@ -1038,6 +1040,7 @@ impl Window {
             app_signature: RefCell::default(),
             accounts_changed: RefCell::default(),
             settings_dialog: RefCell::default(),
+            settings_page: RefCell::default(),
             servers_changed: RefCell::default(),
             calendar_accounts_changed: RefCell::default(),
             contact_accounts_changed: RefCell::default(),
@@ -3033,9 +3036,12 @@ impl Window {
             }
             let cards = gtk::Box::new(gtk::Orientation::Vertical, 14);
             cards.append(&header);
-            // The same column as a mail conversation's, on the left, and its
-            // long posts fold the same way.
-            let scroll = scrolled(&reader::readable(&cards, "conversation"));
+            // On the left, like a mail conversation, but no wider than reads
+            // well, as the cards fill their column. Long posts fold the same
+            // way.
+            let column = readable::Readable::new(&cards, READABLE_WIDTH);
+            column.add_css_class("conversation");
+            let scroll = scrolled(&column);
             let (bodies, view) = fold::Bodies::new(&scroll, false);
             for post in &posts {
                 cards.append(&self.clone().post_card(post, &bodies));
@@ -4030,6 +4036,7 @@ fn tools() -> gtk::Box {
 /// width where it is let go. Folded into one pane, there is nothing to drag.
 fn resizable(split: &adw::NavigationSplitView, list: &adw::NavigationPage) -> gtk::Overlay {
     const GRIP: i32 = 8;
+    const SHADOW: i32 = 6;
     const LIST_RANGE: (f64, f64) = (260.0, 720.0);
     const READER_MIN: f64 = 360.0;
     let handle = gtk::Box::builder().width_request(GRIP).build();
@@ -4039,7 +4046,15 @@ fn resizable(split: &adw::NavigationSplitView, list: &adw::NavigationPage) -> gt
         .invert_boolean()
         .sync_create()
         .build();
+    // The shadow the conversation casts onto the list, as in Meron.
+    let shadow = gtk::Box::builder().can_target(false).build();
+    shadow.add_css_class("list-shadow");
+    handle
+        .bind_property("visible", &shadow, "visible")
+        .sync_create()
+        .build();
     let overlay = gtk::Overlay::builder().child(split).build();
+    overlay.add_overlay(&shadow);
     overlay.add_overlay(&handle);
     // The list is on the right where the language runs that way.
     let edge_at = |over: &gtk::Overlay, list: &adw::NavigationPage| match over.direction() {
@@ -4047,9 +4062,16 @@ fn resizable(split: &adw::NavigationSplitView, list: &adw::NavigationPage) -> gt
         _ => list.width(),
     };
     let edge = list.clone();
-    overlay.connect_get_child_position(move |overlay, _| {
-        let x = edge_at(overlay, &edge) - GRIP / 2;
-        Some(gtk::gdk::Rectangle::new(x, 0, GRIP, overlay.height()))
+    overlay.connect_get_child_position(move |overlay, widget| {
+        let at = edge_at(overlay, &edge);
+        let (x, width) = if widget != shadow.upcast_ref::<gtk::Widget>() {
+            (at - GRIP / 2, GRIP)
+        } else if overlay.direction() == gtk::TextDirection::Rtl {
+            (at, SHADOW)
+        } else {
+            (at - SHADOW, SHADOW)
+        };
+        Some(gtk::gdk::Rectangle::new(x, 0, width, overlay.height()))
     });
 
     // On the overlay, which stays put while the edge moves with the drag.

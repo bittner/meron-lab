@@ -202,6 +202,13 @@ const CSS: &str = r#"
 .thread-pane {
   background-color: var(--view-bg-color);
 }
+/* On the list's edge to the conversation (see resizable in main.rs). */
+.list-shadow {
+  background-image: linear-gradient(to left, alpha(black, 0.045), transparent);
+}
+.list-shadow:dir(rtl) {
+  background-image: linear-gradient(to right, alpha(black, 0.045), transparent);
+}
 .thread-list {
   background: none;
   padding: 6px;
@@ -1114,7 +1121,7 @@ button.event-chip.event-block.filled:hover {
 }
 .bubble {
   padding: 8px 14px 10px;
-  border-radius: 18px;
+  border-radius: 16px;
   min-width: 160px;
 }
 /* One letter over the other, whoever wrote them. */
@@ -1123,7 +1130,9 @@ button.event-chip.event-block.filled:hover {
 }
 .stacked .bubble-out {
   background-color: var(--card-bg-color);
-  box-shadow: 0 0 0 1px var(--card-shade-color), 0 1px 3px var(--card-shade-color);
+}
+.stacked .bubble-draft {
+  background: none;
 }
 /* Whom a message is from and to, after its sender's name. */
 .addressed,
@@ -1172,18 +1181,49 @@ button.event-chip.event-block.filled:hover {
   border-radius: 12px;
   font-weight: normal;
 }
+/* The tight corner is at the top, on the writer's side, as in Meron. */
+/* Set off by a soft shadow: the outline, inside, is barely there, and next to
+   your own bubbles' color not at all. */
+.bubble-in,
+.stacked .bubble-out {
+  box-shadow: inset 0 0 0 1px alpha(var(--border-color), 0.4),
+    0 2px 8px -2px var(--card-shade-color),
+    0 1px 3px -1px alpha(var(--card-shade-color), 0.5);
+}
+.bubble-out {
+  box-shadow: 0 2px 8px -2px var(--card-shade-color),
+    0 1px 3px -1px alpha(var(--card-shade-color), 0.5);
+}
 .bubble-in {
   background-color: var(--card-bg-color);
-  box-shadow: 0 0 0 1px var(--card-shade-color), 0 1px 3px var(--card-shade-color);
-  border-bottom-left-radius: 6px;
+  border-top-left-radius: 4px;
 }
 .bubble-out {
   background-color: color-mix(in srgb, var(--accent-bg-color) 24%, var(--card-bg-color));
-  border-bottom-right-radius: 6px;
+  border-top-right-radius: 4px;
 }
 .bubble-draft {
-  border: 1px dashed var(--accent-color);
-  border-bottom-right-radius: 6px;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 13%, var(--window-bg-color));
+  border: 1px dashed color-mix(in srgb, var(--accent-color) 45%, transparent);
+  border-top-right-radius: 4px;
+}
+/* What to do with a bubble's message, over its top edge, shown as it is
+   wanted (mail_actions.rs). */
+.bubble-actions {
+  padding: 2px;
+  border-radius: 999px;
+  background-color: var(--window-bg-color);
+  box-shadow: 0 0 0 1px alpha(var(--border-color), 0.5), 0 1px 3px var(--shade-color);
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.bubble-actions.shown {
+  opacity: 1;
+}
+.bubble-actions button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
 }
 .invite-card {
   border: 1px solid var(--border-color);
@@ -1333,12 +1373,11 @@ button.event-chip.event-block.filled:hover {
 .chat-messages {
   padding: 8px 18px 14px;
 }
-/* A bubble's outline is drawn 1px outside it, so this leaves 2px between two. */
 .chat-row {
-  margin-top: 4px;
+  margin-top: 2px;
 }
 .chat-row.first {
-  margin-top: 10px;
+  margin-top: 8px;
 }
 .chat-found {
   background-color: color-mix(in srgb, var(--accent-bg-color) 22%, transparent);
@@ -1347,6 +1386,11 @@ button.event-chip.event-block.filled:hover {
 .chat-bubble {
   min-width: 0;
   padding: 7px 12px 6px;
+}
+/* Round all over in chats, as in Meron. */
+.bubble.chat-bubble,
+.bubble.chat-bubble:dir(rtl) {
+  border-radius: 16px;
 }
 .chat-sender,
 .chat-thread {
@@ -1624,13 +1668,13 @@ button.event-chip.filled.starts:dir(rtl) {
   margin-left: 12px;
 }
 .bubble-in:dir(rtl) {
-  border-bottom-left-radius: 18px;
-  border-bottom-right-radius: 6px;
+  border-top-left-radius: 16px;
+  border-top-right-radius: 4px;
 }
 .bubble-out:dir(rtl),
 .bubble-draft:dir(rtl) {
-  border-bottom-right-radius: 18px;
-  border-bottom-left-radius: 6px;
+  border-top-right-radius: 16px;
+  border-top-left-radius: 4px;
 }
 .reaches-edge:dir(rtl) {
   margin-right: 0;
