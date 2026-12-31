@@ -1,0 +1,72 @@
+# Builds Meron GNOME as a Flatpak from this checkout, with the Meron that
+# meron.rev pins. From the top folder, to install it for yourself:
+#   flatpak-builder --user --install-deps-from=flathub --install --force-clean \
+#     .flatpak-builder/build gnome/flatpak/jp.nonbili.meron.gnome.yml
+# Flathub's copy takes meron-lab from a release tag instead of this checkout.
+# After a change to Cargo.lock or meron.rev, run update-sources.sh.
+app-id: jp.nonbili.meron.gnome
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: meron-gnome
+finish-args:
+  - --device=dri
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  # Sounds, and recording voice messages.
+  - --socket=pulseaudio
+  - --share=network
+  # The tray icon, where the desktop has a tray.
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # Flathub updates the app.
+  - --env=MERON_DISABLE_SELF_UPDATE=1
+
+modules:
+  - name: meron-gnome
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/run/build/meron-gnome/protoc/bin
+      env:
+        CARGO_HOME: /run/build/meron-gnome/cargo
+        CARGO_NET_OFFLINE: 'true'
+        MERON_DIR: /run/build/meron-gnome/meron
+    build-commands:
+      - cargo build --offline --locked --release --manifest-path meron/meron-core/Cargo.toml
+      - cargo build --offline --locked --release --manifest-path gnome/Cargo.toml
+      - gnome/install.sh /app
+      - install -Dm644 LICENSE /app/share/licenses/meron-gnome/LICENSE
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - .flatpak-builder
+          - gnome/target
+          - gnome/dist
+
+      # meron.rev
+      - type: archive
+        url: https://github.com/nonbili/meron/archive/c820ffb5998ae7f6f667ea09b19f9911911f222f.tar.gz
+        sha256: 63e49033e20b8f06d79e88fee2d0066b40b2246f6a8710efd80106c67aa91393
+        dest: meron
+
+      # Meron's core reads its protocol from .proto files as it is built.
+      - type: archive
+        url: https://github.com/protocolbuffers/protobuf/releases/download/v37.1/protoc-37.1-linux-x86_64.zip
+        sha256: 46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8
+        dest: protoc
+        strip-components: 0
+        only-arches: [x86_64]
+
+      - type: archive
+        url: https://github.com/protocolbuffers/protobuf/releases/download/v37.1/protoc-37.1-linux-aarch_64.zip
+        sha256: 9a7af4dd2e1fbfd72d84cf8c98733198d0aae28966871e57dca5e90236cc7462
+        dest: protoc
+        strip-components: 0
+        only-arches: [aarch64]
+
+      # The crates of both, from update-sources.sh.
+      - cargo-sources.json

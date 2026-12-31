@@ -1,3 +1,4 @@
 demo/.env
 snap/local/
 *.snap
+.flatpak-builder/

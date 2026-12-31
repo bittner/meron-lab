@@ -1,0 +1,58 @@
+name: GNOME Flatpak
+
+# Builds the Flatpak as Flathub would, so what breaks it shows before a release.
+# It takes a while, so only when what goes into the Flatpak changes; gnome.yml
+# checks the app's own code on every change.
+on:
+  push:
+    branches: [main]
+    paths: &flatpak
+      - .github/workflows/gnome-flatpak.yml
+      - gnome/flatpak/**
+      - gnome/Cargo.lock
+      - gnome/install.sh
+      - meron.rev
+  pull_request:
+    paths: *flatpak
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: gnome/flatpak/update-sources.sh
+      - name: Check the sources are up to date
+        run: |
+          if ! git diff --exit-code -- gnome/flatpak; then
+            echo "::error::Run gnome/flatpak/update-sources.sh after changing Cargo.lock or meron.rev"
+            exit 1
+          fi
+
+  # For each architecture Flathub builds Meron for.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40 # master
+        with:
+          bundle: meron-gnome-${{ matrix.arch }}.flatpak
+          manifest-path: gnome/flatpak/jp.nonbili.meron.gnome.yml
+          cache-key: flatpak-builder-${{ hashFiles('meron.rev', 'gnome/Cargo.lock') }}
+          arch: ${{ matrix.arch }}
